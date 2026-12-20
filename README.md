@@ -80,6 +80,7 @@ python tests/test_native.py      # kernel CUDA nativo (pula se a DLL não foi co
 python tests/test_zip_deflate.py # Deflate/ZIP: zlib valida o encoder; inflate CUDA
 
 # kernels CUDA nativos do rANS/LZ77/Deflate: compilar (nvcc + CUB) e medir
+# (detalhes de toolchain/archives na seção "Build dos DLLs nativos")
 powershell -ExecutionPolicy Bypass -File tools/build_rans_native.ps1
 powershell -ExecutionPolicy Bypass -File tools/build_inflate_native.ps1
 powershell -ExecutionPolicy Bypass -File tools/build_lz77_native.ps1
@@ -112,6 +113,91 @@ python -m gpurar --sizes 1,8,32 --max-bwt-mib 16 --threads 8
 ```
 
 A saída fica em `results/resultados.csv` e `results/resumo.md`.
+
+## Build dos DLLs nativos (sem admin)
+
+Os kernels nativos ficam em `native/*.cu` (CUDA) e `native/lz77_cpu.cpp`
+(CPU) e viram DLLs carregadas por ctypes em `gpurar/*.py`. Nada disso é
+versionado (`native/*.dll` está no `.gitignore`); os scripts compilam sem
+precisar instalar o toolkit CUDA completo nem pedir admin.
+
+**Pré-requisitos**
+
+1. Windows x64, PowerShell e o Python do `.venv` com `torch` (CUDA),
+   `numpy` e `brotli` (`pip install torch numpy brotli`).
+2. MSVC com `cl.exe` acessível via `vcvars64.bat` (Visual Studio/Build Tools).
+   Os scripts assumem por default
+   `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`;
+   se o seu caminho for outro, passe `-Vcvars "<caminho>\vcvars64.bat"` a
+   qualquer script (os de CPU aceitam só esse parâmetro).
+3. **Archives `*-archive` do CUDA redistributable** extraídos numa pasta
+   (default dos scripts: `C:\Users\gilcl\AppData\Local\Temp\opencode\cuda`;
+   passe `-CudaRedist <pasta>` para usar outra). São os zips do canal
+   *CUDA redistributable* da NVIDIA (JSON de redistribuíveis do CUDA 13.5,
+   arquivos `*-archive.zip`). Layout esperado dentro de `<CudaRedist>`:
+
+   ```
+   cuda_nvcc-windows-x86_64-13.5.79-archive\      # bin\nvcc.exe (+ nvvm\bin\cicc)
+   cuda_cudart-windows-x86_64-13.5.76-archive\    # include\, lib\x64\
+   cuda_crt-windows-x86_64-13.5.79-archive\       # include\
+   cuda_cccl-windows-x86_64-13.2.86-archive\      # include\cccl\cub\cub.cuh, include\
+   ```
+
+   O `nvvm` vem num archive separado (`libnvvm-windows-x86_64-13.5.79-archive`);
+   copie a pasta `nvvm\` dele para dentro de
+   `cuda_nvcc-windows-x86_64-13.5.79-archive\nvvm\` (o `nvcc` procura o
+   `cicc` ali). Exemplo, se os zips estiverem em `C:\zips`:
+
+   ```powershell
+   $CudaRedist = "C:\cuda-redist"
+   foreach ($z in "cuda_nvcc-windows-x86_64-13.5.79-archive",
+                "libnvvm-windows-x86_64-13.5.79-archive",
+                "cuda_cudart-windows-x86_64-13.5.76-archive",
+                "cuda_crt-windows-x86_64-13.5.79-archive",
+                "cuda_cccl-windows-x86_64-13.2.86-archive") {
+       Expand-Archive "C:\zips\$z.zip" -DestinationPath $CudaRedist -Force
+   }
+   Copy-Item -Recurse "$CudaRedist\libnvvm-windows-x86_64-13.5.79-archive\nvvm" `
+                        "$CudaRedist\cuda_nvcc-windows-x86_64-13.5.79-archive\nvvm"
+   ```
+
+   Se usar outras versões, ajuste os nomes das pastas nos scripts de build
+   ou renomeie as pastas extraídas para os nomes acima. O CCCL (CUB) exige o
+   pré-processador padrão do MSVC (`/Zc:preprocessor`, já passado pelos
+   scripts) e é usado por `lz77_native.cu` e `deflate_pack.cu`.
+
+**Compilar cada DLL** (testado com nvcc 13.5.79, cudart 13.5.76, crt 13.5.79,
+CCCL 13.2.86, MSVC VS 18 Community e GPU `sm_86`):
+
+```powershell
+$CudaRedist = "C:\cuda-redist"  # ou deixe o default dos scripts
+powershell -ExecutionPolicy Bypass -File tools/build_rans_native.ps1 -CudaRedist $CudaRedist
+powershell -ExecutionPolicy Bypass -File tools/build_inflate_native.ps1 -CudaRedist $CudaRedist
+powershell -ExecutionPolicy Bypass -File tools/build_lz77_native.ps1 -CudaRedist $CudaRedist
+powershell -ExecutionPolicy Bypass -File tools/build_deflate_pack.ps1 -CudaRedist $CudaRedist
+powershell -ExecutionPolicy Bypass -File tools/build_lz77_cpu.ps1     # só MSVC (sem CUDA)
+```
+
+| script | fonte → DLL | conteúdo | compilador |
+|---|---|---|---|
+| `build_rans_native.ps1` | `rans_native.cu` → `rans_native.dll` | rANS nativo (K estados/lane) | nvcc + CUB |
+| `build_inflate_native.ps1` | `inflate_native.cu` → `inflate_native.dll` | inflate Deflate/RFC1951 (1 thread/stream) | nvcc |
+| `build_lz77_native.ps1` | `lz77_native.cu` → `lz77_native.dll` | LZ77 guloso (hash + CUB sort + pointer jumping) e fronteira de Pareto | nvcc + CUB |
+| `build_deflate_pack.ps1` | `deflate_pack.cu` → `deflate_pack.dll` | tokens (scan/histogramas) + bit-packing (`atomicOr`) | nvcc + CUB |
+| `build_lz77_cpu.ps1` | `lz77_cpu.cpp` → `lz77_cpu.dll` | LZ77 guloso + DP de parsing ótimo em CPU | MSVC `cl /O2 /LD` |
+
+- Os scripts CUDA aceitam `-Arch sm_XX` (default `sm_86`; ajuste para a sua
+  GPU) e `-Vcvars <caminho>`; os de CPU aceitam `-Vcvars`.
+- As DLLs saem em `native/` (ao lado dos fontes) e são ignoradas pelo git;
+  `.lib/.exp/.obj` residuais podem ser apagados (o build de CPU já limpa).
+- **Verificação**: `python tests/test_native.py` (rANS) e
+  `python tests/test_zip_deflate.py` (LZ77 CUDA/CPU, `deflate_pack`, inflate
+  CUDA, DP ótimo e paralelo); os testes pulam automaticamente uma DLL ausente.
+  Para conferir o carregamento:
+  `python -c "from gpurar import native, inflate, lz77, lz77_cpu, pack; print(native.disponivel(), inflate.disponivel(), lz77.disponivel(), pack.disponivel(), lz77_cpu.disponivel())"`.
+- Sem CUDA/toolchain o projeto continua rodando no caminho torch
+  (`motor="auto"` cai para `"torch"`); o parsing ótimo precisa ao menos de
+  `native/lz77_cpu.dll` (compilável só com MSVC).
 
 ## Etapas implementadas
 
