@@ -72,6 +72,9 @@ tools/
 ## Como rodar
 
 ```powershell
+# dependências Python (torch com CUDA, numpy, brotli — veja requirements.txt)
+pip install -r requirements.txt
+
 # testes de round-trip (CPU e, se disponível, CUDA)
 python tests/test_roundtrip.py
 python tests/test_arquivo.py
@@ -123,8 +126,8 @@ precisar instalar o toolkit CUDA completo nem pedir admin.
 
 **Pré-requisitos**
 
-1. Windows x64, PowerShell e o Python do `.venv` com `torch` (CUDA),
-   `numpy` e `brotli` (`pip install torch numpy brotli`).
+1. Windows x64, PowerShell e o Python do `.venv` com as dependências de
+   `requirements.txt` (`torch` CUDA, `numpy`, `brotli`).
 2. MSVC com `cl.exe` acessível via `vcvars64.bat` (Visual Studio/Build Tools).
    Os scripts assumem por default
    `C:\Program Files\Microsoft Visual Studio\18\Community\VC\Auxiliary\Build\vcvars64.bat`;

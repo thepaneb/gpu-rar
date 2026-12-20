@@ -1,0 +1,17 @@
+# Dependências Python do gpu-rar.
+# Ambiente testado: Python 3.14.11 (Windows x64), torch 2.14.1+cu130,
+# numpy 2.5.5, brotli 1.2.1 (GPU NVIDIA RTX 3060, CUDA 13.0).
+#
+# Para instalar o torch com CUDA no Windows:
+#   pip install torch --index-url https://download.pytorch.org/whl/cu130
+# e depois:
+#   pip install -r requirements.txt
+
+numpy>=1.26
+torch>=2.4
+brotli>=1.1
+
+# Opcionais: baselines extras zstd/lz4 no harness (gpurar/baselines.py os
+# detecta em try/except e roda sem eles).
+# zstandard>=0.22
+# lz4>=4.3
