@@ -36,7 +36,8 @@ mercado estão marcadas como **[estimado]**.
 | Inflate CUDA (1 thread/stream) | pronto, testado vs zlib níveis 1/6/9 | DLL 3,5–5,6 ms; DLL+parse 8,6–10,2 ms (8 MiB / 2048 entradas) |
 | rANS CUDA nativo (DLL) | pronto, testado | 0,9–2,9 GiB/s comp / 1,1–2,2 GiB/s decomp (8 MiB) |
 | CLI Python | `compress`, `decompress`, `deflate`, `inflate`, `zip`, `unzip`, `bench`, `gui`; `--json` | `--help` **102 ms [medido]**; `deflate`/`inflate` com `--parsing/--podar/--iteracoes/--workers`; `zip/unzip` com extração segura |
-| GUI | nova, fina em tkinter, consome o CLI via subprocesso | `python -m gpurar gui`; `--check` = **207 ms [medido]** |
+| GUI | tkinter com fila de arquivos e ZIP consumindo o daemon (progresso/cancelar) | `python -m gpurar gui`; `--check` = **207 ms [medido]** |
+| daemon | `gpurar daemon` JSON-RPC NDJSON (TCP 127.0.0.1 ou `--stdio`), reusa CUDA/torch | progresso incremental, `cancelar` cooperativo, `shutdown`, descoberta por arquivo; testado em `test_daemon.py` |
 | build nativo | Windows: 5 scripts `.ps1`; Unix: `tools/build_native_unix.sh`; CI matriz 3 SOs | DLLs Windows geradas; `.so/.dylib` via script/CI |
 | carregador nativo | resolve `.dll`/`.so`/`.dylib` por plataforma | `gpurar/_libpath.py` |
 
@@ -63,14 +64,19 @@ mercado estão marcadas como **[estimado]**.
    `gui` e `--json` em todos os comandos de arquivo. Faltam: progresso
    incremental/stdio para operações longas, modo batch, `--json` no `bench`
    e perfis de opções salvas.
-5. **GUI**: a tkinter atual é funcional e leve, mas básica visualmente. Para
-   produto, migrar para Tauri (Rust + WebView2) ou Qt nativo mantendo o
-   mesmo protocolo de CLI/daemon. Falta feedback de progresso real (o CLI
-   imprime só no fim), fila de arquivos, extração de ZIP e perfis.
-6. **Servidor/daemon local**: carregar torch/CUDA leva segundos; uma GUI ou
-   automação que chama o CLI repetidamente paga esse custo a cada arquivo.
-   Um `gpurar daemon` (JSON-RPC/HTTP em `127.0.0.1`) reutilizaria contexto
-   CUDA/estado e eliminaria o startup por operação.
+5. **GUI**: a tkinter atual já consome o daemon, tem fila de arquivos,
+   operações `.gpurar`/Deflate/ZIP (criar/extrair), opções do encoder,
+   progresso incremental e cancelamento cooperativo; o visual ainda é básico.
+   Para produto, migrar para Tauri (Rust + WebView2) ou Qt nativo mantendo o
+   mesmo protocolo JSON-RPC do daemon. Faltam perfis/histórico persistentes e
+   edição de opções por job.
+6. **Servidor/daemon local**: implementado `gpurar daemon` (NDJSON via TCP em
+   127.0.0.1 ou `--stdio`), com descoberta por arquivo (host/port/pid),
+   `ping`/`info`, comandos de arquivo, progresso incremental, `cancelar`
+   cooperativo e `shutdown`; operações serializadas por lock e contexto
+   CUDA/torch/bibliotecas nativas reutilizados entre requisições. Faltam:
+   autenticação/token (se um dia escutar além de localhost), prioridades e
+   persistência de fila/histórico.
 7. **Rede de segurança**: limites de memória/entrada em `inflate`/ZIP
    (proteção contra zip bombs), fuzzing do inflate/parse ZIP, CRC/verificação
    de integridade no `.gpurar` (já tem CRC32 por chunk), formatos
@@ -134,7 +140,17 @@ mercado estão marcadas como **[estimado]**.
   [--parsing ...] [--podar ...] [--iteracoes ...] [--workers ...] [--json]`
   e `python -m gpurar unzip <arquivo.zip> [-o pasta] [--device auto|cpu|cuda]
   [--json]` (extração rejeita caminhos absolutos/`..`)
-- `python -m gpurar bench ...` e `python -m gpurar gui [--check]`
+- `python -m gpurar bench ...`, `python -m gpurar gui [--check]` e
+  `python -m gpurar daemon [--host 127.0.0.1 --port 0 --discovery arquivo
+  --stdio --precarregar]`
+- Daemon (`gpurar/daemon.py` + `gpurar/daemon_client.py`): protocolo JSON-RPC
+  em NDJSON — requisição `{"id":..., "comando":..., "params":{...},
+  "progresso":true}`; respostas `evento="progresso"` (feito/total/pct) e
+  `evento="resultado"` (ok + campos do resultado). Comandos: ping/info,
+  compress/decompress/deflate/inflate/zip/unzip, cancelar (id alvo, sem
+  esperar o lock), shutdown. TCP escuta só 127.0.0.1 com porta livre e grava
+  `%TEMP%/gpurar-daemon.json` (host/port/pid); `--stdio` fala o mesmo NDJSON
+  por stdin/stdout. Operações reutilizam o mesmo processo/contexto CUDA.
 - Imports pesados preguiçosos: `--help` em **102 ms [medido]** (era 1922 ms);
   `gui --check` em 207 ms; `import gpurar.gui` em 67 ms. Erros com `--json`
   devolvem `{"ok": false, "erro": ...}` e código de saída 1.
@@ -159,13 +175,17 @@ mercado estão marcadas como **[estimado]**.
 
 ### 4.2 GUI atual
 
-- `gpurar/gui.py` (tkinter, biblioteca padrão): comprimir/descomprimir
-  `.gpurar`, escolher entrada/saída, dispositivo, streams, chunk, log e
-  cancelar. **Não importa torch**: chama `python -m gpurar compress|decompress`
-  em subprocesso e lê o stdout em thread.
-- Consumo do CLI via subprocesso = isolamento de falhas/memória e startup
-  rápido; o custo é o startup Python+torch no subprocesso (~2 s) e a ausência
-  de progresso incremental. O daemon resolve ambos.
+- `gpurar/gui.py` (tkinter, biblioteca padrão): **fila de arquivos**
+  (operações `.gpurar` comprimir/descomprimir, Deflate comprimir/descomprimir,
+  criar ZIP com múltiplos arquivos, extrair ZIP), opções (dispositivo, parsing,
+  podar, iterações, workers, chunk MiB, streams), barra de progresso
+  alimentada pelos eventos do daemon, log, cancelar (cooperativo via daemon)
+  e edição da saída com duplo clique.
+- **Não importa torch**: fala com o `gpurar daemon` via
+  `gpurar.daemon_client` (garante/inicia o daemon em background, envia os
+  jobs sequencialmente e reutiliza o contexto CUDA/torch entre eles; se o
+  daemon cair, tenta reiniciar uma vez). O custo de startup do torch é pago
+  uma única vez no daemon (~2 s) e não por arquivo.
 
 ### 4.3 Avaliação de stacks (performance + custo)
 
@@ -194,7 +214,7 @@ Comparação de stacks para CLI e GUI:
 | **Tauri** (Rust + WebView2/WebKit) | ~80–250 ms [estimado] | ~5–15 MB; WebView do SO | Rust chama API C/DLLs ou CLI | **melhor GUI “de produto”** (leve, rápida, cross-platform); exige toolchain Rust/web |
 | **Qt nativo (C++)** | ~30–100 ms [estimado] | ~15–40 MB | direta (C++/DLLs) | **mais performático** e maduro; maior custo de UI |
 | **PySide6/PyQt6** | ~250–500 ms [estimado] | ~80–200 MB | Python direto | conveniente, mas carrega Qt + Python; pesado para distribuir |
-| **tkinter** (atual) | **~70 ms de import; 207 ms no check** | embutido no Python (~poucos MB) | via subprocesso CLI | **mais leve e rápido para começar**, visual básico; ótima GUI fina |
+| **tkinter** (atual) | **~70 ms de import; 207 ms no check** | embutido no Python (~poucos MB) | via daemon JSON-RPC | **mais leve e rápido para começar**, visual básico; ótima GUI fina |
 | GUI web local (servidor + browser) | ~2 s (servidor com torch) | browser já aberto | HTTP/JSON-RPC | zero instalação de UI; bom para uso técnico |
 
 Para **throughput de arquivos grandes**, todos empatam: o custo dominante é o
@@ -229,10 +249,13 @@ teste `tests/test_cli.py`, script portátil Windows
 - Falta: assinatura de código, compilar o instalador Inno Setup e publicar
   releases/wheels por SO no CI a partir dos artefatos já gerados.
 
-**Fase 2 — GUI de produto e daemon** (2–4 semanas)
-- `gpurar daemon` (JSON-RPC local) com progresso incremental e reuso de
-  CUDA/torch; migrar a GUI tkinter para Tauri (ou Qt) falando com o daemon;
-  fila de arquivos, ZIP, perfis e histórico.
+**Fase 2 — GUI de produto e daemon** *(núcleo concluído: `gpurar daemon`
+JSON-RPC TCP/stdio reutilizando CUDA/torch, progresso incremental, cancelar
+cooperativo, shutdown e descoberta; GUI tkinter com fila de arquivos, ZIP,
+progresso, cancelar e log consumindo o daemon; `tests/test_daemon.py`)*
+- Falta: migrar a GUI para Tauri/Qt (visual de produto), perfis/histórico
+  persistentes, autenticação/token se escutar além de localhost e testes de
+  carga com múltiplos clientes.
 
 **Fase 3 — núcleo nativo portátil, binários leves** (4–8 semanas)
 - Portar alg2 (BWT/MTF/RLE/Huffman) e o caminho CPU do Deflate para C++/CUDA
@@ -242,7 +265,8 @@ teste `tests/test_cli.py`, script portátil Windows
 
 ## 6. Arquivos relacionados
 
-- CLI: `gpurar/cli.py`; GUI: `gpurar/gui.py`; libs portáteis:
-  `gpurar/_libpath.py`; build Unix: `tools/build_native_unix.sh`; CI:
-  `.github/workflows/ci.yml`.
+- CLI: `gpurar/cli.py`; operações: `gpurar/ops.py`; daemon/cliente:
+  `gpurar/daemon.py`, `gpurar/daemon_client.py`; GUI: `gpurar/gui.py`;
+  libs portáteis: `gpurar/_libpath.py`; build Unix:
+  `tools/build_native_unix.sh`; CI: `.github/workflows/ci.yml`.
 - Resultados que embasam os números: `docs/resultados.md`, `results/*.txt|csv`.

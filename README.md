@@ -25,8 +25,11 @@ gpurar/
   data.py        # datasets sintéticos determinísticos
   baselines.py   # codecs nativos da CPU para referência
   bench.py       # harness de medição + geração de relatório
-  cli.py         # CLI: compress/decompress/deflate/inflate/zip/unzip/bench/gui + --json
-  gui.py         # GUI fina tkinter que consome o CLI via subprocesso
+  ops.py         # operações de arquivo compartilhadas (CLI + daemon + GUI)
+  daemon.py      # daemon local JSON-RPC em NDJSON (TCP 127.0.0.1 ou --stdio)
+  daemon_client.py # cliente do daemon (descoberta, ping, executar, cancelar)
+  cli.py         # CLI: compress/decompress/deflate/inflate/zip/unzip/bench/gui/daemon
+  gui.py         # GUI tkinter com fila de arquivos/ZIP consumindo o daemon
   _libpath.py    # resolve native/*.{dll,so,dylib} por plataforma (env/repo/pacote)
 pyproject.toml     # empacotamento (pip install . / wheel) e entry point `gpurar`
 setup.py           # build customizado: inclui as DLLs/so/dylib no wheel
@@ -45,6 +48,7 @@ tests/
   test_native.py
   test_zip_deflate.py
   test_cli.py
+  test_daemon.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   resultados.md       # análise dos resultados do benchmark
@@ -93,6 +97,7 @@ python tests/test_mtf_par.py
 python tests/test_native.py      # kernel CUDA nativo (pula se a DLL não foi compilada)
 python tests/test_zip_deflate.py # Deflate/ZIP: zlib valida o encoder; inflate CUDA
 python tests/test_cli.py         # CLI completa (deflate/inflate/zip/unzip/.gpurar/JSON)
+python tests/test_daemon.py      # daemon local JSON-RPC (TCP/stdio, progresso, cancelar)
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # kernels CUDA nativos do rANS/LZ77/Deflate: compilar (nvcc + CUB) e medir
@@ -132,7 +137,9 @@ powershell -ExecutionPolicy Bypass -File tools/empacotar_windows.ps1          # 
 powershell -ExecutionPolicy Bypass -File tools/empacotar_windows.ps1 -Zip     # gera .zip
 powershell -ExecutionPolicy Bypass -File tools/empacotar_windows.ps1 -SemDeps # leve, sem deps
 
-python -m gpurar gui                          # GUI tkinter (chama o CLI; --check testa o Tk)
+python -m gpurar gui                          # GUI tkinter (fila .gpurar/Deflate/ZIP via daemon; --check)
+python -m gpurar daemon                       # daemon local JSON-RPC (TCP 127.0.0.1; reusa CUDA/torch)
+python -m gpurar daemon --stdio               # daemon falando NDJSON por stdin/stdout
 # (a análise de evolução/binários/CLI/GUI/stacks está em docs/evolucao.md)
 
 # benchmark ponta a ponta do formato (razão e tempo CPU x GPU; varre streams)

@@ -1,9 +1,9 @@
 """Interface de linha de comando do gpu-rar.
 
 Imports pesados (torch/arquivo/bench/deflate/zipmod) são preguiçosos:
-``--help``, ``--json`` leve e o lançamento da GUI não carregam o PyTorch.
-Todos os comandos aceitam ``--json`` (exceto ``bench``/``gui``), imprimindo
-uma única linha JSON com o resultado — útil para GUI/automação.
+``--help`` e o lançamento da GUI/daemon não carregam o PyTorch. Todos os
+comandos de arquivo aceitam ``--json`` (uma linha JSON no stdout) e
+``--progresso`` (linhas JSON de progresso no stderr).
 """
 
 from __future__ import annotations
@@ -11,19 +11,12 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-import time
 from pathlib import Path
 
-__version__ = "0.2.0"
+from . import __version__
+
 _COMANDOS = ("bench", "compress", "decompress", "deflate", "inflate", "zip",
-             "unzip", "gui")
-
-
-def _device(nome: str) -> str:
-    if nome == "auto":
-        import torch
-        return "cuda" if torch.cuda.is_available() else "cpu"
-    return nome
+             "unzip", "gui", "daemon")
 
 
 def _emitir(args: argparse.Namespace, texto: str, obj: dict) -> None:
@@ -139,218 +132,82 @@ def _rodar_bench(args: argparse.Namespace) -> int:
 
 
 def _rodar_compress(args: argparse.Namespace) -> int:
-    from . import arquivo
-    entrada = Path(args.entrada)
-    dados = entrada.read_bytes()
-    device = _device(args.device)
-    cb = _progresso(args, "compress")
-    if cb is not None:
-        cb(0, len(dados))
-    t0 = time.perf_counter()
-    blob = arquivo.comprimir(dados, device=device,
-                             chunk_size=int(args.chunk_mib * (1 << 20)),
-                             streams=args.streams, progresso=cb)
-    dt = time.perf_counter() - t0
-    saida = Path(args.saida) if args.saida else entrada.with_name(entrada.name + ".gpurar")
-    saida.write_bytes(blob)
-    razao = len(dados) / len(blob) if blob else 0.0
-    mib_s = (len(dados) / (1 << 20)) / dt if dt > 0 else 0.0
-    txt = (f"{entrada} -> {saida}: {len(dados)} -> {len(blob)} bytes "
-           f"(razão {razao:.2f}x, {mib_s:.1f} MiB/s, {dt * 1e3:.0f} ms, device {device})")
-    _emitir(args, txt, {
-        "ok": True, "comando": "compress", "formato": "gpurar",
-        "entrada": str(entrada), "saida": str(saida),
-        "entrada_bytes": len(dados), "saida_bytes": len(blob),
-        "razao": round(razao, 4), "tempo_ms": round(dt * 1e3, 2),
-        "mib_s": round(mib_s, 2), "device": device,
-        "chunk_mib": args.chunk_mib, "streams": args.streams,
-    })
+    from . import ops
+    r = ops.op_compress(args.entrada, saida=args.saida, device=args.device,
+                        chunk_mib=args.chunk_mib, streams=args.streams,
+                        progresso=_progresso(args, "compress"))
+    txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"(razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, device {r['device']})")
+    _emitir(args, txt, r)
     return 0
 
 
 def _rodar_decompress(args: argparse.Namespace) -> int:
-    from . import arquivo
-    entrada = Path(args.entrada)
-    blob = entrada.read_bytes()
-    device = _device(args.device)
-    cb = _progresso(args, "decompress")
-    t0 = time.perf_counter()
-    dados = arquivo.descomprimir(blob, device=device, streams=args.streams,
-                                 progresso=cb)
-    dt = time.perf_counter() - t0
-    if args.saida:
-        saida = Path(args.saida)
-    elif entrada.suffix == ".gpurar":
-        saida = entrada.with_suffix("")
-    else:
-        saida = entrada.with_name(entrada.name + ".out")
-    saida.write_bytes(dados)
-    mib_s = (len(dados) / (1 << 20)) / dt if dt > 0 else 0.0
-    txt = (f"{entrada} -> {saida}: {len(blob)} -> {len(dados)} bytes "
-           f"({mib_s:.1f} MiB/s, {dt * 1e3:.0f} ms, device {device})")
-    _emitir(args, txt, {
-        "ok": True, "comando": "decompress", "formato": "gpurar",
-        "entrada": str(entrada), "saida": str(saida),
-        "entrada_bytes": len(blob), "saida_bytes": len(dados),
-        "razao": round(len(dados) / len(blob), 4) if blob else 0.0,
-        "tempo_ms": round(dt * 1e3, 2), "mib_s": round(mib_s, 2),
-        "device": device, "streams": args.streams,
-    })
+    from . import ops
+    r = ops.op_decompress(args.entrada, saida=args.saida, device=args.device,
+                          streams=args.streams, progresso=_progresso(args, "decompress"))
+    txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"({r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, device {r['device']})")
+    _emitir(args, txt, r)
     return 0
 
 
 def _rodar_deflate(args: argparse.Namespace) -> int:
-    from . import deflate
-    entrada = Path(args.entrada)
-    dados = entrada.read_bytes()
-    device = _device(args.device)
-    cb = _progresso(args, "deflate")
-    if cb is not None:
-        cb(0, len(dados))
-    t0 = time.perf_counter()
-    blob = deflate.comprimir_deflate(
-        dados, device=device, chunk_size=int(args.chunk_mib * (1 << 20)),
-        parsing=args.parsing, iteracoes=args.iteracoes, podar=args.podar,
-        workers=args.workers, cadeia=args.cadeia, progresso=cb)
-    dt = time.perf_counter() - t0
-    saida = Path(args.saida) if args.saida else entrada.with_name(entrada.name + ".deflate")
-    saida.write_bytes(blob)
-    razao = len(dados) / len(blob) if blob else 0.0
-    mib_s = (len(dados) / (1 << 20)) / dt if dt > 0 else 0.0
-    txt = (f"{entrada} -> {saida}: {len(dados)} -> {len(blob)} bytes "
-           f"(razão {razao:.2f}x, {mib_s:.1f} MiB/s, {dt * 1e3:.0f} ms, {args.parsing}, device {device})")
-    _emitir(args, txt, {
-        "ok": True, "comando": "deflate", "formato": "deflate",
-        "entrada": str(entrada), "saida": str(saida),
-        "entrada_bytes": len(dados), "saida_bytes": len(blob),
-        "razao": round(razao, 4), "tempo_ms": round(dt * 1e3, 2),
-        "mib_s": round(mib_s, 2), "device": device,
-        "parsing": args.parsing, "podar": args.podar, "iteracoes": args.iteracoes,
-        "workers": args.workers, "cadeia": args.cadeia, "chunk_mib": args.chunk_mib,
-    })
+    from . import ops
+    r = ops.op_deflate(
+        args.entrada, saida=args.saida, device=args.device,
+        chunk_mib=args.chunk_mib, parsing=args.parsing, podar=args.podar,
+        iteracoes=args.iteracoes, workers=args.workers, cadeia=args.cadeia,
+        progresso=_progresso(args, "deflate"))
+    txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"(razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, "
+           f"{r['parsing']}, device {r['device']})")
+    _emitir(args, txt, r)
     return 0
 
 
 def _rodar_inflate(args: argparse.Namespace) -> int:
-    import zlib
-    entrada = Path(args.entrada)
-    blob = entrada.read_bytes()
-    t0 = time.perf_counter()
-    dados = zlib.decompress(blob, -15)
-    dt = time.perf_counter() - t0
-    if args.saida:
-        saida = Path(args.saida)
-    elif entrada.suffix in (".deflate", ".z", ".raw"):
-        saida = entrada.with_suffix("")
-    else:
-        saida = entrada.with_name(entrada.name + ".out")
-    saida.write_bytes(dados)
-    mib_s = (len(dados) / (1 << 20)) / dt if dt > 0 else 0.0
-    txt = (f"{entrada} -> {saida}: {len(blob)} -> {len(dados)} bytes "
-           f"({mib_s:.1f} MiB/s, {dt * 1e3:.1f} ms, inflate zlib)")
-    _emitir(args, txt, {
-        "ok": True, "comando": "inflate", "formato": "deflate",
-        "entrada": str(entrada), "saida": str(saida),
-        "entrada_bytes": len(blob), "saida_bytes": len(dados),
-        "razao": round(len(dados) / len(blob), 4) if blob else 0.0,
-        "tempo_ms": round(dt * 1e3, 2), "mib_s": round(mib_s, 2),
-    })
+    from . import ops
+    r = ops.op_inflate(args.entrada, saida=args.saida)
+    txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"({r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.1f} ms, inflate zlib)")
+    _emitir(args, txt, r)
     return 0
 
 
 def _rodar_zip(args: argparse.Namespace) -> int:
-    from . import zipmod
-    caminhos = [Path(p) for p in args.entradas]
-    entradas: dict[str, bytes] = {}
-    for p in caminhos:
-        if p.name in entradas:
-            raise ValueError(f"nome duplicado no ZIP: {p.name!r}")
-        entradas[p.name] = p.read_bytes()
-    device = _device(args.device)
-    t0 = time.perf_counter()
-    blob = zipmod.escrever_zip(
-        entradas, device=device, chunk_size=int(args.chunk_mib * (1 << 20)),
-        metodo=args.metodo, parsing=args.parsing, iteracoes=args.iteracoes,
-        podar=args.podar, workers=args.workers)
-    dt = time.perf_counter() - t0
-    saida = Path(args.saida) if args.saida else caminhos[0].with_name(caminhos[0].name + ".zip")
-    saida.write_bytes(blob)
-    total_in = sum(len(v) for v in entradas.values())
-    razao = total_in / len(blob) if blob else 0.0
-    mib_s = (total_in / (1 << 20)) / dt if dt > 0 else 0.0
-    txt = (f"{len(caminhos)} arquivo(s) -> {saida}: {total_in} -> {len(blob)} bytes "
-           f"(razão {razao:.2f}x, {mib_s:.1f} MiB/s, {dt * 1e3:.0f} ms, {args.parsing}, device {device})")
-    _emitir(args, txt, {
-        "ok": True, "comando": "zip", "formato": "zip",
-        "entrada": [str(p) for p in caminhos], "saida": str(saida),
-        "entradas": list(entradas.keys()),
-        "entrada_bytes": total_in, "saida_bytes": len(blob),
-        "razao": round(razao, 4), "tempo_ms": round(dt * 1e3, 2),
-        "mib_s": round(mib_s, 2), "device": device, "metodo": args.metodo,
-        "parsing": args.parsing, "podar": args.podar, "iteracoes": args.iteracoes,
-        "workers": args.workers, "chunk_mib": args.chunk_mib,
-    })
+    from . import ops
+    r = ops.op_zip(
+        args.entradas, saida=args.saida, device=args.device,
+        chunk_mib=args.chunk_mib, metodo=args.metodo, parsing=args.parsing,
+        podar=args.podar, iteracoes=args.iteracoes, workers=args.workers)
+    txt = (f"{len(r['entradas'])} arquivo(s) -> {r['saida']}: "
+           f"{r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"(razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, "
+           f"{r['parsing']}, device {r['device']})")
+    _emitir(args, txt, r)
     return 0
 
 
-def _extrair_seguro(nome: str, conteudo: bytes, raiz: Path) -> Path:
-    p = Path(nome)
-    if p.is_absolute() or p.drive or ".." in p.parts or any(x in ("", ".") for x in p.parts):
-        raise ValueError(f"caminho inseguro no ZIP: {nome!r}")
-    raiz_r = raiz.resolve()
-    destino = (raiz_r / p).resolve()
-    if destino != raiz_r and raiz_r not in destino.parents:
-        raise ValueError(f"caminho escapa da pasta de saída: {nome!r}")
-    destino.parent.mkdir(parents=True, exist_ok=True)
-    destino.write_bytes(conteudo)
-    return destino
-
-
 def _rodar_unzip(args: argparse.Namespace) -> int:
-    from . import inflate, zipmod
-    entrada = Path(args.entrada)
-    blob = entrada.read_bytes()
-    t0 = time.perf_counter()
-    if args.device == "cuda":
-        if not inflate.disponivel():
-            raise RuntimeError("inflate CUDA indisponível: " + str(inflate.motivo_indisponivel()))
-        dados = zipmod.ler_zip_gpu(blob)
-        modo = "cuda"
-    elif args.device == "cpu":
-        dados = zipmod.ler_zip(blob)
-        modo = "cpu"
-    else:  # auto
-        if _device("auto") == "cuda" and inflate.disponivel():
-            dados = zipmod.ler_zip_gpu(blob)
-            modo = "cuda"
-        else:
-            dados = zipmod.ler_zip(blob)
-            modo = "cpu"
-    dt_leitura = time.perf_counter() - t0
-    raiz = Path(args.saida) if args.saida else Path(entrada.stem or "extraido")
-    raiz.mkdir(parents=True, exist_ok=True)
-    total = 0
-    for nome, conteudo in dados.items():
-        _extrair_seguro(nome, conteudo, raiz)
-        total += len(conteudo)
-    dt = time.perf_counter() - t0
-    mib_s = (total / (1 << 20)) / dt if dt > 0 else 0.0
-    txt = (f"{entrada} -> {raiz}/: {len(dados)} arquivo(s), {len(blob)} -> {total} bytes "
-           f"({mib_s:.1f} MiB/s, {dt * 1e3:.0f} ms, decode {modo} {dt_leitura * 1e3:.0f} ms)")
-    _emitir(args, txt, {
-        "ok": True, "comando": "unzip", "formato": "zip",
-        "entrada": str(entrada), "saida": str(raiz),
-        "arquivos": list(dados.keys()), "n_arquivos": len(dados),
-        "entrada_bytes": len(blob), "saida_bytes": total,
-        "tempo_ms": round(dt * 1e3, 2), "decode_ms": round(dt_leitura * 1e3, 2),
-        "mib_s": round(mib_s, 2), "device": modo,
-    })
+    from . import ops
+    r = ops.op_unzip(args.entrada, saida=args.saida, device=args.device)
+    txt = (f"{r['entrada']} -> {r['saida']}/: {r['n_arquivos']} arquivo(s), "
+           f"{r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"({r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, decode {r['device']} {r['decode_ms']:.0f} ms)")
+    _emitir(args, txt, r)
     return 0
 
 
 def _rodar_gui(args: argparse.Namespace) -> int:
     from . import gui
     return gui.main(["--check"] if getattr(args, "check", False) else [])
+
+
+def _rodar_daemon(args: argparse.Namespace) -> int:
+    from . import daemon
+    return daemon.servir(host=args.host, port=args.port, discovery=args.discovery,
+                         stdio=args.stdio, precarregar=args.precarregar)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -411,9 +268,19 @@ def main(argv: list[str] | None = None) -> int:
     punz.add_argument("--device", default="auto", help="auto, cpu ou cuda")
     _add_json(punz)
 
-    pg = sub.add_parser("gui", help="abre a interface gráfica (tkinter) que chama o CLI")
+    pg = sub.add_parser("gui", help="abre a interface gráfica (tkinter) que consome o daemon/CLI")
     pg.add_argument("--check", action="store_true",
                     help="só verifica se o Tk está disponível e sai")
+
+    pda = sub.add_parser("daemon", help="servidor local JSON-RPC (reusa contexto CUDA/torch)")
+    pda.add_argument("--host", default="127.0.0.1", help="endereço de escuta (default localhost)")
+    pda.add_argument("--port", type=int, default=0, help="porta TCP (0 = escolhe uma livre)")
+    pda.add_argument("--discovery", default=None,
+                     help="arquivo JSON de descoberta (default: <temp>/gpurar-daemon.json)")
+    pda.add_argument("--stdio", action="store_true",
+                     help="fala NDJSON por stdin/stdout em vez de TCP")
+    pda.add_argument("--precarregar", action="store_true",
+                     help="carrega torch/CUDA no startup do daemon")
 
     args = p.parse_args(argv)
     try:
@@ -431,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
             return _rodar_zip(args)
         if args.cmd == "unzip":
             return _rodar_unzip(args)
+        if args.cmd == "daemon":
+            return _rodar_daemon(args)
         return _rodar_gui(args)
     except Exception as e:
         if getattr(args, "json", False):
