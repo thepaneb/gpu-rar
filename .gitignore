@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+results/
+tools/*.exe
+tools/*.dll
+tools/*.obj
+tools/*.pdb
+native/*.dll
+native/*.lib
+native/*.exp
+native/*.pdb

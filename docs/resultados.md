@@ -1,0 +1,706 @@
+# Resultados do benchmark CPU × GPU
+
+Execução final em 20/12/2026, Windows, **NVIDIA GeForce RTX 3060 (12 GB, sm_86)**,
+driver 621.40, `torch 2.14.1+cu130`, **1 thread de CPU**, mediana de 5
+repetições. Datasets sintéticos determinísticos de 1 e 8 MiB; limites por
+etapa: BWT 4 MiB, MTF 2 MiB, LZ77 1 MiB (etapas de maior custo assintótico).
+
+Metodologia: o **mesmo código** (primitivas vetorizadas em `gpurar/kernels.py`)
+roda nos dois dispositivos; tempos da GPU medidos com eventos CUDA e da CPU
+com `perf_counter`. Throughput relativo aos bytes de entrada. As tabelas
+completas são geradas em `results/resumo.md` a cada execução. (As seções do
+MTF inverso paralelo e da comparação com o nvCOMP trazem medições dedicadas
+feitas em 19–20/12.)
+
+## Speedup agregado (mediana entre datasets e tamanhos)
+
+| etapa | n | mediana | min | max |
+|---|---|---|---|---|
+| shuffle4 encode | 12 | **70.8x** | 21.2x | 114.8x |
+| shuffle4 decode | 12 | **69.1x** | 18.7x | 137.4x |
+| mtf decode (paralela) | 6 | **63.7x** | 58.3x | 66.3x |
+| bwt encode | 6 | **37.9x** | 18.0x | 43.6x |
+| bwt decode | 6 | **34.7x** | 20.9x | 41.2x |
+| bwt+rle encode | 6 | **37.4x** | 28.2x | 44.0x |
+| bwt+rle decode | 6 | **31.4x** | 20.5x | 39.6x |
+| bwt+rle+huf encode | 6 | **21.8x** | 13.0x | 22.3x |
+| bwt+rle+huf decode | 6 | **7.8x** | 5.1x | 12.4x |
+| huffman encode | 12 | **15.8x** | 12.0x | 21.2x |
+| huffman decode | 12 | **12.0x** | 2.1x | 28.1x |
+| rans encode | 12 | **0.7x** | 0.5x | 0.9x |
+| rans decode | 12 | **0.3x** | 0.2x | 0.6x |
+| mtf encode | 6 | **15.7x** | 11.2x | 21.7x |
+| mtf_serial decode (referência) | 6 | **0.9x** | 0.7x | 1.0x |
+| lz77 encode | 6 | **5.7x** | 4.5x | 14.1x |
+| lz77 decode | 6 | **1.0x** | 0.5x | 1.0x |
+| delta_zigzag encode | 12 | **16.5x** | 9.8x | 20.0x |
+| delta_zigzag decode | 12 | **15.1x** | 10.2x | 21.2x |
+| bitpack4 encode | 12 | **8.8x** | 0.2x | 23.5x |
+| bitpack4 decode | 12 | **12.9x** | 0.3x | 32.9x |
+| rle encode | 12 | **12.7x** | 0.5x | 41.3x |
+| rle decode | 12 | **4.7x** | 0.5x | 10.9x |
+
+(Linhas `mtf` e `mtf_serial` só aparecem em 1 MiB: o MTF é limitado a 2 MiB por
+padrão. O speedup é o do **mesmo algoritmo** nos dois dispositivos; para
+comparar a melhor implementação em cada dispositivo, veja a seção do MTF
+inverso paralelo.)
+
+## Razões de compressão observadas
+
+| codificador | texto | json | logs | dna | f32 | aleatório |
+|---|---|---|---|---|---|---|
+| `huffman` (ordem 0) | 1.79 | 1.76 | 1.51 | 4.00 | 1.15 | 1.00 |
+| `rans` (ordem 0) | 1.81 | 1.78 | 1.52 | 4.03 | 1.15 | 1.00 |
+| `lz77` (protótipo) | 1.00 | 1.60 | 3.49 | 1.00 | 1.00 | 1.00 |
+| `bwt+rle+huf` (pipeline isolado, 1 bloco de 8 MiB) | **6.07** | **11.11** | **9.14** | 2.98 | 1.12 | 0.89 |
+| `bwt+mtf+rle+huf` (formato `.gpurar`, chunks de 1 MiB, com fallback cru) | **5.25** | **9.37** | **7.46** | 2.38 | 1.00 | 1.00 |
+| zlib (baseline CPU) | 5.36 | 8.59 | 7.54 | 3.49 | 1.14 | 1.00 |
+| brotli (baseline CPU) | 4.72 | 9.40 | 7.94 | 3.40 | 1.75 | 1.00 |
+
+## Análise
+
+1. **A GPU vence nas etapas que mapeiam em `map`/`scan`/`sort`**: shuffle
+   ~69–71x, MTF decode paralelo ~64x, BWT ~35–38x, Huffman ~12–16x, MTF
+   encode ~16x, LZ77 matching ~6x (mediana 5,7x).
+2. **O tamanho importa**: em 1 MiB alguns kernels ficam abaixo de 1x
+   (bitpack, RLE) enquanto em 8 MiB as mesmas etapas chegam a 15–45x.
+   Overhead de lançamento de kernel domina em dados pequenos: eles não pagam
+   a ida à GPU.
+3. **BWT é o destaque**: a inversa, que na CPU single-thread leva ~300 ms por
+   MiB, roda em ~13 ms na GPU. Confirma a literatura: BWT é dominada por
+   sort/permutação, o que a GPU faz bem quando o algoritmo é vetorizado.
+4. **Huffman** (encode/decode paralelos via gap array): ~16x/~12x.
+5. **rANS não ganhou na GPU** (encode 0,7x, decode 0,3x): a implementação
+   intercalada em primitivas genéricas vira `n/N` rodadas com dezenas de
+   kernels minúsculos; o overhead de lançamento domina na GPU enquanto a CPU
+   executa o mesmo laço quase sem custo fixo. É a etapa que a literatura só
+   acelera com kernel CUDA dedicado (como o nvCOMP ANS). O modelo é exato:
+   razões batem com o Huffman e o round-trip passa.
+6. **MTF**: encode paralelo ~16x (após vetorizar o ranking e usar layout
+   `[A, B]` no `cummax`). A inversa, que antes era a referência serial
+   (~0,9x), agora tem versão paralela (`mtf_decode`, scan de permutações -
+   detalhes na seção própria abaixo): **~64x** no critério "mesmo algoritmo
+   CPU x GPU" e **~12–14x** contra a melhor implementação em cada dispositivo
+   (serial na CPU vs paralela na GPU). Uma inversa sequencial não é destino:
+   o problema é expressável como composição de permutações.
+7. **LZ77**: o matching paralelo acelera na GPU (5,7x mediana, 14,1x no
+   melhor caso), mas a decodificação de referência é sequencial (1,0x) e a
+   seleção disjunta conservadora limita a razão (boa em json/logs, ~1,0 em
+   texto/dna). O guloso ótimo de LZ é intrinsecamente serial - em troca, a
+   seleção do protótipo é 100% vetorizada e sempre válida.
+8. **Pipeline completo** `bwt+rle+huf` (isolado no harness): encode ~22x,
+   decode ~8x depois da vetorização da tabela de Huffman. O formato `.gpurar`
+   usa agora o pipeline bzip2-like `bwt+mtf+rle+huf` - resultados ponta a
+   ponta na seção seguinte.
+9. **Transferências PCIe** (este equipamento): H2D ~4–14 GB/s,
+   D2H ~6–24 GB/s. Para 8 MiB isso é ~0,5–1,5 ms por direção - decisivo em
+   dados pequenos; o pipeline ideal sobrepõe transferência e computação.
+
+## Lições para o gpu-rar
+
+- GPU vale para **transformadas e codificação de entropia com tabela**
+  (BWT, shuffle, Huffman, filtros numéricos, matching LZ) em blocos grandes.
+- "Serial por natureza" depende do algoritmo: a inversa do MTF foi
+  paralelizada com um **scan de permutações** (12–14x na GPU). Já rANS em
+  torch puro e a inversa de LZ continuam sem ganho em primitivas genéricas -
+  só aceleram com kernels dedicados que explorem lanes em threads.
+- Dados pequenos (< ~256 KiB) não compensam: transferência + overhead.
+- Cuidado com **overhead de CPU escondido**: a reconstrução da tabela de
+  Huffman em loop Python custava 578 ms por chunk, mais que toda a
+  descompressão na GPU; vetorizar `_decode_table` derrubou para ~2 ms.
+- O pipeline BWT+MTF+RLE+Huffman já é competitivo em razão (perto de
+  zlib/brotli em texto/json/logs) e é o que o formato `.gpurar` usa.
+- O benchmark libera o cache da GPU entre fases e repete uma fase em caso de
+  OOM (uma execução completa chegou a cair por falta de memória no meio do
+  caminho).
+
+## Limitações
+
+- CPU medida com 1 thread; com todos os núcleos os speedups seriam menores.
+- Primitivas genéricas do PyTorch, não kernels CUDA otimizados (nvCOMP,
+  libcubwt).
+- Múltiplas execuções completas foram feitas; concordam nos números grandes
+  (BWT ~20–45x, shuffle ~25–140x, Huffman ~11–22x, etapas de 8 MiB), mas as
+  etapas pequenas (1 MiB) variam de 0,2x a 12x entre execuções. Números de
+  1 MiB devem ser lidos como ordem de grandeza.
+- MTF por blocos independentes perde parte da razão do MTF global; LZ77 com
+  seleção conservadora perde parte da razão do guloso ótimo.
+
+## MTF inverso paralelo (Weißenberger & Schmidt, ICPP'24)
+
+Até aqui a inversa do MTF era a referência sequencial (~0,9x CPU x GPU: a GPU
+não ajudava). Implementei a inversa paralela em `kernels.mtf_decode(mtf,
+block=8192, chunk=32)`, adaptando a ideia do artigo de 2024 (cuja referência
+em CUDA é `github.com/weissenberger/bzip2gpu`) para primitivas vetorizadas:
+
+- cada `chunk` de ranks define uma permutação de posições da lista (o efeito
+  acumulado dos move-to-front do chunk), calculada em paralelo por chunk:
+  `chunk` passos sobre arrays `[T, A]` (T chunks, A = max(rank)+1, só o
+  prefixo da lista que pode ser acessado);
+- um **scan de permutações** (Hillis-Steele, O(log G) rodadas, G = chunks por
+  bloco) propaga o estado da lista entre chunks;
+- os símbolos de saída saem de um gather final.
+
+Medições dedicadas (1 MiB, mediana de 3, chunk=32; `tools/mtf_tuning.py` e
+`tools/mtf_chunks.py`):
+
+| dataset | serial CPU | serial GPU | paralela GPU | ganho vs serial GPU | acessos A |
+|---|---|---|---|---|---|
+| texto | 173 ms | 182 ms | **14.2 ms** | 12.8x | 123 |
+| json | 172 ms | 192 ms | **14.5 ms** | 13.2x | 126 |
+| dna | 159 ms | 155 ms | **10.9 ms** | 14.2x | 85 |
+
+Varredura de `chunk` na GPU (texto): 8 → 29 ms · 16 → 19 ms · **32 → 14 ms** ·
+64 → 15 ms · 128 → 29 ms. Chunks menores reduzem o número de rodadas do laço
+(que é `chunk` passos), ao custo de mais linhas no scan.
+
+O benchmark completo (5 repetições, 1 MiB) confirma: `mtf decode` paralela em
+**10,5–27,2 ms** na GPU (aleatorio/f32, com A=256, são os mais lentos por
+tocarem mais posições da lista) contra 646–1794 ms na CPU — mediana de
+**63,7x** no critério mesmo-algoritmo; a `mtf_serial` fica em 0,9x
+(139–248 ms nos dois dispositivos).
+
+Na **CPU** a versão paralela fica 4–5x mais lenta que a serial (0,2–0,3x):
+o laço de tensores não é competitivo com listas Python em C. Em CPU use
+`mtf_decode_serial`; na GPU a paralela é a escolha certa. Com isso, o único
+passo que continuava serial no pipeline bzip2-like agora acelera na GPU.
+
+## Formato `.gpurar` ponta a ponta: pipeline bzip2-like
+
+O formato passou a usar por padrão o pipeline do bzip2 de verdade:
+`bwt -> mtf -> rle -> huffman` (alg 2; o antigo `bwt -> rle -> huffman` segue
+legível como alg 1). Mudanças:
+
+- **MTF entre a BWT e o RLE**: a BWT agrupa símbolos iguais em runs, o MTF
+  transforma esses runs em sequências de zeros, e o RLE os colapsa antes do
+  Huffman. Na descompressão a inversa do MTF é a **paralela** (scan de
+  permutações) na GPU e a serial na CPU.
+- **Fallback cru por chunk** (alg_chunk = 0, formato v2): se o payload
+  comprimido não for menor que o chunk original, o chunk é gravado cru - o
+  arquivo **nunca expande**.
+- **Otimizações de CPU escondidas no caminho** (achadas com
+  `tools/prof_arquivo.py`): `_decode_table` vetorizada com numpy (578 ms →
+  ~2 ms de desserialização por chunk), `_meta_da_tabela` vetorizada (37 ms →
+  1 ms) e `mtf_encode` sem `argsort`, com o `cummax` no layout `[A, B]`
+  (416 → 58 ms/MiB na GPU). Efeito: compressão de 1 MiB de texto na GPU
+  1299 → 327 ms; descompressão 630 → 85 ms.
+
+Razão de compressão (chunks de 1 MiB; `tools/bench_arquivo.py`):
+
+| dataset | alg 2: com MTF | alg 1: sem MTF | ganho | zlib | brotli |
+|---|---|---|---|---|---|
+| texto | **5.25** | 4.79 | +9.6% | 5.39 | 4.73 |
+| json | **9.37** | 8.70 | +7.7% | 8.73 | 9.46 |
+| logs | **7.46** | 7.12 | +4.8% | 7.53 | 7.78 |
+| dna | 2.38 | 2.38 | 0% | 3.50 | 3.41 |
+| f32 | 1.00 (cru) | 1.00 (cru) | — | 1.14 | 1.74 |
+| aleatório | 1.00 (cru) | 1.00 (cru) | — | 1.00 | 1.00 |
+
+O MTF rende +5–10% de razão em texto/json/logs (o pipeline fica entre zlib e
+brotli, acima do brotli em texto); em dna/f32/aleatório não há ganho com
+Huffman de ordem 0 - sem LZ nem filtro numérico, f32 e aleatório caem no
+fallback cru (antes do fallback, f32 expandia para 0.88 e aleatório para
+0.71).
+
+Tempo e throughput ponta a ponta (8 MiB, chunk de 1 MiB, 1 thread de CPU):
+
+| dataset | compress CPU | compress GPU | speedup | decompress CPU | decompress GPU | speedup |
+|---|---|---|---|---|---|---|
+| texto | 14.1 s (0.6 MiB/s) | **0.97 s (8.3 MiB/s)** | 14.6x | 3.59 s (2.2 MiB/s) | **0.56 s (14.3 MiB/s)** | 6.4x |
+| json | 12.9 s (0.6) | **1.03 s (7.7)** | 12.5x | 4.50 s (1.8) | **0.44 s (18.4)** | 10.3x |
+| logs | 13.2 s (0.6) | **1.06 s (7.6)** | 12.5x | 4.67 s (1.7) | **0.43 s (18.5)** | 10.8x |
+| dna | 7.59 s (1.1) | **1.05 s (7.6)** | 7.3x | 6.35 s (1.3) | **0.89 s (9.0)** | 7.1x |
+| f32 | 27.1 s (0.3) | **1.50 s (5.4)** | 18.1x | 4 ms (cru) | 4 ms (cru) | — |
+| aleatório | 27.5 s (0.3) | **1.41 s (5.7)** | 19.5x | 4 ms (cru) | 4 ms (cru) | — |
+
+Em 1 MiB: compressão 4.3–8.3x mais rápida na GPU (0.22–0.51 s contra
+0.94–4.24 s na CPU; 2.0–4.6 MiB/s), descompressão 7.1–9.9x (54–102 ms contra
+477–723 ms).
+
+Leituras:
+
+1. **De ponta a ponta a GPU ganha 7–19x** na compressão e 6–11x na
+   descompressão, mesmo com a CPU fazendo a escolha ótima de algoritmo em
+   cada dispositivo (decompressão serial na CPU, paralela na GPU).
+2. **O gargalo da compressão na GPU é o `mtf_encode` + BWT** (~60 ms + 16 ms
+   por MiB de texto); Huffman e serialização somam ~15 ms. A descompressão é
+   dominada pelo `huffman_decode` (~35 ms/MiB) e pelo MTF paralelo (~14 ms).
+3. **Throughput ainda longe de zlib/brotli** (bibliotecas C maduras: zlib
+   comprime a ~37 MiB/s e descomprime a ~1,3 GiB/s na CPU): o ganho de 7–19x
+   sobre a nossa própria CPU leva a ~8–9 MiB/s de compressão e ~14–19 MiB/s
+   de descompressão na GPU. BWT+MTF+Huffman é um algoritmo caro; o `.gpurar`
+   troca throughput por razão.
+4. **Razão competitiva** em texto/json/logs (5.25 / 9.37 / 7.46 contra zlib
+   5.39 / 8.73 / 7.53 e brotli 4.73 / 9.46 / 7.78), sem nunca expandir.
+
+### Chunks em paralelo com CUDA streams
+
+`comprimir`/`descomprimir` aceitam `streams=K` (CLI: `--streams K`): na GPU os
+chunks são processados em K CUDA streams concorrentes, uma thread por stream
+(`gpurar/arquivo.py::_em_streams`). Enquanto o chunk de um stream espera as
+sincronizações do caminho Python (`.tolist()`/`.cpu()` no Huffman, condições do
+`bwt_encode`), os kernels de outro stream já estão enfileirados, sobrepondo
+H2D, compute e D2H. A saída é idêntica à do caminho sequencial (testado).
+
+Varredura de K (8 MiB, chunk de 1 MiB, GPU, mediana de 2;
+`tools/bench_arquivo.py --devices cuda --streams 1,2,4,8`, dados em
+`results/arquivo_streams.csv`):
+
+| dataset | k=1 | k=2 | k=4 | k=8 | ganho em k=4 |
+|---|---|---|---|---|---|
+| **compressão** texto | 808 ms (9.9 MiB/s) | 656 ms (12.2) | **556 ms (14.4)** | 552 ms (14.5) | 1.45x |
+| compressão json | 813 ms (9.8) | 601 ms (13.3) | **565 ms (14.2)** | 570 ms (14.0) | 1.44x |
+| compressão dna | 826 ms (9.7) | 563 ms (14.2) | **484 ms (16.5)** | 500 ms (16.0) | 1.71x |
+| **descompressão** texto | 580 ms (13.8 MiB/s) | 385 ms (20.8) | **327 ms (24.5)** | 405 ms (19.7) | 1.77x |
+| descompressão json | 410 ms (19.5) | 290 ms (27.6) | **269 ms (29.7)** | 348 ms (23.0) | 1.52x |
+| descompressão dna | 829 ms (9.7) | 534 ms (15.0) | **411 ms (19.4)** | 509 ms (15.7) | 2.02x |
+
+Leituras:
+
+1. **K=4 é o ótimo**; K=8 já regride na descompressão (concorrência demais
+   para 8 chunks / pressão de memória). O ganho é sublinear (1.4–2.0x, não 4x):
+   os kernels do MTF/BWT são limitados por banda de memória, então os streams
+   preenchem lacunas de sincronização e ocupação, não somam banda.
+2. Com k=4 o formato ponta a ponta fica **~25x mais rápido que a CPU (1
+   thread) comprimindo** (texto: 14.1 s -> 0.56 s; json 22.9x; dna 15.7x) e
+   **~11–17x descomprimindo** (texto 3.59 s -> 0.33 s; json 16.7x; dna 15.4x),
+   chegando a **14–16 MiB/s de compressão** e **19–30 MiB/s de descompressão**
+   na GPU.
+3. O padrão continua `streams=1` (sequencial); ative com `--streams 4`.
+
+## Módulo ZIP/Deflate (encoder vetorizado + inflate CUDA por entrada)
+
+Resposta prática à pergunta "dá para levar a transposição ao ZIP/Deflate?":
+`gpurar/deflate.py` (encoder), `gpurar/zipmod.py` (contêiner ZIP) e
+`native/inflate_native.cu` (decoder). Tudo validado pelo `zlib`/`zipfile`
+(`tests/test_zip_deflate.py`).
+
+**Encoder Deflate padrão (RFC 1951), com caminhos nativos e vetorizado**:
+- **LZ77 guloso paralelo** (`kernels.lz77_greedy`): para cada posição testa
+  até ``cadeia`` (default do encoder **128**) ocorrências anteriores do mesmo
+  hash do k-grama (k = `min_len`; com k=3 o hash base 257 é injetivo → mesmo
+  hash = mesmo trigrama), em lote `[C, m]`, e escolhe o match mais longo
+  (empate: o mais próximo); `nxt[i]` = primeiro candidato que começa após o
+  fim do match i; a cadeia gulosa do início é marcada por **potências de
+  ponteiros** `pow = f∘f; vis |= pow(vis)` em O(log n) rodadas e ordenada por
+  **list ranking** (duplicação de ponteiros). (A seleção por ponto fixo do
+  LZ77 do harness colapsava: 198k candidatos → 604 aceitos; o guloso paralelo
+  dá a razão 3,0 em texto já com códigos fixos e 1 candidato.)
+- **Lazy matching opcional** (`preguicoso=True`, desligado no default atual):
+  descarta o candidato em `i` se o match em `i+1` for mais longo
+  (`leng[i] >= leng[i+1]`), como filtro de elegibilidade antes da cadeia
+  gulosa; `max_lazy` > 0 só aplica o lazy quando `leng[i] < max_lazy` (como o
+  zlib); `too_far` > 0 descarta match de comprimento mínimo a distância >
+  `too_far` (como o `TOO_FAR` do zlib).
+- **Varredura de parâmetros** (`tools/sweep_compressao.py`, 1 MiB, chunk
+  1 MiB, lazy desligado; o lazy em C profundo chega a piorar: em C=64 json
+  9,10 → 8,35 desligando; `max_lazy=4` fica entre os dois; `too_far=4096`
+  não ajudou e ficou em 0):
+  | C | texto | json | logs | dna | ms/MiB |
+  |---|---|---|---|---|---|
+  | 32 | 4,759 | 8,217 | 7,050 | 3,330 | ~9 |
+  | 64 | 5,093 | 8,346 | 7,146 | 3,378 | ~9–10 |
+  | **128** | **5,329** | **8,390** | **7,175** | **3,424** | ~10–11 |
+  | 256 | 5,361 | 8,425 | 7,186 | 3,457 | ~11–15 |
+  zlib6 de referência: 5,363 / 8,585 / 7,540 / 3,486. Chunk de 1 MiB também
+  melhora (~1%) e reduz o tempo (menos cabeçalhos/launches); default: **C=128,
+  chunk_size=1 MiB, preguicoso=False** (`max_lazy=0`, `too_far=0`).
+- **Motor nativo CUDA do LZ77** (`native/lz77_native.cu`, compilado por
+  `tools/build_lz77_native.ps1` com nvcc + headers CCCL/CUB, wrapper
+  `gpurar/lz77.py`): na GPU o `comprimir_deflate` usa por default
+  (`motor="auto"`) um kernel nativo que faz matching + seleção gulosa:
+  1. hash dos k-gramas → chave u64 `(hash<<32)|pos` → `cub::DeviceRadixSort::SortKeys`;
+  2. `k_rank` (posição → índice ordenado) e `k_cands`: uma thread por posição
+     percorre até C ocorrências anteriores do mesmo hash, compara bytes
+     (`while`, com rejeição rápida pelo byte em `best_len` e início em
+     `min_len` quando k ≤ 3) e escolhe o match mais longo (empate: o mais
+     próximo), aplicando `too_far`;
+  3. filtro lazy/max_lazy em `k_elig` + `cub::DeviceScan::InclusiveScan`
+     (MinOp) para o sufixo mínimo de elegíveis → `k_nxt`;
+  4. expansão por potências `f^(2^k)` (`k_expand`, corrida benigna só marca
+     sucessores da cadeia) + ranking por duplicação de ponteiros (`k_double`)
+     + `k_scatter` por rank.
+  Resultado **idêntico** ao LZ77 vetorizado em torch e ao nativo de CPU
+  (testado em 5 combinações de C/lazy/max_lazy/too_far × 3 datasets) e
+  **15–50× mais rápido** no greedy (0,9–1,1 ms vs 13–52 ms por chunk de
+  256 KiB, C=4).
+- **Motor nativo de CPU do LZ77** (`native/lz77_cpu.cpp`, compilado por
+  `tools/build_lz77_cpu.ps1` com MSVC, wrapper `gpurar/lz77_cpu.py`): mesmo
+  algoritmo (tabela hash aberta + cadeia `prev[]` + mesma elegibilidade e
+  seleção gulosa linear), para o default profundo (C=128) ser viável na CPU:
+  166–586 ms/MiB (20–64× mais lento que a GPU) em vez de ~50 s/MiB no caminho
+  torch. `motor="cpu"` usa o LZ77 nativo de CPU + tokens/pack em torch;
+  `motor="torch"` força o LZ77 vetorizado puro.
+- **Montagem de tokens + empacotamento nativos** (`native/deflate_pack.cu`,
+  `tools/build_deflate_pack.ps1`, wrapper `gpurar/pack.py`): com
+  `motor="cuda"` o bloco inteiro roda em kernels (sem tensores de tokens):
+  1. `gpurar_tokens_begin`: `k_put_matches` (delta de cobertura + match por
+     posição), `InclusiveSum` (CUB) → cobertura e índice do token por posição;
+     `k_emit` mapeia cada token em símbolo litlen/distância + extras e acumula
+     histogramas (286/30) e bits extras com `atomicAdd`;
+  2. cabeçalho dinâmico em Python a partir dos histogramas (Huffman + RLE,
+     ~0,3–0,5 ms/chunk);
+  3. `gpurar_pack_block`: `k_bits` forma `nbits` e valor de 64 bits (cabeçalho
+     + tokens + EOB), `ExclusiveSum` (CUB) → offsets e `k_scatter` espalha com
+     `atomicOr` nas palavras de 32 bits.
+  Perfil (1 chunk de 1 MiB, texto, C=128; `tools/prof_deflate.py`): LZ77
+  6,55 ms + tokens 0,86 ms + cabeçalho 0,55 ms + pack 0,29 ms → bloco 8,69 ms;
+  1 MiB completo em **8–9 ms (108–121 MiB/s)**. O LZ77 profundo agora domina
+  (~77% do tempo).
+- **Escolha de bloco por chunk (1 MiB por default) pelo menor em bits**:
+  **Huffman dinâmico** (BTYPE=10: árvores por bloco a partir das frequências dos
+  tokens — litlen 286 símbolos, dist 30, comprimentos ≤ 15 bits via
+  `_huffman_lengths`; cabeçalho de comprimentos com RLE 16/17/18 + alfabeto
+  de comprimentos (≤ 7 bits) na ordem da RFC montado em Python, que é
+  minúsculo), **Huffman fixo** (BTYPE=01) ou **stored** (BTYPE=00, cru, em
+  sub-blocos de ≤ 65535 bytes). Os bits de cada candidato são calculados sem
+  empacotar; só o vencedor é empacotado.
+- **Bit-packing vetorizado** por `cumsum` dos comprimentos + scatter
+  (`index_add_`) em palavras de 32 bits, agora com **tokens de até 64 bits**
+  (código dinâmico 15 + extra 5 + distância 15 + extra 13 → dois `index_add_`
+  por metade); código MSB-first = bits invertidos no scatter LSB-first.
+- Blocos concatenados de forma **contígua em bits** (alinhamento do stored
+  propagado pelo offset global mod 8).
+- Saída validada: `zlib.decompress(raw, -15)` e `zipfile` leem o resultado;
+  CPU e GPU produzem bytes idênticos.
+
+- **Parsing ótimo (DP com custo de bits)** (`parsing="otimo"` em
+  `comprimir_deflate`, default `"guloso"`): matching gera por posição a
+  **fronteira de Pareto** (distância crescente, comprimento estritamente
+  crescente) — na GPU em dois passes sobre as chaves ordenadas
+  (`gpurar_lz77_pareto` em `native/lz77_native.cu`: `k_pareto_count` →
+  `Scan` → `k_pareto_fill`, pares empacotados `(dist<<16)|len`; 12–14 ms/MiB)
+  ou na CPU (`build_pareto_cpu` em `native/lz77_cpu.cpp`, idêntico). O **DP**
+  (sequencial, em C++ nativo no `lz77_cpu.cpp`, `dp_otimo_core`) roda na CPU:
+  1. parse guloso inicial pela fronteira → árvores de Huffman (porta do
+     `_huffman_lengths` com heap e limite de 15 bits) → custos por símbolo;
+  2. para cada posição i, relaxa o literal (byte) e, para cada segmento da
+     fronteira, **todos os comprimentos** daquele segmento com a distância
+     mais próxima que os alcança: custo = código litlen + extras de
+     comprimento + código de distância + extras;
+  3. reconstrói as árvores a partir do parse e repete `iteracoes` vezes
+     (default 3), guardando o parse de menor total de bits de tokens.
+  O resultado é **byte-idêntico** entre CPU (matching+DP em C++) e GPU
+  (Pareto no kernel + DP em C++) — testado em `test_zip_deflate.py`.
+  Otimizações do DP: `(len, dist)` vencedor empacotado em um `uint32`
+  (`(dist<<9)|len`), `dist_cost[]` pré-computada por iteração e **poda de
+  opções** (`podar`, default **3**; `podar=0` = exato): nos dados, 81–93% dos
+  matches escolhidos ficam a ≤1 byte do comprimento máximo e boa parte cai em
+  fins de bucket de comprimento; relaxar só os `k` maiores comprimentos de
+  cada segmento da fronteira corta o DP de 60–75 ms para **31–59 ms** em
+  texto/json/logs (~2,2× em json/logs) com perda ≤ 0,8% de razão; em dna
+  (segmentos já curtos) o tempo fica igual. `iteracoes=2` reduz mais ~1/3 o
+  DP (perda ~0,5–1,3% de razão).
+  Resultados (`tools/bench_opt.py`, 1 MiB, `results/deflate_otimo.txt`):
+
+  | dataset | guloso GPU | ótimo GPU (3 it, podar=3) | exato GPU (podar=0) | rápido GPU (2 it, podar=3) | zlib6 |
+  |---|---|---|---|---|---|
+  | texto | 9 ms · 5,329 | 63 ms · **5,723** | 106 ms · 5,731 | 48 ms · 5,695 | 28 ms · 5,363 |
+  | json | 9 ms · 8,390 | 52 ms · **9,826** | 87 ms · 9,877 | 42 ms · 9,764 | 7 ms · 8,585 |
+  | logs | 10 ms · 7,175 | 49 ms · **8,824** | 86 ms · 8,895 | 40 ms · 8,725 | 8 ms · 7,540 |
+  | dna | 20 ms · 3,424 | 86 ms · **3,599** | 98 ms · 3,600 | 75 ms · 3,590 | 60 ms · 3,486 |
+  | aleatório | 9 ms · 1,000 | 19 ms · **1,000** | 18 ms · 1,000 | 15 ms · 1,000 | 22 ms · 1,000 |
+
+  Contra o guloso: +7,4% (texto), +17,1% (json), +23,0% (logs), +5,1% (dna).
+  Contra o zlib6: **+6,7% / +14,4% / +17,0% / +3,2%**. Custo do caminho GPU no
+  default: Pareto ~12–14 ms + DP ~31–59 ms (dna ~59) + tokens/pack ~5–10 ms;
+  caminho CPU (matching também em C++) 164–664 ms/MiB. O DP dentro de cada
+  bloco continua sendo o gargalo (não há paralelização simples de DP de
+  caminho mais curto); blocos diferentes, porém, são independentes e rodam em
+  paralelo (abaixo).
+- **DP em paralelo por chunks** (`workers`, default 0 = até 8 threads;
+  `workers=1` sequencial): o DP é sequencial dentro de cada bloco, mas blocos
+  são independentes. Com `parsing="otimo"` e mais de um chunk, o
+  `comprimir_deflate` usa um `ThreadPoolExecutor`: a thread principal faz o
+  Pareto na GPU e a montagem final dos blocos em ordem (offsets de bits
+  `off_mod8` propagados sequencialmente), enquanto os workers rodam o DP
+  (ctypes libera o GIL; buffers `thread_local` no C++ e no wrapper) com no
+  máximo ~8 tarefas em voo (memória limitada). Pipeline GPU↔CPU sobrepõe o
+  Pareto de um chunk com o DP de outros. Em 8 MiB (`tools/bench_opt_paralelo.py`,
+  `results/deflate_otimo_paralelo.txt`, chunk 1 MiB, `podar=3`, 3 iterações):
+
+  | dataset | GPU seq → par | speedup GPU | CPU seq → par | speedup CPU | razão |
+  |---|---|---|---|---|---|
+  | texto | 479 → **182 ms** | 2,63× | 2830 → **579 ms** | 4,88× | 5,724 |
+  | json | 445 → **178 ms** | 2,50× | 3018 → **576 ms** | 5,24× | 10,019 |
+  | logs | 399 → **170 ms** | 2,35× | 2868 → **651 ms** | 4,40× | 8,771 |
+  | dna | 671 → **231 ms** | 2,90× | 5186 → **1069 ms** | 4,85× | 3,601 |
+
+  Em 256 KiB por chunk o speedup GPU fica 2,5–3,4× (mais blocos em paralelo,
+  ~1% menos razão que 1 MiB). A saída paralela é **byte-idêntica** à
+  sequencial e à da CPU (testado em `test_zip_deflate.py`). O mesmo
+  `workers` paraleliza o **LZ77 nativo de CPU no modo guloso** (8 MiB, chunk
+  1 MiB): texto 2464 → **496 ms** (4,97×), json 2695 → **491 ms** (5,49×),
+  logs 2548 → **506 ms** (5,04×), dna 4612 → **861 ms** (5,36×), bytes e
+  razões idênticos ao sequencial. No DP, um caso especial para segmentos de
+  1 comprimento (~um terço dos pares em dna) dá ~3% de ganho em dna.
+
+Compressão em stream única (1 MiB; `tools/bench_zip.py`, default `cadeia=128`,
+chunk 1 MiB, `preguicoso=False`, motor nativo CUDA na GPU e LZ77 nativo de CPU
+na CPU; mediana de 7 na GPU / 3 na CPU):
+
+| dataset | nosso GPU | nosso CPU | zlib6 CPU | razão nossa | (fixo+C1) | zlib6 | nvCOMP gzip |
+|---|---|---|---|---|---|---|---|
+| texto | 8 ms (121 MiB/s) | 308 ms (3.2) | 27 ms (37 MiB/s) | **5.33** | 3.02 | 5.36 | 3.12 |
+| json | 8 ms (121 MiB/s) | 337 ms (3.0) | 7 ms (138 MiB/s) | **8.39** | 5.00 | 8.59 | 6.36 |
+| logs | 9 ms (115 MiB/s) | 317 ms (3.2) | 8 ms (127 MiB/s) | **7.18** | 4.39 | 7.54 | 5.18 |
+| dna | 9 ms (108 MiB/s) | 586 ms (1.7) | 59 ms (17 MiB/s) | **3.42** | 1.69 | 3.49 | 2.14 |
+| aleatório | 8 ms (120 MiB/s) | 166 ms (6.0) | 21 ms (47 MiB/s) | **1.00** | 0.95 | 1.00 | 1.00 |
+
+- **Huffman dinâmico + stored** levou a razão de 3.02→4.01 (texto),
+  5.00→6.31 (json), 4.39→5.53 (logs), 1.69→3.02 (dna) e 0.95→1.00
+  (aleatório); a **cadeia de candidatos do LZ77** (C=4, em lote `[C, m]`)
+  subiu para 4.31 / 7.64 / 6.26 / 3.11; o **lazy** fechou em 4.37 / 8.34 /
+  6.94 / 3.10. A **cadeia profunda (C=128), chunk 1 MiB e lazy off** levou a
+  **5.33 / 8.39 / 7.18 / 3.42** — a 0,5–5% do zlib6 (texto 5,33 vs 5,36;
+  json 8,39 vs 8,59; logs 7,18 vs 7,54; dna 3,42 vs 3,49) e à frente do
+  nvCOMP gzip em todos os compressíveis. O encoder completo custa
+  **8–9 ms/MiB (108–121 MiB/s)**: **supera o zlib6** em texto (3,4×), dna
+  (6,5×) e aleatório (2,5×) e fica 1,1–1,15× atrás em json/logs (8 vs 7 ms,
+  9 vs 8 ms). Contra a nossa CPU nativa (mesmo algoritmo em C++), a GPU é
+  **20–64× mais rápida**.
+- Comparação de razão: **à frente do nvCOMP gzip** em todos os
+  compressíveis (5,33 vs 3,12; 8,39 vs 6,36; 7,18 vs 5,18; 3,42 vs 2,14) e
+  **a 0,5–5% do zlib6**.
+- Referência **nvCOMP Gzip/Deflate** (8 MiB, 64 KiB chunks, só kernel,
+  `results/nvcomp_gzip.csv`, `results/nvcomp_deflate.csv`): gzip comprime a
+  1,2–2,3 GiB/s e descomprime a 1,3–5,1 GiB/s; deflate ~1,4–1,5× mais lento
+  que o gzip. Isto é a engenharia de produção que nos falta.
+- Nota de medição: a máquina tem ruído de clock; o `bench_zip` aquece a GPU
+  (5 chamadas) e sincroniza antes de cronometrar — sem isso, a primeira
+  amostra após a compressão CPU pega a GPU em idle (~87 ms em vez de ~9 ms).
+  Perfis por etapa em `tools/prof_deflate.py --dataset <ds>`; varredura de
+  parâmetros em `tools/sweep_compressao.py`.
+
+**ZIP real** (`gpurar/zipmod.py`): `escrever_zip` grava ZIP padrão com
+método 8 (nosso Deflate) ou 0 (STORED) quando não compensa; `ler_zip` usa o
+`zipfile`; `ler_zip_gpu` decodifica as entradas com o inflate CUDA nativo.
+
+**Inflate CUDA nativo** (`native/inflate_native.cu`, compilado por
+`tools/build_inflate_native.ps1`, wrapper `gpurar/inflate.py`):
+1 thread por stream Deflate, decodificação canônica completa (stored + fixed +
+dynamic). Lê nosso ZIP e ZIPs do `zipfile` nos níveis 1, 6 e 9.
+
+- **v1 (didática)**: bit-a-bit (puff) com `br_bits(1)` por bit e bit reader
+  de 32 bits; tabelas em memória local por thread.
+- **v2 (otimizada)**: **tabelas de lookahead** por árvore (9 bits p/ litlen =
+  512 entradas, 8 bits p/ dist = 256; entrada `(len<<16)|símbolo`, índice =
+  bits reversos do código (`__brev`) + sufixo nos bits altos) → **1 lookup
+  por símbolo**, com fallback canônico só para códigos > N bits; **bit reader
+  de 64 bits** reabastecendo 57+ bits de uma vez (`br_peek`/`br_drop`);
+  **Huffman fixo em shared memory** (construído 1× por bloco, todos os
+  códigos ≤ 9 bits → sem fallback) poupando a construção por thread/bloco.
+
+Kernel inflate isolado (8 MiB de texto, 2048 entradas de 4 KiB, mediana de 9):
+
+| versão | tempo | throughput |
+|---|---|---|
+| v1 didática (estimado: total 32.3 ms − 6 ms de parse) | ~26 ms | ~310 MiB/s |
+| **v2 lookahead** | **10.9 ms** | **752 MiB/s** |
+
+Outros tamanhos de entrada (v2, kernel isolado, 8 MiB): 128 × 64 KiB →
+39,5 ms (208 MiB/s, só 128 threads = 4 warps → latency-bound); 8192 × 1 KiB →
+13,5 ms (606 MiB/s; 2,55× mais rápido que o loop `zlib.decompress` no Python,
+34,6 ms). Stream única (1 entrada de 8 MiB, 1 thread): 1060–1106 ms (era
+1532 ms; 7,6 MiB/s por thread) contra 11 ms do zlib - continua 100× atrás
+porque **Deflate é serial dentro da stream**.
+
+Descompressão de ZIPs do zlib (8 MiB em 2048 entradas de 4 KiB; mediana de 3,
+`tools/bench_zip.py`, com a quebra por etapa):
+
+| dataset | zipfile CPU | zlib direto | parse py | inflate CUDA | ler_zip_gpu total |
+|---|---|---|---|---|---|
+| texto | 37.6 ms | 14.3 ms | 6.1 ms | 19.1 ms (418 MiB/s) | 26.5 ms |
+| json | 33.5 ms | 10.2 ms | 6.0 ms | 21.3 ms (376 MiB/s) | 28.4 ms |
+| dna | 38.7 ms | 15.0 ms | 6.1 ms | 25.4 ms (316 MiB/s) | 32.4 ms |
+| aleatório | 25.0 ms | 1.5 ms | 6.2 ms | 18.3 ms (437 MiB/s) | 26.2 ms |
+
+(Atenção ao ruído: o mesmo kernel medido isoladamente com 9 repetições deu
+10.9 ms / 752 MiB/s; no harness com 3 repetições deu 19.1 ms / 418 MiB/s.
+Clocks e contenção de CPU variam bastante nesta máquina; use as ordens de
+grandeza.)
+
+Leituras:
+
+1. **A transposição "funciona" para ZIP/Deflate**: um encoder Deflate
+   padrão foi construído só com primitivas vetorizadas + pointer jumping, e
+   um decoder CUDA lê ZIPs reais (dynamic Huffman). O contêiner ZIP em si é
+   trivial; o custo está no codec.
+2. **Paralelismo entre entradas depende de E**: 128 entradas = só 4 warps =
+   ~0,15× do zlib; 2048 entradas → kernel 10,9 ms isolado (752 MiB/s), ~1,3×
+   o loop `zlib.decompress` em Python em texto/json (14,3/10,2 ms), mas ~0,5–
+   0,75× do zlib direto nos dados compressíveis e muito atrás em aleatório
+   (blocos stored: zlib 1,5 ms); 8192 entradas pequenas → o overhead Python
+   por entrada do loop zlib domina e o inflate CUDA fica 2,5× à frente (606
+   vs 240 MiB/s). O kernel continua 1 thread por stream: o limite é a
+   latência por thread, não o número de SMs.
+3. **Stream única não tem como**: 1,06–1,53 s contra 11 ms mostra o limite
+   do serialismo do Deflate; é aí que entram GDeflate (bitstream "swizzled"
+   para GPU) ou o Decompression Engine em hardware (Blackwell).
+4. **Encoder**: com Huffman dinâmico + stored + **cadeia C=128 em chunk
+   1 MiB** a razão gulosa ficou **0,5–5% abaixo do zlib6** (5,33/8,39/7,18/3,42
+   vs 5,36/8,59/7,54/3,49) e bem à frente do nvCOMP gzip. Com **LZ77 nativo
+   (GPU/CPU) + tokens/pack nativos** o encoder GPU guloso faz **8–9 ms/MiB
+   (108–121 MiB/s)**: supera o zlib6 em texto/dna/aleatório e fica 1,1–1,15×
+   atrás em json/logs. O **parsing ótimo (DP)** com poda padrão (`podar=3`,
+   3 iterações) eleva a razão para **5,72 / 9,83 / 8,82 / 3,60** — **+3% a
+   +17% acima do zlib6** — custando **49–63 ms/MiB** em texto/json/logs
+   (~86 ms em dna) na GPU (Pareto no kernel + DP sequencial em C++ na CPU).
+   O modo exato (`podar=0`) fica em 5,73 / 9,88 / 8,90 / 3,60 a 86–106 ms/MiB;
+   `iteracoes=2` (rápido) faz 40–48 ms/MiB (dna ~75 ms) com 5,70 / 9,76 /
+   8,73 / 3,59. O default continua `parsing="guloso"` (8–9 ms/MiB);
+   `parsing="otimo"` é opt-in para razão máxima. Em arquivos com vários chunks
+   o DP roda em paralelo por chunk (`workers`, até 8 threads) com pipeline
+   GPU↔CPU: em 8 MiB, **2,3–3,5× na GPU** (170–231 ms para 8 MiB, ~21–29
+   ms/MiB) e 4,4–5,6× na CPU, saída idêntica à sequencial. O `workers` também
+   paraleliza o LZ77 nativo de CPU no modo guloso (8 MiB: 2,5–4,6 s →
+   0,49–0,87 s, **5,0–5,5×**).
+
+## Comparação com o nvCOMP (referência da NVIDIA)
+
+Ambiente: nvCOMP 6.1.0.15 (Windows, CUDA 13) + cudart 13.5 (redist standalone,
+sem o toolkit completo), chunk de 64 KiB, mesmos datasets de 1 e 8 MiB,
+mediana de 5 repetições. Medições em `results/nvcomp*.csv`
+(ferramentas `tools/nvcomp_bench.cpp` e `tools/tabela_nvcomp.py`).
+
+Throughput na GPU (8 MiB, MiB/s):
+
+| família | nvCOMP | compressão | descompressão | razão texto/json/dna |
+|---|---|---|---|---|
+| entropia | ANS | 25–43 mil | 52–79 mil | 1.7 / 1.7 / 3.6 |
+| LZ rápido | LZ4 | 0.6–1.5 mil | 2.6–10.8 mil | 2.5 / 4.8 / 1.4 |
+| LZ rápido | Snappy | 0.6–3.6 mil | 11.8–21.6 mil | 3.4 / 4.9 / 2.0 |
+| Deflate | GDeflate | 0.5–1.5 mil | 3.7–7.0 mil | 3.1 / 6.2 / 2.1 |
+
+Meu protótipo (mesma GPU, mesmos dados):
+
+| etapa | compressão | descompressão | razão texto/json/dna |
+|---|---|---|---|
+| `huffman` | 75–97 | 147–303 | 1.8 / 1.8 / 4.0 |
+| `lz77` (1 MiB) | 4.5–19 | referência serial | 1.0 / 1.6 / 1.0 |
+| `bwt+rle+huf` (1 MiB) | 1.6–6.3 | 13–19 | **6.1 / 11.1 / 3.0** |
+
+Leituras:
+
+1. **Kernels nativos dedicados são 1–3 ordens de grandeza mais rápidos** que
+   primitivas genéricas do PyTorch: o ANS do nvCOMP descomprime a ~70 GB/s
+   contra ~0,3 GB/s do meu Huffman, e o LZ4 comprime a ~1 GB/s contra
+   ~5 MiB/s do meu LZ77. É a mesma lição do rANS em torch: a diferença está
+   na engenharia do kernel, não no algoritmo.
+2. **Em razão de compressão o protótipo é competitivo**: o pipeline
+   `bwt+rle+huf` do `.gpurar` (6,1x texto, 11,1x json, 3,0x dna) supera os
+   codecs rápidos do nvCOMP no mesmo dado, porque BWT+Huffman é um algoritmo
+   mais forte que LZ rápido (ao custo de throughput).
+3. **As famílias são complementares**: o nvCOMP não oferece BWT.
+4. LZ4 e ANS crasharam com chunk de 1 MiB neste ambiente (nvCOMP 6.1 +
+   cudart standalone + WDDM); com 64 KiB funcionaram. Snappy e GDeflate
+   funcionaram com qualquer chunk.
+
+## Kernel CUDA nativo: rANS em CUDA (nvcc)
+
+No harness, o rANS em primitivas torch foi a etapa que **não ganhou** na GPU
+(0,3–0,7x): a pergunta natural é quanto disso é limitação do algoritmo e
+quanto é da engenharia. Escrevi um kernel CUDA dedicado para o rANS
+(`native/rans_native.cu`, compilado a DLL por `tools/build_rans_native.ps1`,
+carregado via ctypes em `gpurar/native.py`).
+
+**Implementação** (`native/rans_native.cu`):
+- modelo estático de ordem 0, alfabeto de bytes, M = 4096: histograma em
+  shared memory + `atomicAdd` → normalização, `C`, recíprocos e tabela de
+  slots no host;
+- **uma lane rANS por thread** (bloco contíguo de B bytes, do fim para o
+  começo, buffer próprio por lane; estado `uint32` < 2^31); blob autocontido
+  (n, B, T, K, f[256], offs[T+1], states[T×K], payload);
+- compactação dos buffers por lane em **kernel** na GPU.
+
+**Evolução do kernel** (cada passo medido com os timers de fase
+`gpurar_rans_timings` / `tools/rans_phases.py` e sweeps de B/K):
+
+- **v1 (didática)**: divisão 32 bits por símbolo, tabelas em global, D2H em
+  stride fixo + compactação no host → 381–554 MiB/s comprimindo, 694–1244
+  descomprimindo (8 MiB, parede).
+- **v2**: tabelas em **shared memory**; encode **sem divisão** (recíproco
+  `m = ceil(2^32/f)` com `__umulhi` + correção de ±1 no resto); compactação
+  em kernel (D2H só do payload); **buffers de dispositivo persistentes**;
+  **buffer de saída reaproveitado no wrapper Python** (o `ctypes` zerava
+  ~18 MB por chamada, ~5 ms de parede) → 690–2018 / 916–1659 MiB/s.
+- **v3 (decode)**: a partir do breakdown ficou claro que o decode era
+  **latency-bound**: cadeia de 2–3 loads dependentes em shared (~60–70
+  ciclos) por símbolo, com só ~8 warps/SM. Mudanças:
+  - **tabela de slots empacotada em 32 bits**: `s | (f-1)<<8 | C<<20` →
+    **1 load em shared por símbolo** em vez de 3;
+  - **K estados rANS intercalados por lane** (default **K=2**, até 8): o
+    símbolo na posição `pos` usa o estado `pos % K`; encoder e decoder
+    processam em grupos de K com `k` compile-time; laço principal **sem
+    guardas** (`if (pos<len)` só numa cauda curta) para o compilador
+    intercalar as K cadeias (sem isso o ILP não pegava);
+  - **renormalização desenrolada** (2 passos; no encode, emissão
+    condicional predicated — escrever `dst[c]` incondicionalmente criava
+    um store global por símbolo e dobrava o tempo);
+  - encode com `fc = (f-1)|(C<<12)` e `magic` em shared separados (dois
+    loads independentes) + `__umulhi`;
+  - `-Xptxas -v` confirma 0 spills (K=8: 44 registradores, 16 KB smem);
+  - default: K=2, B ≈ n/8192 (mín. 512) - alvo ~8192 lanes.
+
+**Toolchain sem admin**: nvcc, cicc (nvvm), cudart e crt vieram dos archives
+`cuda_nvcc`, `libnvvm`, `cuda_cudart` e `cuda_crt` do CUDA redist 13.5
+extraídos em pasta de usuário, + MSVC presente. O `winget`/instalador do
+toolkit completo tinha falhado (UAC); o caminho por redist + script de build
+funcionou.
+
+**Resultados da v3** (8 MiB, 1 thread de CPU, mediana de 11; tempos do nativo
+são de parede, incluindo H2D/D2H, histograma, compactação e montagem do blob;
+`tools/bench_rans_native.py`, `results/rans_native.csv`):
+
+| dataset | nativo comp (MiB/s) | nativo decomp (MiB/s) | torch CPU comp/decomp (MiB/s) | torch GPU comp/decomp (MiB/s) | razão nativa (torch) |
+|---|---|---|---|---|---|
+| texto | 3.4 ms (**2332**) | 3.9 ms (**2030**) | 7.8 / 11.9 | 5.6 / 4.0 | 1.77 (1.80) |
+| json | 6.7 ms (1199) | 6.7 ms (1195) | 7.9 / 12.1 | 5.5 / 3.9 | 1.74 (1.77) |
+| logs | 4.7 ms (1684) | 4.9 ms (1645) | 7.9 / 12.0 | 5.7 / 4.0 | 1.49 (1.52) |
+| dna | 4.2 ms (1898) | 4.2 ms (1896) | 8.8 / 11.7 | 5.7 / 3.9 | 3.83 (4.00) |
+| aleatório | 7.0 ms (1149) | 5.3 ms (1500) | 8.0 / 10.5 | 5.7 / 3.9 | 0.99 (1.00) |
+
+Em 1 MiB: 0,5–1,3 ms (782–1910 MiB/s) comprimindo e 0,7–1,1 ms (901–1530
+MiB/s) descomprimindo (`results/rans_native_1mib.csv`). A variação entre
+execuções nesta máquina é grande (ruído de CPU/agendador de ~±30%); os
+números acima são medianas de 11.
+
+Breakdown interno da v3 (8 MiB, `tools/rans_phases.py`): compressão
+~2,8–3,9 ms = h2d+histograma+modelo 1,2–1,3 + **encode kernel 0,58–0,95** +
+compactação 0,52–0,91 + d2h+host 0,48–0,90; descompressão ~2,5–3,2 ms =
+h2d+tabelas 0,68–1,19 + **decode kernel 1,03–1,19** + d2h 0,83. O kernel
+roda a **~9–14 GB/s comprimindo** e **~7–8 GB/s descomprimindo**; o resto é
+cópia H2D/D2H (~10–15 GB/s no PCIe) e compactação.
+
+Leituras:
+
+1. **A engenharia dedicada vale ~2–2,5 ordens de grandeza**: o mesmo
+   algoritmo rANS sai de ~4–6 MiB/s (torch GPU) para **1,1–2,3 GiB/s
+   comprimindo (~200–415x)** e de ~4 MiB/s para **1,2–2,0 GiB/s
+   descomprimindo (~300–510x)** ponta a ponta; contra a CPU torch, ~145–240x
+   e ~100–160x. O rANS não era inviável na GPU - as primitivas genéricas é
+   que não expressam o paralelismo por lane.
+2. **v1 → v2 → v3** (8 MiB, parede): compressão 381–554 → 690–2018 →
+   **1149–2332 MiB/s**; descompressão 694–1244 → 916–1659 → **1195–2030
+   MiB/s**. O ganho do decode veio do pacote (tabela 32 bits + ILP K=2 +
+   renorm desenrolada + laços sem guarda): kernel 1,3–1,7 → 1,03–1,19 ms
+   (~25–35%), encode 0,72–1,2 → 0,58–0,95 ms.
+3. **Trade-off de razão**: os K estados por lane e o tamanho de B entram no
+   cabeçalho (`4(K+1)` bytes/lane; ~12 B/lane no default K=2, B=1024 →
+   ~96 KB em 8 MiB). A razão cai ~1–3% (texto 1.79 → 1.77; dna 3.94 →
+   3.83). `ilp=1` e B maior recuperam a razão (1.79/3.94) com ~10% menos
+   velocidade; `ilp=4/8` ganham ~5% com ~2% mais de razão. Ainda assim a
+   razão supera o nvCOMP ANS por chunks de 64 KiB (texto 1.77 vs 1.71; dna
+   3.83 vs 3.61; json 1.74 vs 1.69).
+4. **Contra o nvCOMP ANS** (8 MiB, 64 KiB chunks; `results/nvcomp_ans.csv`,
+   só kernel): 28–43 GB/s comprimindo e 56–79 GB/s descomprimindo. Nosso
+   kernel faz ~9–14 GB/s comprimindo (~3x mais lento) e ~7–8 GB/s
+   descomprimindo (~8x mais lento); ponta a ponta, 1,1–2,3 GiB/s. O que
+   resta para o nvCOMP: mais ILP/estados por thread, acessos coalescidos
+   (hoje cada lane é contígua e o warp espalha por ~32 linhas de cache),
+   renormalização vetorizada e estado reconhecido em shared/registradores
+   com reuso.
+5. **Integração**: `gpurar/native.py` (`disponivel()`, `rans_compress(data,
+   block_bytes, ilp)`, `rans_decompress`) + `tests/test_native.py`
+   (round-trip em vazios, curtos, 1 MiB, B 64–4096, K 1–8). O kernel é hoje
+   um módulo do protótipo, fora do pipeline do `.gpurar`.

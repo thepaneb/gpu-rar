@@ -1,0 +1,211 @@
+# gpu-rar
+
+Compressão e descompressão de arquivos acelerada por GPU — protótipo para
+comparação **CPU × GPU**.
+
+O projeto implementa etapas clássicas de compressão com primitivas
+vetorizadas (PyTorch), de forma que **o mesmo código roda na CPU e na GPU**,
+sem diferenças de implementação que contaminem a comparação. Um harness de
+benchmark mede tempo, throughput e razão de compressão, e ainda compara com
+baselines nativos da CPU (zlib, brotli, zstd, lz4).
+
+## Estrutura
+
+```
+gpurar/
+  kernels.py     # etapas de compressão vetorizadas (device-agnostic)
+  arquivo.py     # formato de arquivo .gpurar (chunks + CRC32 + streams)
+  native.py      # wrapper ctypes do kernel CUDA nativo (rANS)
+  deflate.py     # encoder Deflate padrão (RFC 1951, dinâmico+stored+lazy)
+  zipmod.py      # contêiner ZIP: escrever (nosso Deflate) / ler / ler na GPU
+  inflate.py     # wrapper ctypes do inflate CUDA nativo (1 thread por stream)
+  lz77.py        # wrapper ctypes do LZ77 guloso CUDA nativo
+  lz77_cpu.py    # wrapper ctypes do LZ77 guloso nativo em CPU (C++)
+  pack.py        # wrapper ctypes de tokens + bit-packing Deflate nativos
+  data.py        # datasets sintéticos determinísticos
+  baselines.py   # codecs nativos da CPU para referência
+  bench.py       # harness de medição + geração de relatório
+  cli.py         # linha de comando
+native/
+  rans_native.cu     # kernel CUDA nativo do rANS (nvcc) + API C
+  inflate_native.cu  # inflate Deflate/RFC1951 em CUDA (1 thread por stream)
+  lz77_native.cu     # LZ77 guloso + fronteira de Pareto (para o DP) em CUDA
+  lz77_cpu.cpp       # LZ77 guloso + DP de parsing otimo em CPU (C++/MSVC)
+  deflate_pack.cu    # tokens (varredura+histogramas) e bit-packing (CUB+atomicOr)
+tests/
+  test_roundtrip.py
+  test_arquivo.py
+  test_mtf_par.py
+  test_native.py
+  test_zip_deflate.py
+docs/
+  algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
+  resultados.md       # análise dos resultados do benchmark
+tools/
+  agregar_resultados.py  # speedups agregados a partir do CSV
+  bench_arquivo.py       # benchmark ponta a ponta do formato .gpurar (CPU x GPU)
+  bench_rans_native.py   # rANS: torch CPU x torch GPU x kernel CUDA nativo
+  rans_sweep.py          # varredura de B (bytes/lane) do rANS nativo
+  rans_sweep_k.py        # varredura (K, B): estados intercalados x bytes/lane
+  rans_phases.py         # breakdown por fase (timers internos da DLL)
+  build_rans_native.ps1  # compila native/rans_native.cu -> native/rans_native.dll
+  bench_zip.py           # ZIP/Deflate: encoder vetorizado x zlib x inflate CUDA
+  build_inflate_native.ps1 # compila native/inflate_native.cu -> native/inflate_native.dll
+  bench_lz77_native.py   # LZ77 nativo CUDA x LZ77 torch (greedy e encoder)
+  prof_deflate.py        # perfil por etapa do encoder Deflate na GPU
+  build_lz77_native.ps1  # compila native/lz77_native.cu -> native/lz77_native.dll
+  build_lz77_cpu.ps1     # compila native/lz77_cpu.cpp -> native/lz77_cpu.dll (MSVC)
+  build_deflate_pack.ps1 # compila native/deflate_pack.cu -> native/deflate_pack.dll
+  sweep_compressao.py    # varredura de C/lazy/max_lazy/too_far/chunk (razão x tempo)
+  bench_opt.py           # parsing ótimo (DP): guloso x ótimo x zlib6
+  bench_opt_paralelo.py  # DP paralelo por chunks (GPU e CPU): seq x paralelo
+  prof_arquivo.py        # perfil por etapa de comprimir/descomprimir o .gpurar
+  mem_diag.py            # pico de memoria por etapa na GPU
+  mtf_tuning.py          # inversa paralela do MTF vs serial (varre chunk)
+  mtf_chunks.py          # varredura fina de chunk na GPU
+  nvcomp_bench.cpp       # benchmark da biblioteca de referência da NVIDIA
+  rodar_nvcomp.ps1       # compila e roda o benchmark nvCOMP
+  tabela_nvcomp.py       # consolida as medições do nvCOMP em MiB/s
+```
+
+## Como rodar
+
+```powershell
+# testes de round-trip (CPU e, se disponível, CUDA)
+python tests/test_roundtrip.py
+python tests/test_arquivo.py
+python tests/test_mtf_par.py
+python tests/test_native.py      # kernel CUDA nativo (pula se a DLL não foi compilada)
+python tests/test_zip_deflate.py # Deflate/ZIP: zlib valida o encoder; inflate CUDA
+
+# kernels CUDA nativos do rANS/LZ77/Deflate: compilar (nvcc + CUB) e medir
+powershell -ExecutionPolicy Bypass -File tools/build_rans_native.ps1
+powershell -ExecutionPolicy Bypass -File tools/build_inflate_native.ps1
+powershell -ExecutionPolicy Bypass -File tools/build_lz77_native.ps1
+powershell -ExecutionPolicy Bypass -File tools/build_lz77_cpu.ps1
+powershell -ExecutionPolicy Bypass -File tools/build_deflate_pack.ps1
+python tools/bench_rans_native.py --sizes 8 --reps 5
+python tools/bench_zip.py --mib 1 --entries 2048 --entry-kib 4 --reps 7
+python tools/prof_deflate.py --dataset texto
+python tools/bench_opt.py --mib 1 --iteracoes 3
+python tools/bench_opt_paralelo.py --mib 8 --reps 2
+python tools/sweep_compressao.py --cadeias 32,64,128,256 --chunks 20
+
+# comprimir / descomprimir arquivos (.gpurar)
+python -m gpurar compress README.md           # gera README.md.gpurar
+python -m gpurar decompress README.md.gpurar  # restaura README.md
+python -m gpurar compress big.bin --streams 4 # chunks em 4 CUDA streams concorrentes
+
+# benchmark ponta a ponta do formato (razão e tempo CPU x GPU; varre streams)
+python tools/bench_arquivo.py --sizes 8 --devices cuda --streams 1,2,4,8
+
+# benchmark
+python -m gpurar --sizes 1,8 --reps 5
+
+# só CPU, só alguns datasets
+python -m gpurar --devices cpu --datasets texto,dna --sizes 1
+
+# tudo, incluindo BWT até 16 MiB por bloco
+python -m gpurar --sizes 1,8,32 --max-bwt-mib 16 --threads 8
+```
+
+A saída fica em `results/resultados.csv` e `results/resumo.md`.
+
+## Etapas implementadas
+
+| Etapa | O que faz | Estratégia paralela |
+|---|---|---|
+| `rle` | run-length encoding | detecção de fronteiras + prefix-sum |
+| `bitpack4` | empacotamento de valores de 4 bits | shifts/OR vetorizados |
+| `delta_zigzag` | diferenças + mapeamento de sinal | `cumsum` |
+| `shuffle4` | byte-transpose (estilo Blosc) | transpose de memória |
+| `bwt` | Burrows-Wheeler transform | prefix-doubling circular + sort |
+| `bwt+rle` | pipeline tipo bzip2 | BWT + RLE |
+| `bwt+rle+huf` | pipeline antigo do protótipo | BWT + RLE + Huffman |
+| `bwt+mtf+rle+huf` | pipeline bzip2-like (usado pelo `.gpurar`) | BWT + MTF + RLE + Huffman |
+| `mtf` | move-to-front em blocos | encode: matriz de últimas ocorrências (`cummax`); decode: scan de permutações (Weißenberger & Schmidt, ICPP'24) |
+| `huffman` | entropia | tabela canônica + gap array (decodificação paralela) |
+| `rans` | entropia (ANS) | rANS intercalado: uma lane por bloco, renormalização vetorizada |
+| `lz77` | dicionário LZ | matching paralelo por hash + seleção disjunta por ponto fixo (`cummax`) |
+| `bwt` (inversa) | reconstrução | list-ranking por pointer doubling, O(log n) passos |
+
+O MTF e a BWT são limitados por tamanho no benchmark (`--max-mtf-mib`,
+`--max-bwt-mib`): são as etapas de maior custo assintótico. A inversa do MTF
+tem duas versões: `mtf_decode` (paralela, ganha ~11–14x na GPU) e
+`mtf_decode_serial` (referência sequencial, mais rápida na CPU).
+
+Baselines de CPU nativos: `zlib` (sempre), `brotli`, `zstd` e `lz4` (se
+instalados).
+
+O kernel CUDA nativo do rANS (`native/rans_native.cu`, DLL via nvcc) sai de
+~4–6 MiB/s (rANS em primitivas torch na GPU) para **~1,1–2,3 GiB/s
+comprimindo e ~1,2–2,0 GiB/s descomprimindo** ponta a ponta (8 MiB, com
+H2D/D2H incluídos) - ~200–415x / ~300–510x sobre o torch GPU. O kernel em si
+faz ~9–14 GB/s comprimindo e ~7–8 GB/s descomprimindo, ainda ~3x e ~8x
+atrás do nvCOMP ANS (só kernel). Detalhes, evolução v1→v2→v3 e breakdown em
+`docs/resultados.md`.
+
+**ZIP/Deflate** (`gpurar/deflate.py`, `gpurar/zipmod.py`,
+`native/inflate_native.cu`, `native/lz77_native.cu`, `native/lz77_cpu.cpp`,
+`native/deflate_pack.cu`): encoder Deflate padrão (RFC 1951) com LZ77 guloso
+paralelo de **cadeia profunda (C=128, chunk 1 MiB)** — motor **nativo CUDA**
+(hash + `cub::DeviceRadixSort`, lazy opcional/`max_lazy`/`too_far`, seleção
+por potências de ponteiros/list ranking; idêntico ao torch) e **nativo de CPU**
+(C++ com o mesmo algoritmo, para o default profundo ser viável na CPU) — +
+**montagem de tokens e bit-packing nativos** (CUB scan, histogramas atômicos,
+offsets + `atomicOr` em palavras de 32 bits, tokens de até 64 bits; idêntico
+ao caminho torch) + **escolha por bloco entre Huffman dinâmico, fixo e
+stored**, validado pelo `zlib`/`zipfile`; `escrever_zip`/`ler_zip`/
+`ler_zip_gpu`. Razões em 1 MiB: texto **5,33**, json **8,39**, logs **7,18**,
+dna **3,42**, aleatório **1,00** — **0,5–5% do zlib6** (5,36/8,59/7,54/3,49)
+e bem à frente do nvCOMP gzip. Com o pipeline nativo o encoder GPU faz
+**8–9 ms/MiB (108–121 MiB/s)**: supera o zlib6 em texto (3,4x), dna (6,5x) e
+aleatório (2,5x) e fica 1,1–1,15x atrás em json/logs; a CPU nativa (mesmo
+algoritmo) leva 166–586 ms/MiB (20–64x mais lenta que a GPU).
+Com **`parsing="otimo"`** (DP com custos de Huffman; matching gera a fronteira
+de Pareto na GPU — 12–14 ms/MiB — e o DP sequencial roda em C++ na CPU, 3
+iterações, poda default `podar=3` dos comprimentos por segmento) a razão sobe
+para **5,72 / 9,83 / 8,82 / 3,60** — **+4% a +17% acima do zlib6** e +5% a
++23% sobre o nosso guloso — custando **49–63 ms/MiB** em texto/json/logs
+(~86 ms em dna) na GPU e 164–664 ms/MiB na CPU. `podar=0` é o DP exato
+(5,73 / 9,88 / 8,90 / 3,60 a 86–106 ms/MiB) e `iteracoes=2` é o modo rápido
+(5,70 / 9,76 / 8,73 / 3,59 a 40–48 ms/MiB; dna ~75 ms). Os bytes são idênticos
+entre CPU e GPU; o default continua `parsing="guloso"`, `parsing="otimo"` é
+opt-in. Em arquivos com vários chunks o DP roda em paralelo por chunk
+(`workers`, até 8 threads, pipeline GPU↔CPU): em 8 MiB fica **2,3–3,5x mais
+rápido na GPU** (170–231 ms, ~21–29 ms/MiB) e 4,4–5,6x na CPU, com saída
+byte-idêntica à sequencial. O mesmo `workers` paraleliza o LZ77 nativo de CPU
+no modo guloso (8 MiB: 2,5–4,6 s → 0,49–0,87 s, 5,0–5,5x).
+No decode, o inflate CUDA (1 thread por entrada; tabelas de lookahead 9/8 bits, bit-reader de 64 bits, Huffman fixo
+em shared memory) lê ZIPs reais (dynamic/fixed/stored): kernel isolado
+10,9 ms para 8 MiB em 2048 entradas (**752 MiB/s**, 2,4x a v1 didática;
+~1,3x o loop `zlib.decompress` em Python; 2,55x em 8192 entradas de 1 KiB) —
+mas perde para o zlib direto em dados compressíveis e é serial em stream
+única (1,06 s vs 11 ms).
+
+Com o formato de arquivo (`gpurar/arquivo.py`, versão 2), cada chunk é
+comprimido independentemente com o pipeline bzip2-like
+`bwt -> mtf -> rle -> huffman`, com CRC32 por chunk; se comprimir não
+compensar, o chunk é gravado cru (o arquivo nunca expande). O pipeline antigo
+`bwt -> rle -> huffman` continua legível (alg 1). Na descompressão a inversa do
+MTF é a paralela (scan de permutações) na GPU e a sequencial na CPU.
+Resultados ponta a ponta em `docs/resultados.md`.
+
+## Limitações do protótipo
+
+- A BWT é limitada por tamanho (`--max-bwt-mib`), pois é O(n log n) rodadas de
+  sort; o MTF é limitado a 2 MiB (`--max-mtf-mib`).
+- No harness, o mesmo algoritmo roda nos dois dispositivos; kernels CUDA
+  nativos (ex.: nvCOMP, e o rANS em `native/`) são bem mais rápidos que
+  primitivas genéricas.
+- A inversa paralela do MTF na CPU é mais lenta que a serial (use
+  `mtf_decode_serial` fora da GPU).
+- O kernel CUDA nativo do rANS é um módulo isolado (`gpurar/native.py`), ainda
+  fora do pipeline do `.gpurar`; o kernel fica ~3x/~8x atrás do nvCOMP ANS
+  (só kernel) e o ponta a ponta é limitado por H2D/D2H (~10–15 GB/s).
+
+## Próximos passos
+
+- Integrar o rANS nativo ao `.gpurar` (ou a um modo rápido) e otimizar o
+  kernel (recíproco no lugar da divisão, compactação em kernel).
+- Kernel CUDA nativo para LZ (matching) e para o MTF.
