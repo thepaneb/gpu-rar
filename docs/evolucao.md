@@ -35,7 +35,7 @@ mercado estão marcadas como **[estimado]**.
 | Deflate/ZIP encoder (guloso + ótimo DP) | pronto, testado vs zlib | 8–9 ms/MiB guloso; 46–59 ms/MiB ótimo; `ler_zip_gpu` 8,6–10,2 ms |
 | Inflate CUDA (1 thread/stream) | pronto, testado vs zlib níveis 1/6/9 | DLL 3,5–5,6 ms; DLL+parse 8,6–10,2 ms (8 MiB / 2048 entradas) |
 | rANS CUDA nativo (DLL) | pronto, testado | 0,9–2,9 GiB/s comp / 1,1–2,2 GiB/s decomp (8 MiB) |
-| CLI Python | existe (`compress`, `decompress`, `bench`) | `--help` caiu de **1922 ms → 102 ms [medido]** com imports preguiçosos |
+| CLI Python | `compress`, `decompress`, `deflate`, `inflate`, `zip`, `unzip`, `bench`, `gui`; `--json` | `--help` **102 ms [medido]**; `deflate`/`inflate` com `--parsing/--podar/--iteracoes/--workers`; `zip/unzip` com extração segura |
 | GUI | nova, fina em tkinter, consome o CLI via subprocesso | `python -m gpurar gui`; `--check` = **207 ms [medido]** |
 | build nativo | Windows: 5 scripts `.ps1`; Unix: `tools/build_native_unix.sh`; CI matriz 3 SOs | DLLs Windows geradas; `.so/.dylib` via script/CI |
 | carregador nativo | resolve `.dll`/`.so`/`.dylib` por plataforma | `gpurar/_libpath.py` |
@@ -58,12 +58,11 @@ mercado estão marcadas como **[estimado]**.
    builds CUDA exigem runner com nvcc/CCCL). macOS não tem CUDA: precisa de
    caminho CPU/MPS (kernels torch em MPS precisam ser validados) e binários
    `.dylib` universais (x86_64 + arm64).
-4. **CLI**: hoje só cobre `.gpurar` (`compress`/`decompress`), `bench` e
-   `gui`. Faltam subcomandos para os outros codecs (`zip`/`unzip`,
-   `deflate`/`inflate`, `rans`), opções de encoding/parsing (`--parsing
-   otimo --podar 3 --iteracoes 3 --workers`), saída JSON/stdio para
-   integração, barra de progresso/verbosidade e códigos de saída estáveis.
-   A CLI é o contrato natural para GUI/plugins.
+4. **CLI**: já cobre `.gpurar` (`compress`/`decompress`), `deflate`/`inflate`
+   (RFC 1951), `zip`/`unzip` (com proteção contra path traversal), `bench`,
+   `gui` e `--json` em todos os comandos de arquivo. Faltam: progresso
+   incremental/stdio para operações longas, modo batch, `--json` no `bench`
+   e perfis de opções salvas.
 5. **GUI**: a tkinter atual é funcional e leve, mas básica visualmente. Para
    produto, migrar para Tauri (Rust + WebView2) ou Qt nativo mantendo o
    mesmo protocolo de CLI/daemon. Falta feedback de progresso real (o CLI
@@ -125,16 +124,26 @@ mercado estão marcadas como **[estimado]**.
 ### 4.1 CLI atual (depois da refatoração)
 
 - `python -m gpurar compress <arquivo> [-o saida] [--device auto|cpu|cuda]
-  [--chunk-mib 1] [--streams K]`
-- `python -m gpurar decompress <arquivo.gpurar> [...]`
-- `python -m gpurar bench ...`
-- `python -m gpurar gui [--check]`
+  [--chunk-mib 1] [--streams K] [--json]`
+- `python -m gpurar decompress <arquivo.gpurar> [...] [--json]`
+- `python -m gpurar deflate <arquivo> [-o saida] [--device] [--chunk-mib]
+  [--parsing guloso|otimo] [--podar 3] [--iteracoes 3] [--workers 0]
+  [--cadeia 128] [--json]` e `python -m gpurar inflate <arquivo.deflate>
+  [-o saida] [--json]` (inflate por zlib RFC 1951)
+- `python -m gpurar zip <arquivos...> [-o saida.zip] [--metodo auto|deflate|stored]
+  [--parsing ...] [--podar ...] [--iteracoes ...] [--workers ...] [--json]`
+  e `python -m gpurar unzip <arquivo.zip> [-o pasta] [--device auto|cpu|cuda]
+  [--json]` (extração rejeita caminhos absolutos/`..`)
+- `python -m gpurar bench ...` e `python -m gpurar gui [--check]`
 - Imports pesados preguiçosos: `--help` em **102 ms [medido]** (era 1922 ms);
-  `gui --check` em 207 ms; `import gpurar.gui` em 67 ms.
-- Próximos passos: subcomandos `zip`/`unzip` e `deflate`/`inflate` com as
-  opções do encoder (`--parsing otimo`, `--podar`, `--iteracoes`, `--workers`),
-  modo `--json`/`--quiet`, protocolo `--stdio` para GUI (linhas JSON de
-  progresso/resultado), e `gpurar daemon` para reutilizar contexto CUDA/torch.
+  `gui --check` em 207 ms; `import gpurar.gui` em 67 ms. Erros com `--json`
+  devolvem `{"ok": false, "erro": ...}` e código de saída 1.
+- Pacote: `pyproject.toml` (setuptools) com entry point `gpurar =
+  gpurar.cli:main`; `pip wheel --no-build-isolation --no-deps .` gera um
+  wheel Python puro (~59 KB) e `pip install -e .` disponibiliza o comando
+  `gpurar`. Libs nativas são resolvidas por `GPURAR_NATIVE_DIR`,
+  `native/` do repo ou `gpurar/native/` (ainda não vão dentro do wheel).
+- Próximos passos de CLI: progresso incremental/stdio e modo batch/perfis.
 
 ### 4.2 GUI atual
 
@@ -197,11 +206,14 @@ tamanho do pacote**, decisiva em arquivos pequenos/uso interativo.
   o CLI; `_libpath` portátil; `build_native_unix.sh`; CI matriz 3 SOs;
   `requirements.txt`; esta análise.
 
-**Fase 1 — distribuição Python utilizável** (1–2 semanas)
-- `pyproject.toml` + wheel/editable install, entry point `gpurar`;
-  subcomandos `zip/unzip` e `deflate/inflate` com `--parsing/--podar/
-  --workers`; `--json`; incluir DLLs no pacote; testar em CI CPU; publicar
-  artefatos por SO; instalador Windows (Inno Setup) da versão Python+venv.
+**Fase 1 — distribuição Python utilizável** *(núcleo pronto: `pyproject.toml`/
+wheel Python puro + `gpurar` entry point, subcomandos `deflate`/`inflate`/
+`zip`/`unzip` com `--parsing/--podar/--iteracoes/--workers`/`--json` e
+extração ZIP segura; teste `tests/test_cli.py`)*
+- Falta: incluir DLLs nativas no wheel/pacote (ou instalador Windows/Inno
+  Setup com venv/Python embutido + DLLs), progresso incremental e job de
+  release publicando artefatos por SO (o CI já compila CPU e anexa nativos
+  como artifacts).
 
 **Fase 2 — GUI de produto e daemon** (2–4 semanas)
 - `gpurar daemon` (JSON-RPC local) com progresso incremental e reuso de

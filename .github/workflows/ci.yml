@@ -28,6 +28,7 @@ jobs:
           else
             python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
           fi
+          python -m pip install --no-deps .
       - name: Compilar nativos (Windows, MSVC)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -48,14 +49,16 @@ jobs:
           python tests/test_mtf_par.py
           python tests/test_native.py
           python tests/test_zip_deflate.py
+          python tests/test_cli.py
       - name: Smoke CLI/GUI
         shell: bash
         run: |
-          python -m gpurar --help
+          gpurar --version
+          gpurar --help
           if [ "$RUNNER_OS" = "Linux" ]; then
             echo "gui --check pulado no Linux headless"
           else
-            python -m gpurar gui --check
+            gpurar gui --check
           fi
       - name: Artefatos nativos
         uses: actions/upload-artifact@v4

@@ -33,13 +33,18 @@ def escrever_zip(
     device: str = "cpu",
     chunk_size: int = 1 << 18,
     metodo: str = "auto",
+    **opcoes_deflate,
 ) -> bytes:
     """Escreve um ZIP padrão com as entradas dadas (dict nome->bytes ou lista).
 
     ``metodo``: "auto" (Deflate, ou STORED se não compensar), "deflate" (força
-    o método 8) ou "stored" (força o método 0).
+    o método 8) ou "stored" (força o método 0). ``opcoes_deflate`` extras
+    (ex.: parsing="otimo", podar, iteracoes, workers) são repassadas a
+    ``deflate.comprimir_deflate``.
     Retorna o bytes do ZIP; grava em ``caminho`` se fornecido.
     """
+    if metodo not in ("auto", "deflate", "stored"):
+        raise ValueError('metodo deve ser "auto", "deflate" ou "stored"')
     itens = list(entradas.items()) if isinstance(entradas, dict) else list(entradas)
     local = bytearray()
     central = bytearray()
@@ -49,7 +54,8 @@ def escrever_zip(
         if metodo == "stored":
             meth, payload = 0, dados
         else:
-            comp = deflate.comprimir_deflate(dados, device=device, chunk_size=chunk_size)
+            comp = deflate.comprimir_deflate(dados, device=device, chunk_size=chunk_size,
+                                             **opcoes_deflate)
             if metodo == "auto" and len(comp) >= len(dados):
                 meth, payload = 0, dados
             else:

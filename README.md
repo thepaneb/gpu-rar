@@ -25,9 +25,11 @@ gpurar/
   data.py        # datasets sintéticos determinísticos
   baselines.py   # codecs nativos da CPU para referência
   bench.py       # harness de medição + geração de relatório
-  cli.py         # linha de comando (compress/decompress/bench/gui)
+  cli.py         # CLI: compress/decompress/deflate/inflate/zip/unzip/bench/gui + --json
   gui.py         # GUI fina tkinter que consome o CLI via subprocesso
-  _libpath.py    # resolve native/*.{dll,so,dylib} por plataforma
+  _libpath.py    # resolve native/*.{dll,so,dylib} por plataforma (env/repo/pacote)
+pyproject.toml     # empacotamento (pip install . / wheel) e entry point `gpurar`
+requirements.txt   # dependências Python (torch, numpy, brotli)
 native/
   rans_native.cu     # kernel CUDA nativo do rANS (nvcc) + API C
   inflate_native.cu  # inflate Deflate/RFC1951 em CUDA (1 thread por stream)
@@ -40,6 +42,7 @@ tests/
   test_mtf_par.py
   test_native.py
   test_zip_deflate.py
+  test_cli.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   resultados.md       # análise dos resultados do benchmark
@@ -85,6 +88,8 @@ python tests/test_arquivo.py
 python tests/test_mtf_par.py
 python tests/test_native.py      # kernel CUDA nativo (pula se a DLL não foi compilada)
 python tests/test_zip_deflate.py # Deflate/ZIP: zlib valida o encoder; inflate CUDA
+python tests/test_cli.py         # CLI completa (deflate/inflate/zip/unzip/.gpurar/JSON)
+pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # kernels CUDA nativos do rANS/LZ77/Deflate: compilar (nvcc + CUB) e medir
 # (detalhes de toolchain/archives na seção "Build dos DLLs nativos")
@@ -105,6 +110,15 @@ python tools/sweep_compressao.py --cadeias 32,64,128,256 --chunks 20
 python -m gpurar compress README.md           # gera README.md.gpurar
 python -m gpurar decompress README.md.gpurar  # restaura README.md
 python -m gpurar compress big.bin --streams 4 # chunks em 4 CUDA streams concorrentes
+
+# Deflate cru (RFC 1951) e ZIP com o encoder/decoder do projeto
+python -m gpurar deflate arq.bin -o arq.deflate --device cuda --parsing otimo --podar 3 --iteracoes 3 --workers 4
+python -m gpurar inflate arq.deflate -o arq.bin
+python -m gpurar zip a.txt b.txt -o arqs.zip --device cpu
+python -m gpurar unzip arqs.zip -o pasta_extraida --device auto
+# qualquer comando acima aceita --json (uma linha JSON com ok/razao/tempo_ms/mib_s...)
+python -m gpurar deflate arq.bin --json
+
 python -m gpurar gui                          # GUI tkinter (chama o CLI; --check testa o Tk)
 # (a análise de evolução/binários/CLI/GUI/stacks está em docs/evolucao.md)
 

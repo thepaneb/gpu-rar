@@ -1,13 +1,14 @@
 """Resolve o caminho das bibliotecas nativas conforme a plataforma.
 
 Windows -> ``.dll``; macOS -> ``.dylib``; Linux/outros Unix -> ``.so``.
-As bibliotecas ficam em ``native/`` ao lado dos fontes (e são ignoradas pelo
-git). Os builds estão em ``tools/build_*.ps1`` (Windows) e
-``tools/build_native_unix.sh`` (Linux/macOS).
+Procura em ordem: ``$GPURAR_NATIVE_DIR``, ``native/`` na raiz do projeto
+(caso de uso no checkout/editable) e ``gpurar/native/`` (pacote instalado).
+Se nenhum existir, retorna o primeiro candidato (para a mensagem de erro).
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -21,4 +22,15 @@ def caminho_nativo(nome: str) -> Path:
         sufixo = ".dylib"
     else:
         sufixo = ".so"
-    return Path(__file__).resolve().parent.parent / "native" / (nome + sufixo)
+    arquivo = nome + sufixo
+    pacote = Path(__file__).resolve().parent
+    candidatos: list[Path] = []
+    env = os.environ.get("GPURAR_NATIVE_DIR")
+    if env:
+        candidatos.append(Path(env) / arquivo)
+    candidatos.append(pacote.parent / "native" / arquivo)
+    candidatos.append(pacote / "native" / arquivo)
+    for c in candidatos:
+        if c.exists():
+            return c
+    return candidatos[0]

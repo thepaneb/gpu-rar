@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gpu-rar"
+version = "0.2.0"
+description = "Compressão de arquivos acelerada por GPU (protótipo) + benchmark"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26",
+    "torch>=2.4",
+    "brotli>=1.1",
+]
+
+[project.optional-dependencies]
+zstd = ["zstandard>=0.22"]
+lz4 = ["lz4>=4.3"]
+
+[project.scripts]
+gpurar = "gpurar.cli:main"
+
+[tool.setuptools]
+packages = ["gpurar"]
