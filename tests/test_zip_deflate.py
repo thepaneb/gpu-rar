@@ -52,6 +52,8 @@ def main() -> int:
     }
     z_cpu = zipmod.escrever_zip(entradas, device="cpu")
     checa(zipmod.ler_zip(z_cpu) == entradas, f"ler_zip le nosso ZIP ({len(z_cpu)} bytes)")
+    checa(zipmod._entradas_zip(z_cpu) == zipmod._entradas_zip_zipfile(z_cpu),
+          "parse direto do diretorio central == zipfile (nosso ZIP)")
     if torch.cuda.is_available():
         z_gpu = zipmod.escrever_zip(entradas, device="cuda")
         checa(z_gpu == z_cpu and zipmod.ler_zip(z_gpu) == entradas,
@@ -71,6 +73,8 @@ def main() -> int:
                 zf.writestr("grande_zeros.dat", bytes(300_000))
             zb = buf.getvalue()
             esperado = zipmod.ler_zip(zb)
+            checa(zipmod._entradas_zip(zb) == zipmod._entradas_zip_zipfile(zb),
+                  f"parse direto == zipfile (ZIP do zipfile nivel {lvl})")
             checa(zipmod.ler_zip_gpu(zb) == esperado,
                   f"inflate CUDA le ZIP do zipfile (nivel {lvl}, dynamic/fixed/stored)")
         # stream corrompido? (nao obrigatorio detectar; so nao pode travar)

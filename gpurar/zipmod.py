@@ -4,7 +4,9 @@
   nosso ``gpurar.deflate``; método 0 = STORED quando comprimir não compensa).
 - ``ler_zip(blob)`` usa o ``zipfile`` (referência CPU/zlib).
 - ``ler_zip_gpu(blob)`` decodifica as entradas Deflate com o inflate CUDA
-  nativo (``gpurar.inflate``, uma thread por entrada -> entradas em paralelo).
+  nativo (``gpurar.inflate``, uma thread por entrada -> entradas em paralelo);
+  o diretório central ZIP é lido direto em Python (sem ``zipfile``), com
+  fallback para ``zipfile`` em ZIP64/multi-disco/formatos incomuns.
 """
 
 from __future__ import annotations
@@ -89,8 +91,8 @@ def ler_zip(fonte) -> dict[str, bytes]:
     return out
 
 
-def _entradas_zip(blob: bytes):
-    """Lista (nome, metodo, offset_dados, comp_size, file_size) via zipfile."""
+def _entradas_zip_zipfile(blob: bytes):
+    """Implementação de referência via ``zipfile`` (fallback e testes)."""
     entradas = []
     with zipfile.ZipFile(io.BytesIO(blob)) as zf:
         for info in zf.infolist():
@@ -104,6 +106,84 @@ def _entradas_zip(blob: bytes):
             entradas.append((info.filename, info.compress_type, data_off,
                              info.compress_size, info.file_size))
     return entradas
+
+
+_STRUCT_CENTRAL = struct.Struct("<IHHHHHHIIIHHHHHII")
+_UNPACK_HH = struct.Struct("<HH")
+_EOCD_MIN = 22
+
+
+def _entradas_zip_rapido(blob: bytes):
+    """Lê o diretório central direto (sem ``zipfile``); fallback em ZIP exótico."""
+    nbytes = len(blob)
+    if nbytes < _EOCD_MIN:
+        raise ValueError("ZIP curto")
+    ini = max(0, nbytes - _EOCD_MIN - 0xFFFF)
+    fim_busca = nbytes
+    pos = -1
+    clen = 0
+    while True:
+        pos = blob.rfind(b"PK\x05\x06", ini, fim_busca)
+        if pos < 0:
+            raise ValueError("EOCD não encontrado")
+        if pos + _EOCD_MIN <= nbytes:
+            clen = struct.unpack_from("<H", blob, pos + 20)[0]
+            if pos + _EOCD_MIN + clen == nbytes:
+                break
+        fim_busca = pos
+    (_sig, disk, cd_disk, n_disk, n_total, cd_size, cd_off,
+     _clen) = struct.unpack_from("<IHHHHIIH", blob, pos)
+    if disk != 0 or cd_disk != 0 or n_disk != n_total:
+        raise ValueError("ZIP multi-disco")
+    if n_total == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:
+        raise ValueError("ZIP64")
+    if cd_off + cd_size != pos:
+        raise ValueError("diretório central com deslocamento inesperado")
+    entradas = []
+    p = cd_off
+    unpack_c = _STRUCT_CENTRAL.unpack_from
+    unpack_h = _UNPACK_HH.unpack_from
+    startswith = blob.startswith
+    sig_local = b"PK\x03\x04"
+    for _ in range(n_total):
+        if p + 46 > pos:
+            raise ValueError("entrada central truncada")
+        (sig, _vm, _vn, flags, meth, _t, _d, _crc, csize, usize,
+         nlen, elen, clen, _disk, _iattr, _eattr,
+         ho) = unpack_c(blob, p)
+        if sig != _SIG_CENTRAL:
+            raise ValueError("assinatura central inválida")
+        if csize == 0xFFFFFFFF or usize == 0xFFFFFFFF or ho == 0xFFFFFFFF:
+            raise ValueError("ZIP64")
+        p += 46
+        nome_b = blob[p : p + nlen]
+        p += nlen + elen + clen
+        if p > pos:
+            raise ValueError("entrada central truncada")
+        if flags & 0x0800:
+            nome = nome_b.decode("utf-8")
+        else:
+            nome = nome_b.decode("cp437")
+        if nome.endswith("/"):
+            continue
+        if ho + 30 > nbytes or not startswith(sig_local, ho):
+            raise ValueError("cabeçalho local inválido")
+        lnlen, lelen = unpack_h(blob, ho + 26)
+        data_off = ho + 30 + lnlen + lelen
+        if data_off + csize > nbytes:
+            raise ValueError("dados fora do arquivo")
+        entradas.append((nome, meth, data_off, csize, usize))
+    if p != pos:
+        raise ValueError("sobra no diretório central")
+    return entradas
+
+
+def _entradas_zip(blob: bytes):
+    """Lista (nome, metodo, offset_dados, comp_size, file_size)."""
+    try:
+        return _entradas_zip_rapido(blob)
+    except (ValueError, struct.error, IndexError):
+        return _entradas_zip_zipfile(blob)
 
 
 def ler_zip_gpu(blob: bytes) -> dict[str, bytes]:
