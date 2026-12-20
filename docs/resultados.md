@@ -343,10 +343,10 @@ Resposta prática à pergunta "dá para levar a transposição ao ZIP/Deflate?":
   3. `gpurar_pack_block`: `k_bits` forma `nbits` e valor de 64 bits (cabeçalho
      + tokens + EOB), `ExclusiveSum` (CUB) → offsets e `k_scatter` espalha com
      `atomicOr` nas palavras de 32 bits.
-  Perfil (1 chunk de 1 MiB, texto, C=128; `tools/prof_deflate.py`): LZ77
-  6,55 ms + tokens 0,86 ms + cabeçalho 0,55 ms + pack 0,29 ms → bloco 8,69 ms;
-  1 MiB completo em **8–9 ms (108–121 MiB/s)**. O LZ77 profundo agora domina
-  (~77% do tempo).
+  Perfil (1 chunk de 1 MiB, texto, C=128; `tools/prof_deflate.py`,
+  `results/prof_deflate.txt`): LZ77 6,5 ms + tokens 0,9 ms + cabeçalho
+  0,6–0,7 ms + pack 0,3 ms → bloco ~9 ms; 1 MiB completo em **8–9 ms
+  (108–127 MiB/s)**. O LZ77 profundo domina (~70% do tempo).
 - **Escolha de bloco por chunk (1 MiB por default) pelo menor em bits**:
   **Huffman dinâmico** (BTYPE=10: árvores por bloco a partir das frequências dos
   tokens — litlen 286 símbolos, dist 30, comprimentos ≤ 15 bits via
@@ -395,16 +395,16 @@ Resposta prática à pergunta "dá para levar a transposição ao ZIP/Deflate?":
 
   | dataset | guloso GPU | ótimo GPU (3 it, podar=3) | exato GPU (podar=0) | rápido GPU (2 it, podar=3) | zlib6 |
   |---|---|---|---|---|---|
-  | texto | 9 ms · 5,329 | 63 ms · **5,723** | 106 ms · 5,731 | 48 ms · 5,695 | 28 ms · 5,363 |
-  | json | 9 ms · 8,390 | 52 ms · **9,826** | 87 ms · 9,877 | 42 ms · 9,764 | 7 ms · 8,585 |
-  | logs | 10 ms · 7,175 | 49 ms · **8,824** | 86 ms · 8,895 | 40 ms · 8,725 | 8 ms · 7,540 |
-  | dna | 20 ms · 3,424 | 86 ms · **3,599** | 98 ms · 3,600 | 75 ms · 3,590 | 60 ms · 3,486 |
-  | aleatório | 9 ms · 1,000 | 19 ms · **1,000** | 18 ms · 1,000 | 15 ms · 1,000 | 22 ms · 1,000 |
+  | texto | 8 ms · 5,329 | 59 ms · **5,723** | 79 ms · 5,731 | 44 ms · 5,695 | 27 ms · 5,363 |
+  | json | 8 ms · 8,390 | 50 ms · **9,826** | 89 ms · 9,877 | 40 ms · 9,764 | 7 ms · 8,585 |
+  | logs | 9 ms · 7,175 | 46 ms · **8,824** | 89 ms · 8,895 | 36 ms · 8,725 | 8 ms · 7,540 |
+  | dna | 14 ms · 3,424 | 76 ms · **3,599** | 77 ms · 3,600 | 59 ms · 3,590 | 59 ms · 3,486 |
+  | aleatório | 8 ms · 1,000 | 17 ms · **1,000** | 17 ms · 1,000 | 15 ms · 1,000 | 22 ms · 1,000 |
 
   Contra o guloso: +7,4% (texto), +17,1% (json), +23,0% (logs), +5,1% (dna).
   Contra o zlib6: **+6,7% / +14,4% / +17,0% / +3,2%**. Custo do caminho GPU no
-  default: Pareto ~12–14 ms + DP ~31–59 ms (dna ~59) + tokens/pack ~5–10 ms;
-  caminho CPU (matching também em C++) 164–664 ms/MiB. O DP dentro de cada
+  default: Pareto ~12–14 ms + DP ~31–45 ms (dna ~57) + tokens/pack ~5–10 ms;
+  caminho CPU (matching também em C++) 152–637 ms/MiB. O DP dentro de cada
   bloco continua sendo o gargalo (não há paralelização simples de DP de
   caminho mais curto); blocos diferentes, porém, são independentes e rodam em
   paralelo (abaixo).
@@ -421,17 +421,17 @@ Resposta prática à pergunta "dá para levar a transposição ao ZIP/Deflate?":
 
   | dataset | GPU seq → par | speedup GPU | CPU seq → par | speedup CPU | razão |
   |---|---|---|---|---|---|
-  | texto | 479 → **182 ms** | 2,63× | 2830 → **579 ms** | 4,88× | 5,724 |
-  | json | 445 → **178 ms** | 2,50× | 3018 → **576 ms** | 5,24× | 10,019 |
-  | logs | 399 → **170 ms** | 2,35× | 2868 → **651 ms** | 4,40× | 8,771 |
-  | dna | 671 → **231 ms** | 2,90× | 5186 → **1069 ms** | 4,85× | 3,601 |
+  | texto | 479 → **197 ms** | 2,43× | 2792 → **572 ms** | 4,88× | 5,724 |
+  | json | 413 → **171 ms** | 2,42× | 2975 → **605 ms** | 4,92× | 10,019 |
+  | logs | 381 → **164 ms** | 2,33× | 2845 → **611 ms** | 4,65× | 8,771 |
+  | dna | 658 → **213 ms** | 3,09× | 5111 → **980 ms** | 5,21× | 3,601 |
 
-  Em 256 KiB por chunk o speedup GPU fica 2,5–3,4× (mais blocos em paralelo,
+  Em 256 KiB por chunk o speedup GPU fica 2,3–3,0× (mais blocos em paralelo,
   ~1% menos razão que 1 MiB). A saída paralela é **byte-idêntica** à
   sequencial e à da CPU (testado em `test_zip_deflate.py`). O mesmo
   `workers` paraleliza o **LZ77 nativo de CPU no modo guloso** (8 MiB, chunk
-  1 MiB): texto 2464 → **496 ms** (4,97×), json 2695 → **491 ms** (5,49×),
-  logs 2548 → **506 ms** (5,04×), dna 4612 → **861 ms** (5,36×), bytes e
+  1 MiB): texto 2507 → **502 ms** (4,99×), json 2776 → **499 ms** (5,56×),
+  logs 2563 → **490 ms** (5,23×), dna 4650 → **844 ms** (5,51×), bytes e
   razões idênticos ao sequencial. No DP, um caso especial para segmentos de
   1 comprimento (~um terço dos pares em dna) dá ~3% de ganho em dna.
 
@@ -441,11 +441,11 @@ na CPU; mediana de 7 na GPU / 3 na CPU):
 
 | dataset | nosso GPU | nosso CPU | zlib6 CPU | razão nossa | (fixo+C1) | zlib6 | nvCOMP gzip |
 |---|---|---|---|---|---|---|---|
-| texto | 8 ms (121 MiB/s) | 308 ms (3.2) | 27 ms (37 MiB/s) | **5.33** | 3.02 | 5.36 | 3.12 |
-| json | 8 ms (121 MiB/s) | 337 ms (3.0) | 7 ms (138 MiB/s) | **8.39** | 5.00 | 8.59 | 6.36 |
-| logs | 9 ms (115 MiB/s) | 317 ms (3.2) | 8 ms (127 MiB/s) | **7.18** | 4.39 | 7.54 | 5.18 |
-| dna | 9 ms (108 MiB/s) | 586 ms (1.7) | 59 ms (17 MiB/s) | **3.42** | 1.69 | 3.49 | 2.14 |
-| aleatório | 8 ms (120 MiB/s) | 166 ms (6.0) | 21 ms (47 MiB/s) | **1.00** | 0.95 | 1.00 | 1.00 |
+| texto | 8 ms (124 MiB/s) | 308 ms (3.2) | 27 ms (37 MiB/s) | **5.33** | 3.02 | 5.36 | 3.12 |
+| json | 9 ms (115 MiB/s) | 337 ms (3.0) | 7 ms (138 MiB/s) | **8.39** | 5.00 | 8.59 | 6.36 |
+| logs | 8 ms (118 MiB/s) | 318 ms (3.2) | 8 ms (127 MiB/s) | **7.18** | 4.39 | 7.54 | 5.18 |
+| dna | 9 ms (108 MiB/s) | 576 ms (1.7) | 59 ms (17 MiB/s) | **3.42** | 1.69 | 3.49 | 2.14 |
+| aleatório | 8 ms (127 MiB/s) | 147 ms (6.8) | 21 ms (47 MiB/s) | **1.00** | 0.95 | 1.00 | 1.00 |
 
 - **Huffman dinâmico + stored** levou a razão de 3.02→4.01 (texto),
   5.00→6.31 (json), 4.39→5.53 (logs), 1.69→3.02 (dna) e 0.95→1.00
@@ -544,17 +544,17 @@ Leituras:
    (108–121 MiB/s)**: supera o zlib6 em texto/dna/aleatório e fica 1,1–1,15×
    atrás em json/logs. O **parsing ótimo (DP)** com poda padrão (`podar=3`,
    3 iterações) eleva a razão para **5,72 / 9,83 / 8,82 / 3,60** — **+3% a
-   +17% acima do zlib6** — custando **49–63 ms/MiB** em texto/json/logs
-   (~86 ms em dna) na GPU (Pareto no kernel + DP sequencial em C++ na CPU).
-   O modo exato (`podar=0`) fica em 5,73 / 9,88 / 8,90 / 3,60 a 86–106 ms/MiB;
-   `iteracoes=2` (rápido) faz 40–48 ms/MiB (dna ~75 ms) com 5,70 / 9,76 /
-   8,73 / 3,59. O default continua `parsing="guloso"` (8–9 ms/MiB);
-   `parsing="otimo"` é opt-in para razão máxima. Em arquivos com vários chunks
-   o DP roda em paralelo por chunk (`workers`, até 8 threads) com pipeline
-   GPU↔CPU: em 8 MiB, **2,3–3,5× na GPU** (170–231 ms para 8 MiB, ~21–29
-   ms/MiB) e 4,4–5,6× na CPU, saída idêntica à sequencial. O `workers` também
+   +17% acima do zlib6** — custando **46–59 ms/MiB** em texto/json/logs
+   (~76 ms em dna) na GPU (Pareto no kernel + DP sequencial em C++ na CPU).
+   O modo exato (`podar=0`) fica em 5,73 / 9,88 / 8,90 / 3,60 a 77–89 ms/MiB;
+   `iteracoes=2` (rápido) faz 36–59 ms/MiB com 5,70 / 9,76 / 8,73 / 3,59.
+   O default continua `parsing="guloso"` (8–9 ms/MiB); `parsing="otimo"` é
+   opt-in para razão máxima. Em arquivos com vários chunks o DP roda em
+   paralelo por chunk (`workers`, até 8 threads) com pipeline GPU↔CPU: em
+   8 MiB, **2,3–3,1× na GPU** (164–213 ms para 8 MiB, ~21–27 ms/MiB) e
+   4,7–5,2× na CPU, saída idêntica à sequencial. O `workers` também
    paraleliza o LZ77 nativo de CPU no modo guloso (8 MiB: 2,5–4,6 s →
-   0,49–0,87 s, **5,0–5,5×**).
+   0,49–0,84 s, **5,0–5,6×**).
 
 ## Comparação com o nvCOMP (referência da NVIDIA)
 
@@ -648,17 +648,17 @@ extraídos em pasta de usuário, + MSVC presente. O `winget`/instalador do
 toolkit completo tinha falhado (UAC); o caminho por redist + script de build
 funcionou.
 
-**Resultados da v3** (8 MiB, 1 thread de CPU, mediana de 11; tempos do nativo
-são de parede, incluindo H2D/D2H, histograma, compactação e montagem do blob;
-`tools/bench_rans_native.py`, `results/rans_native.csv`):
+**Resultados da v3** (8 MiB, 1 thread de CPU, mediana de 5 na última execução;
+tempos do nativo são de parede, incluindo H2D/D2H, histograma, compactação e
+montagem do blob; `tools/bench_rans_native.py`, `results/rans_native.csv`):
 
 | dataset | nativo comp (MiB/s) | nativo decomp (MiB/s) | torch CPU comp/decomp (MiB/s) | torch GPU comp/decomp (MiB/s) | razão nativa (torch) |
 |---|---|---|---|---|---|
-| texto | 3.4 ms (**2332**) | 3.9 ms (**2030**) | 7.8 / 11.9 | 5.6 / 4.0 | 1.77 (1.80) |
-| json | 6.7 ms (1199) | 6.7 ms (1195) | 7.9 / 12.1 | 5.5 / 3.9 | 1.74 (1.77) |
-| logs | 4.7 ms (1684) | 4.9 ms (1645) | 7.9 / 12.0 | 5.7 / 4.0 | 1.49 (1.52) |
-| dna | 4.2 ms (1898) | 4.2 ms (1896) | 8.8 / 11.7 | 5.7 / 3.9 | 3.83 (4.00) |
-| aleatório | 7.0 ms (1149) | 5.3 ms (1500) | 8.0 / 10.5 | 5.7 / 3.9 | 0.99 (1.00) |
+| texto | 3.0 ms (**2685**) | 3.5 ms (**2262**) | 8.3 / 12.6 | 5.6 / 4.0 | 1.77 (1.80) |
+| json | 6.3 ms (1261) | 6.4 ms (1260) | 8.2 / 12.3 | 5.3 / 3.9 | 1.74 (1.77) |
+| logs | 7.4 ms (1076) | 7.4 ms (1086) | 8.0 / 12.2 | 5.6 / 4.0 | 1.49 (1.52) |
+| dna | 2.7 ms (2999) | 4.3 ms (1854) | 9.0 / 12.9 | 5.5 / 3.8 | 3.83 (4.00) |
+| aleatório | 9.3 ms (863) | 5.3 ms (1517) | 7.9 / 11.8 | 5.5 / 3.9 | 0.99 (1.00) |
 
 Em 1 MiB: 0,5–1,3 ms (782–1910 MiB/s) comprimindo e 0,7–1,1 ms (901–1530
 MiB/s) descomprimindo (`results/rans_native_1mib.csv`). A variação entre
@@ -675,13 +675,13 @@ cópia H2D/D2H (~10–15 GB/s no PCIe) e compactação.
 Leituras:
 
 1. **A engenharia dedicada vale ~2–2,5 ordens de grandeza**: o mesmo
-   algoritmo rANS sai de ~4–6 MiB/s (torch GPU) para **1,1–2,3 GiB/s
-   comprimindo (~200–415x)** e de ~4 MiB/s para **1,2–2,0 GiB/s
-   descomprimindo (~300–510x)** ponta a ponta; contra a CPU torch, ~145–240x
-   e ~100–160x. O rANS não era inviável na GPU - as primitivas genéricas é
+   algoritmo rANS sai de ~4–6 MiB/s (torch GPU) para **0,9–2,9 GiB/s
+   comprimindo (~160–540x)** e de ~4 MiB/s para **1,1–2,2 GiB/s
+   descomprimindo (~270–560x)** ponta a ponta; contra a CPU torch, ~100–330x
+   e ~85–175x. O rANS não era inviável na GPU - as primitivas genéricas é
    que não expressam o paralelismo por lane.
 2. **v1 → v2 → v3** (8 MiB, parede): compressão 381–554 → 690–2018 →
-   **1149–2332 MiB/s**; descompressão 694–1244 → 916–1659 → **1195–2030
+   **863–2999 MiB/s**; descompressão 694–1244 → 916–1659 → **1086–2262
    MiB/s**. O ganho do decode veio do pacote (tabela 32 bits + ILP K=2 +
    renorm desenrolada + laços sem guarda): kernel 1,3–1,7 → 1,03–1,19 ms
    (~25–35%), encode 0,72–1,2 → 0,58–0,95 ms.
@@ -695,7 +695,7 @@ Leituras:
 4. **Contra o nvCOMP ANS** (8 MiB, 64 KiB chunks; `results/nvcomp_ans.csv`,
    só kernel): 28–43 GB/s comprimindo e 56–79 GB/s descomprimindo. Nosso
    kernel faz ~9–14 GB/s comprimindo (~3x mais lento) e ~7–8 GB/s
-   descomprimindo (~8x mais lento); ponta a ponta, 1,1–2,3 GiB/s. O que
+   descomprimindo (~8x mais lento); ponta a ponta, 0,9–2,9 GiB/s. O que
    resta para o nvCOMP: mais ILP/estados por thread, acessos coalescidos
    (hoje cada lane é contígua e o warp espalha por ~32 linhas de cache),
    renormalização vetorizada e estado reconhecido em shared/registradores

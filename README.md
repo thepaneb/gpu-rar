@@ -159,23 +159,23 @@ stored**, validado pelo `zlib`/`zipfile`; `escrever_zip`/`ler_zip`/
 `ler_zip_gpu`. Razões em 1 MiB: texto **5,33**, json **8,39**, logs **7,18**,
 dna **3,42**, aleatório **1,00** — **0,5–5% do zlib6** (5,36/8,59/7,54/3,49)
 e bem à frente do nvCOMP gzip. Com o pipeline nativo o encoder GPU faz
-**8–9 ms/MiB (108–121 MiB/s)**: supera o zlib6 em texto (3,4x), dna (6,5x) e
+**8–9 ms/MiB (108–127 MiB/s)**: supera o zlib6 em texto (3,4x), dna (6,5x) e
 aleatório (2,5x) e fica 1,1–1,15x atrás em json/logs; a CPU nativa (mesmo
-algoritmo) leva 166–586 ms/MiB (20–64x mais lenta que a GPU).
+algoritmo) leva 147–576 ms/MiB (20–64x mais lenta que a GPU).
 Com **`parsing="otimo"`** (DP com custos de Huffman; matching gera a fronteira
 de Pareto na GPU — 12–14 ms/MiB — e o DP sequencial roda em C++ na CPU, 3
 iterações, poda default `podar=3` dos comprimentos por segmento) a razão sobe
 para **5,72 / 9,83 / 8,82 / 3,60** — **+4% a +17% acima do zlib6** e +5% a
-+23% sobre o nosso guloso — custando **49–63 ms/MiB** em texto/json/logs
-(~86 ms em dna) na GPU e 164–664 ms/MiB na CPU. `podar=0` é o DP exato
-(5,73 / 9,88 / 8,90 / 3,60 a 86–106 ms/MiB) e `iteracoes=2` é o modo rápido
-(5,70 / 9,76 / 8,73 / 3,59 a 40–48 ms/MiB; dna ~75 ms). Os bytes são idênticos
++23% sobre o nosso guloso — custando **45–59 ms/MiB** em texto/json/logs
+(~76 ms em dna) na GPU e 152–637 ms/MiB na CPU. `podar=0` é o DP exato
+(5,73 / 9,88 / 8,90 / 3,60 a 77–89 ms/MiB) e `iteracoes=2` é o modo rápido
+(5,70 / 9,76 / 8,73 / 3,59 a 36–59 ms/MiB). Os bytes são idênticos
 entre CPU e GPU; o default continua `parsing="guloso"`, `parsing="otimo"` é
 opt-in. Em arquivos com vários chunks o DP roda em paralelo por chunk
-(`workers`, até 8 threads, pipeline GPU↔CPU): em 8 MiB fica **2,3–3,5x mais
-rápido na GPU** (170–231 ms, ~21–29 ms/MiB) e 4,4–5,6x na CPU, com saída
+(`workers`, até 8 threads, pipeline GPU↔CPU): em 8 MiB fica **2,3–3,1x mais
+rápido na GPU** (164–213 ms, ~21–27 ms/MiB) e 4,7–5,2x na CPU, com saída
 byte-idêntica à sequencial. O mesmo `workers` paraleliza o LZ77 nativo de CPU
-no modo guloso (8 MiB: 2,5–4,6 s → 0,49–0,87 s, 5,0–5,5x).
+no modo guloso (8 MiB: 2,5–4,6 s → 0,49–0,84 s, 5,0–5,6x).
 No decode, o inflate CUDA (1 thread por entrada; tabelas de lookahead 9/8 bits, bit-reader de 64 bits, Huffman fixo
 em shared memory) lê ZIPs reais (dynamic/fixed/stored): kernel isolado
 10,9 ms para 8 MiB em 2048 entradas (**752 MiB/s**, 2,4x a v1 didática;
