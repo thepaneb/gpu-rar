@@ -180,11 +180,12 @@ byte-idêntica à sequencial. O mesmo `workers` paraleliza o LZ77 nativo de CPU
 no modo guloso (8 MiB: 2,5–4,6 s → 0,49–0,84 s, 5,0–5,6x).
 No decode, o inflate CUDA (1 thread por entrada; tabelas de lookahead 9/8 bits, bit-reader de 64 bits, Huffman fixo
 em shared memory) lê ZIPs reais (dynamic/fixed/stored): DLL (kernel +
-H2D/D2H) **5,6 ms para 8 MiB em 2048 entradas de 4 KiB (1422 MiB/s)**, ~2,6x
-o loop `zlib.decompress` em Python (wrapper Python incluso: 11 ms, ~1,3x);
-em 8192 entradas de 1 KiB, DLL **4,2 ms (1902 MiB/s)** e wrapper 2,4x o loop
-zlib. Perde para o zlib direto em dados incompressíveis (blocos stored) e é
-serial em stream única (0,86 s vs 6 ms).
+H2D/D2H) **5,6 ms para 8 MiB em 2048 entradas de 4 KiB (1429 MiB/s)**, ~2,5x
+o loop `zlib.decompress` em Python (wrapper otimizado com numpy/buffer
+reutilizável/memoryview: 7,5 ms, ~1,9x); em 8192 entradas de 1 KiB, DLL
+**4,1 ms (1934 MiB/s)** e wrapper 9,8 ms (3,4x o loop zlib). Perde para o
+zlib direto em dados incompressíveis (blocos stored) e é serial em stream
+única (0,86 s vs 6 ms).
 
 Com o formato de arquivo (`gpurar/arquivo.py`, versão 2), cada chunk é
 comprimido independentemente com o pipeline bzip2-like

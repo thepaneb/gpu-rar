@@ -8,7 +8,10 @@ descomprime várias streams Deflate (RFC 1951) de uma vez, em paralelo.
 from __future__ import annotations
 
 import ctypes
+import threading
 from pathlib import Path
+
+import numpy as np
 
 __all__ = ["disponivel", "motivo_indisponivel", "inflate_batch"]
 
@@ -16,6 +19,7 @@ _DLL = Path(__file__).resolve().parent.parent / "native" / "inflate_native.dll"
 _lib = None
 _erro: str | None = None
 _carregado = False
+_tls = threading.local()
 
 
 def _carregar():
@@ -52,6 +56,18 @@ def motivo_indisponivel() -> str | None:
     return _erro
 
 
+def _buffer(ao: int):
+    """Buffer de saída reutilizável por thread (cresce sob demanda)."""
+    cap = getattr(_tls, "cap", 0)
+    if ao > cap:
+        tamanho = max(ao, cap * 2 if cap else 0, 1)
+        buf = ctypes.create_string_buffer(tamanho)
+        _tls.buf = buf
+        _tls.mv = memoryview(buf)
+        _tls.cap = tamanho
+    return _tls.buf, _tls.mv
+
+
 def inflate_batch(comps: list[bytes], caps: list[int]) -> list[bytes]:
     """Inflate de várias streams Deflate em paralelo (1 thread CUDA por stream).
 
@@ -66,30 +82,34 @@ def inflate_batch(comps: list[bytes], caps: list[int]) -> list[bytes]:
         return []
     if len(caps) != n:
         raise ValueError("comps e caps devem ter o mesmo tamanho")
-    comp_off = (ctypes.c_uint32 * n)()
-    comp_len = (ctypes.c_uint32 * n)()
-    out_off = (ctypes.c_uint32 * n)()
-    out_cap = (ctypes.c_uint32 * n)()
-    written = (ctypes.c_int32 * n)()
-    ac = ao = 0
-    for i in range(n):
-        comp_off[i] = ac
-        comp_len[i] = len(comps[i])
-        ac += len(comps[i])
-        out_off[i] = ao
-        out_cap[i] = int(caps[i])
-        ao += int(caps[i])
+    # arrays numpy (offsets exclusivos por cumsum) em vez de laço Python
+    clen = np.fromiter((len(c) for c in comps), dtype=np.uint32, count=n)
+    cap = np.asarray(caps, dtype=np.uint32)
+    coff = np.empty(n + 1, dtype=np.uint32)
+    coff[0] = 0
+    np.cumsum(clen, dtype=np.uint32, out=coff[1:])
+    ooff = np.empty(n + 1, dtype=np.uint32)
+    ooff[0] = 0
+    np.cumsum(cap, dtype=np.uint32, out=ooff[1:])
+    ao = int(ooff[-1])
+    written = np.empty(n, dtype=np.int32)
+    out_buf, mv = _buffer(ao)
     comp_all = b"".join(comps)
-    out_all = ctypes.create_string_buffer(max(ao, 1))
-    rc = lib.gpurar_inflate_batch(comp_all, comp_off, comp_len, out_all,
-                                  out_off, out_cap, written, n)
+    rc = lib.gpurar_inflate_batch(
+        comp_all,
+        coff.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+        clen.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+        out_buf,
+        ooff.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+        cap.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+        written.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        n,
+    )
     if rc != 0:
         raise RuntimeError(f"gpurar_inflate_batch falhou (código {rc})")
-    bruto = ctypes.string_at(out_all, ao)
-    saida: list[bytes] = []
-    for i in range(n):
-        w = int(written[i])
-        if w < 0:
-            raise ValueError(f"inflate falhou na entrada {i} (código {w})")
-        saida.append(bruto[out_off[i] : out_off[i] + w])
-    return saida
+    wr = written.tolist()
+    if min(wr) < 0:
+        i = wr.index(min(wr))
+        raise ValueError(f"inflate falhou na entrada {i} (código {wr[i]})")
+    offs = ooff[:-1].tolist()
+    return [bytes(mv[o : o + w]) for o, w in zip(offs, wr)]
