@@ -41,6 +41,8 @@ native/
   lz77_native.cu     # LZ77 guloso + fronteira de Pareto (para o DP) em CUDA
   lz77_cpu.cpp       # LZ77 guloso + DP de parsing otimo em CPU (C++/MSVC)
   deflate_pack.cu    # tokens (varredura+histogramas) e bit-packing (CUB+atomicOr)
+  gpurar_core.cpp    # núcleo .gpurar alg1/alg2 em C++ puro (sem Python/torch)
+  cli_rust/          # CLI nativa em Rust (Cargo, sem deps) sobre gpurar_core.dll
 tests/
   test_roundtrip.py
   test_arquivo.py
@@ -49,6 +51,7 @@ tests/
   test_zip_deflate.py
   test_cli.py
   test_daemon.py
+  test_core_nativo.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   resultados.md       # análise dos resultados do benchmark
@@ -68,7 +71,9 @@ tools/
   prof_deflate.py        # perfil por etapa do encoder Deflate na GPU
   build_lz77_native.ps1  # compila native/lz77_native.cu -> native/lz77_native.dll
   build_lz77_cpu.ps1     # compila native/lz77_cpu.cpp -> native/lz77_cpu.dll (MSVC)
-  build_native_unix.sh   # build Linux/macOS: lz77_cpu.so|dylib + CUDA se houver nvcc
+  build_gpurar_core.ps1  # compila native/gpurar_core.cpp -> native/gpurar_core.dll (C++ puro)
+  build_cli_rust.ps1     # compila native/cli_rust -> native/gpurar-native.exe (Rust)
+  build_native_unix.sh   # build Linux/macOS: lz77_cpu/gpurar_core .so|dylib + CUDA
   empacotar_windows.ps1  # wheel + pasta portátil Windows (Python/site-packages/DLLs)
   gpurar.iss             # template Inno Setup do instalador Windows
   build_deflate_pack.ps1 # compila native/deflate_pack.cu -> native/deflate_pack.dll
@@ -98,7 +103,14 @@ python tests/test_native.py      # kernel CUDA nativo (pula se a DLL não foi co
 python tests/test_zip_deflate.py # Deflate/ZIP: zlib valida o encoder; inflate CUDA
 python tests/test_cli.py         # CLI completa (deflate/inflate/zip/unzip/.gpurar/JSON)
 python tests/test_daemon.py      # daemon local JSON-RPC (TCP/stdio, progresso, cancelar)
+python tests/test_core_nativo.py # núcleo .gpurar C++ puro e CLI nativa Rust (sem torch)
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
+
+# núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CLI Rust)
+powershell -ExecutionPolicy Bypass -File tools/build_gpurar_core.ps1
+powershell -ExecutionPolicy Bypass -File tools/build_cli_rust.ps1
+native\gpurar-native.exe compress arquivo.bin -o arquivo.gpurar
+native\gpurar-native.exe decompress arquivo.gpurar -o arquivo.bin --json
 
 # kernels CUDA nativos do rANS/LZ77/Deflate: compilar (nvcc + CUB) e medir
 # (detalhes de toolchain/archives na seção "Build dos DLLs nativos")
@@ -253,6 +265,21 @@ embutido + `site-packages` do `.venv` + DLLs + launchers `gpurar.cmd`/
 testado com GPU: `torch 2.14.1+cu130`, `cuda True`; ~3,3 GB com torch/CUDA;
 `-SemDeps` para pacote leve; `-Zip` compacta). `tools/gpurar.iss` é o template
 Inno Setup para gerar `gpurar-setup-0.2.0.exe` a partir dessa pasta.
+
+**Núcleo nativo sem Python/torch (Fase 3 — marco `.gpurar`)**: 
+`native/gpurar_core.cpp` é um codec `.gpurar` alg1/alg2 completo em C++ puro
+(CRC32, BWT prefix-doubling, MTF em blocos, RLE, Huffman canônico com streams
+words/gap/meta) compilado por `tools/build_gpurar_core.ps1`
+(`native/gpurar_core.dll`, ~170 KB; no Unix `build_native_unix.sh` gera
+`.so/.dylib`). É **byte-idêntico** ao encoder Python (alg1/alg2, inclusive
+vazio/aleatório) e lê/escreve arquivos interoperáveis nos dois sentidos;
+1 MiB de texto comprime em ~104 ms (~9,6 MiB/s) e descomprime em ~79 ms
+(~12,6 MiB/s) numa thread de CPU (vs ~0,6 MiB/s do caminho torch CPU).
+`native/cli_rust/` (Rust, sem dependências externas; `tools/build_cli_rust.ps1`)
+gera `native/gpurar-native.exe` (~208 KB, **startup ~6,8 ms**) com
+`compress`/`decompress`/`--json`/`--algoritmo`/`--chunk-mib`, carregando
+`gpurar_core.dll` via `LoadLibraryA` (ou `GPURAR_CORE_DLL`). Ainda faltam na
+Fase 3: Deflate/ZIP nativos em CPU no core/CLI Rust e alg2 em CUDA sem torch.
 
 ## Etapas implementadas
 

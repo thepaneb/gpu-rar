@@ -1,0 +1,17 @@
+[package]
+name = "gpurar-native"
+version = "0.2.0"
+edition = "2021"
+description = "CLI nativa leve do gpu-rar (.gpurar sem Python/torch)"
+license = "MIT"
+
+[[bin]]
+name = "gpurar-native"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

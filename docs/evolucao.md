@@ -257,16 +257,21 @@ progresso, cancelar e log consumindo o daemon; `tests/test_daemon.py`)*
   persistentes, autenticação/token se escutar além de localhost e testes de
   carga com múltiplos clientes.
 
-**Fase 3 — núcleo nativo portátil, binários leves** (4–8 semanas)
-- Portar alg2 (BWT/MTF/RLE/Huffman) e o caminho CPU do Deflate para C++/CUDA
-  puro; API C estável; CLI nativa Rust/C++ (~5–15 ms de startup, poucos MB);
-  builds Windows/Linux/macOS (+ CUDA em Linux/Windows) via CI; macOS CPU e
-  MPS opcional; testes de fuzz/zip bombs e fuzzing do inflate.
+**Fase 3 — núcleo nativo portátil, binários leves** *(em andamento — marco
+`.gpurar` CPU pronto: `native/gpurar_core.cpp` codec alg1/alg2 C++ puro
+byte-idêntico ao Python, ~170 KB, ~9,6 MiB/s comp / ~12,6 MiB/s decomp em
+1 MiB numa thread; `native/cli_rust/` gera `gpurar-native.exe` de ~208 KB com
+**startup 6,8 ms [medido]** sem Python/torch, `compress`/`decompress`/`--json`,
+testado em `tests/test_core_nativo.py`; build Unix inclui o core)*
+- Falta: Deflate/ZIP nativos em CPU no core e na CLI Rust (compatíveis com
+  zlib), alg2 em CUDA sem torch (BWT/MTF/Huffman nativos), distribuir o
+  binário Rust + `gpurar_core.dll` nos pacotes por SO.
 
 ## 6. Arquivos relacionados
 
 - CLI: `gpurar/cli.py`; operações: `gpurar/ops.py`; daemon/cliente:
   `gpurar/daemon.py`, `gpurar/daemon_client.py`; GUI: `gpurar/gui.py`;
-  libs portáteis: `gpurar/_libpath.py`; build Unix:
-  `tools/build_native_unix.sh`; CI: `.github/workflows/ci.yml`.
+  núcleo nativo sem torch: `native/gpurar_core.cpp`,
+  `native/cli_rust/src/main.rs`; libs portáteis: `gpurar/_libpath.py`; build
+  Unix: `tools/build_native_unix.sh`; CI: `.github/workflows/ci.yml`.
 - Resultados que embasam os números: `docs/resultados.md`, `results/*.txt|csv`.

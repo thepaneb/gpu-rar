@@ -21,6 +21,8 @@ esac
 
 CXX="${CXX:-c++}"
 CXXFLAGS="${CXXFLAGS:--O2 -std=c++17 -shared -fPIC}"
+echo "[gpurar_core] $CXX -> native/gpurar_core.$EXT"
+$CXX $CXXFLAGS "$RAIZ/native/gpurar_core.cpp" -o "$RAIZ/native/gpurar_core.$EXT"
 echo "[lz77_cpu] $CXX -> native/lz77_cpu.$EXT"
 $CXX $CXXFLAGS "$RAIZ/native/lz77_cpu.cpp" -o "$RAIZ/native/lz77_cpu.$EXT"
 

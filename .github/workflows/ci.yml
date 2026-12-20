@@ -37,6 +37,7 @@ jobs:
           $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           $vcvars = Join-Path $inst "VC\Auxiliary\Build\vcvars64.bat"
           powershell -ExecutionPolicy Bypass -File tools/build_lz77_cpu.ps1 -Vcvars $vcvars
+          powershell -ExecutionPolicy Bypass -File tools/build_gpurar_core.ps1 -Vcvars $vcvars
       - name: Compilar nativos (Linux/macOS, CPU)
         if: runner.os != 'Windows'
         shell: bash
@@ -51,6 +52,7 @@ jobs:
           python tests/test_zip_deflate.py
           python tests/test_cli.py
           python tests/test_daemon.py
+          python tests/test_core_nativo.py
       - name: Smoke CLI/GUI
         shell: bash
         run: |
