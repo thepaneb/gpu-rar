@@ -499,34 +499,39 @@ texto em 2048 entradas de 4 KiB:
 |---|---|---|
 | v1 didática (wrapper total, `results/zip_deflate_v1.txt`) | 32.3 ms | 248 MiB/s |
 | **v2 lookahead — DLL** (kernel + H2D/D2H, sem Python) | **5.6 ms** | **1418 MiB/s** |
-| v2 — wrapper `inflate_batch` (numpy, buffer reutilizável, `memoryview`) | 8.0 ms | 1024 MiB/s |
-| v2 — `ler_zip_gpu` (parse direto do ZIP + inflate + dicionário) | 11.7 ms | 685 MiB/s |
+| v2 — wrapper `inflate_batch` (numpy, buffer reutilizável, `memoryview`) | 7.7 ms | 1064 MiB/s |
+| v2 — `ler_zip_gpu` (parse direto do ZIP + inflate + dicionário) | 10.2 ms | 784 MiB/s |
 
 Outros tamanhos de entrada (v2, DLL, 8 MiB de texto): 128 × 64 KiB →
-34,8 ms (230 MiB/s, só 128 threads = 4 warps → latency-bound); 8192 × 1 KiB
-→ 4,2 ms (1904 MiB/s; wrapper 9,8 ms vs 34,2 ms do loop `zlib.decompress`
-em Python = 3,5× mais rápido). Stream única (1 entrada de 8 MiB, 1 thread):
-863 ms (~9,3 MiB/s por thread; wrapper 865 ms) contra 6–11 ms do zlib -
-continua ~140× atrás porque **Deflate é serial dentro da stream**.
+34,4 ms (233 MiB/s, só 128 threads = 4 warps → latency-bound; wrapper
+35,4 ms); 8192 × 1 KiB → 4,1 ms (1934 MiB/s; wrapper 8,5 ms vs 33,5 ms do
+loop `zlib.decompress` em Python = 3,9× mais rápido). Stream única (1 entrada
+de 8 MiB, 1 thread): 863 ms (~9,3 MiB/s por thread; wrapper 865 ms) contra
+6–11 ms do zlib - continua ~140× atrás porque **Deflate é serial dentro da
+stream**.
 
-Wrapper otimizado (antes ~11 ms → agora ~7,5–8 ms): arrays de offsets/lengths
+Wrapper otimizado (antes ~11 ms → agora ~7–8 ms): arrays de offsets/lengths
 em numpy (`cumsum`), buffer de saída `thread_local` reutilizável (sem
 realocar/zerar 8 MiB por chamada), `bytes` de saída fatiados direto de um
-`memoryview` (sem cópia intermediária do buffer inteiro). O parse do ZIP em
-`ler_zip_gpu` agora lê o diretório central direto em Python (**2,7 ms vs
-6,0 ms do `zipfile`**; `gpurar/zipmod.py::_entradas_zip_rapido`, com fallback
-automático para `zipfile` em ZIP64/multi-disco/comentário/deslocamento
-inesperado; testado contra o `zipfile` em ZIPs nosso e do zipfile níveis
-0/1/6/9).
+`memoryview` (sem cópia intermediária do buffer inteiro) e
+**`inflate_batch_blob`**: no `ler_zip_gpu` as streams Deflate são passadas ao
+DLL como offsets dentro do próprio blob ZIP (sem fatiar/concatenar os dados
+comprimidos em Python; o DLL calcula `comp_total = max(off+len)` e copia o
+prefixo do blob para a GPU). O parse do ZIP lê o diretório central direto em
+Python (**2,6–2,8 ms vs ~6 ms do `zipfile`**;
+`gpurar/zipmod.py::_entradas_zip_rapido`, com fallback automático para
+`zipfile` em ZIP64/multi-disco/comentário/deslocamento inesperado; testado
+contra o `zipfile` em ZIPs nosso e do zipfile níveis 0/1/6/9, inclusive
+diretório central fora de ordem).
 
 Descompressão de ZIPs do zlib (8 MiB em 2048 entradas de 4 KiB; `tools/bench_inflate.py`):
 
 | dataset | zipfile CPU | zlib direto | parse py | inflate DLL | wrapper | ler_zip_gpu total |
 |---|---|---|---|---|---|---|
-| texto | 39.2 ms | 15.8 ms | 2.7 ms | 5.6 ms (1418 MiB/s) | 8.0 ms | 11.7 ms |
-| json | 35.2 ms | 10.6 ms | 2.5 ms | 3.9 ms (2028 MiB/s) | 6.0 ms | 9.7 ms |
-| dna | 39.9 ms | 15.6 ms | 2.8 ms | 5.3 ms (1497 MiB/s) | 7.7 ms | 11.5 ms |
-| aleatório | 27.7 ms | 1.9 ms | 2.5 ms | 3.5 ms (2269 MiB/s) | 7.6 ms | 12.9 ms |
+| texto | 38.4 ms | 14.1 ms | 2.6 ms | 5.6 ms (1418 MiB/s) | 7.7 ms | 10.2 ms |
+| json | 34.1 ms | 10.1 ms | 2.8 ms | 4.0 ms (2015 MiB/s) | 5.6 ms | 8.6 ms |
+| dna | 38.6 ms | 14.7 ms | 2.6 ms | 4.9 ms (1624 MiB/s) | 7.0 ms | 9.6 ms |
+| aleatório | 25.2 ms | 1.4 ms | 2.6 ms | 3.5 ms (2306 MiB/s) | 6.9 ms | 8.6 ms |
 
 (Atenção ao ruído: clocks da GPU variam bastante nesta máquina; o benchmark
 dedicado aquece a GPU com 10 chamadas, usa mediana de 15 e reporta também o
@@ -540,15 +545,16 @@ Leituras:
    kernels nativos, e um decoder CUDA lê ZIPs reais (dynamic Huffman). O
    contêiner ZIP em si é trivial; o custo está no codec.
 2. **Paralelismo entre entradas depende de E**: 128 entradas = só 4 warps
-   (~0,18× o loop zlib); 2048 entradas → DLL 5,6 ms (1418 MiB/s), ~2,5–3×
+   (~0,17× o loop zlib); 2048 entradas → DLL 5,6 ms (1418 MiB/s), ~2,5–3×
    mais rápido que o loop `zlib.decompress` em Python em texto/json/logs
-   (15,8/10,6/15,6 ms), mas ~2× mais lento em aleatório (blocos stored: zlib
-   1,9 ms); com o wrapper otimizado e o parse direto, `ler_zip_gpu` total
-   fica em **9,7–11,7 ms** (~3× mais rápido que o `zipfile` CPU, 35–40 ms, e
-   à frente do loop zlib nos dados compressíveis). 8192 entradas pequenas →
-   o overhead Python por entrada do loop zlib domina e o wrapper fica 3,5× à
-   frente (9,8 vs 34,2 ms; DLL 4,2 ms). O kernel continua 1 thread por
-   stream: o limite é a latência por thread, não o número de SMs.
+   (14,1/10,1/14,7 ms), mas ~2,5× mais lento em aleatório (blocos stored:
+   zlib 1,4 ms); com o wrapper otimizado e o parse direto, `ler_zip_gpu`
+   total fica em **8,6–10,2 ms** (~4× mais rápido que o `zipfile` CPU,
+   34–39 ms, e à frente do loop zlib nos dados compressíveis). 8192
+   entradas pequenas → o overhead Python por entrada do loop zlib domina e o
+   wrapper fica 3,9× à frente (8,5 vs 33,5 ms; DLL 4,1 ms). O kernel continua
+   1 thread por stream: o limite é a latência por thread, não o número de
+   SMs.
 3. **Stream única não tem como**: 0,86 s (v2) a 1,53 s (v1) contra 6–11 ms do
    zlib mostra o limite do serialismo do Deflate; é aí que entram GDeflate
    (bitstream "swizzled" para GPU) ou o Decompression Engine em hardware

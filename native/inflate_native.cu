@@ -319,7 +319,11 @@ GPURAR_EXPORT int gpurar_inflate_batch(const uint8_t* comp_all,
                                        uint8_t* out_all, const uint32_t* out_off,
                                        const uint32_t* out_cap, int32_t* written, int n) {
     if (n <= 0) return 0;
-    size_t comp_total = (size_t)comp_off[n - 1] + comp_len[n - 1];
+    size_t comp_total = 0;
+    for (int i = 0; i < n; ++i) {
+        size_t fim = (size_t)comp_off[i] + comp_len[i];
+        if (fim > comp_total) comp_total = fim;
+    }
     size_t out_total = (size_t)out_off[n - 1] + out_cap[n - 1];
     if (crescer((void**)&g_comp, &g_comp_cap, comp_total ? comp_total : 1)) return 1;
     if (crescer((void**)&g_out, &g_out_cap, out_total ? out_total : 1)) return 1;

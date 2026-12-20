@@ -187,23 +187,29 @@ def _entradas_zip(blob: bytes):
 
 
 def ler_zip_gpu(blob: bytes) -> dict[str, bytes]:
-    """Decodifica o ZIP com o inflate CUDA (todas as entradas Deflate em paralelo)."""
+    """Decodifica o ZIP com o inflate CUDA (todas as entradas Deflate em paralelo).
+
+    As streams Deflate são passadas ao DLL com offsets dentro do próprio ZIP
+    (sem fatiar/concatenar os dados comprimidos em Python).
+    """
     entradas = _entradas_zip(blob)
-    comps: list[bytes] = []
-    caps: list[int] = []
-    idx_def: list[int] = []
     saida: dict[str, bytes] = {}
+    idx_def: list[int] = []
+    offs: list[int] = []
+    lens: list[int] = []
+    caps: list[int] = []
     for i, (nome, meth, off, csize, usize) in enumerate(entradas):
         if meth == 8:
             idx_def.append(i)
-            comps.append(blob[off : off + csize])
+            offs.append(off)
+            lens.append(csize)
             caps.append(usize)
         elif meth == 0:
             saida[nome] = blob[off : off + csize]
         else:
             raise ValueError(f"método ZIP não suportado ({meth}) em {nome!r}")
-    if comps:
-        decod = inflate.inflate_batch(comps, caps)
+    if offs:
+        decod = inflate.inflate_batch_blob(blob, offs, lens, caps)
         for i, dados in zip(idx_def, decod):
             nome, _meth, _off, _cs, usize = entradas[i]
             if len(dados) != usize:

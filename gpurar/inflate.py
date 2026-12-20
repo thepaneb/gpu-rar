@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
-__all__ = ["disponivel", "motivo_indisponivel", "inflate_batch"]
+__all__ = ["disponivel", "motivo_indisponivel", "inflate_batch", "inflate_batch_blob"]
 
 _DLL = Path(__file__).resolve().parent.parent / "native" / "inflate_native.dll"
 _lib = None
@@ -68,6 +68,39 @@ def _buffer(ao: int):
     return _tls.buf, _tls.mv
 
 
+def _inflate_arrays(comp_all, coff, clen, cap) -> list[bytes]:
+    """Chama o DLL com arrays numpy já prontos (o buffer de saída é reutilizado)."""
+    lib = _carregar()
+    if lib is None:
+        raise RuntimeError(_erro)
+    n = int(clen.size)
+    ooff = np.empty(n + 1, dtype=np.uint32)
+    ooff[0] = 0
+    np.cumsum(cap, dtype=np.uint32, out=ooff[1:])
+    ao = int(ooff[-1])
+    written = np.empty(n, dtype=np.int32)
+    out_buf, mv = _buffer(ao)
+    rc = lib.gpurar_inflate_batch(
+        comp_all,
+        coff.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+        clen.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+        out_buf,
+        ooff.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+        cap.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+        written.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        n,
+    )
+    if rc != 0:
+        raise RuntimeError(f"gpurar_inflate_batch falhou (código {rc})")
+    wr = written.tolist()
+    mn = min(wr)
+    if mn < 0:
+        i = wr.index(mn)
+        raise ValueError(f"inflate falhou na entrada {i} (código {wr[i]})")
+    offs = ooff[:-1].tolist()
+    return [bytes(mv[o : o + w]) for o, w in zip(offs, wr)]
+
+
 def inflate_batch(comps: list[bytes], caps: list[int]) -> list[bytes]:
     """Inflate de várias streams Deflate em paralelo (1 thread CUDA por stream).
 
@@ -88,28 +121,27 @@ def inflate_batch(comps: list[bytes], caps: list[int]) -> list[bytes]:
     coff = np.empty(n + 1, dtype=np.uint32)
     coff[0] = 0
     np.cumsum(clen, dtype=np.uint32, out=coff[1:])
-    ooff = np.empty(n + 1, dtype=np.uint32)
-    ooff[0] = 0
-    np.cumsum(cap, dtype=np.uint32, out=ooff[1:])
-    ao = int(ooff[-1])
-    written = np.empty(n, dtype=np.int32)
-    out_buf, mv = _buffer(ao)
     comp_all = b"".join(comps)
-    rc = lib.gpurar_inflate_batch(
-        comp_all,
-        coff.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
-        clen.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
-        out_buf,
-        ooff.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
-        cap.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
-        written.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
-        n,
-    )
-    if rc != 0:
-        raise RuntimeError(f"gpurar_inflate_batch falhou (código {rc})")
-    wr = written.tolist()
-    if min(wr) < 0:
-        i = wr.index(min(wr))
-        raise ValueError(f"inflate falhou na entrada {i} (código {wr[i]})")
-    offs = ooff[:-1].tolist()
-    return [bytes(mv[o : o + w]) for o, w in zip(offs, wr)]
+    return _inflate_arrays(comp_all, coff, clen, cap)
+
+
+def inflate_batch_blob(blob: bytes, offsets, lengths, caps) -> list[bytes]:
+    """Inflate de streams Deflate que vivem em ``blob`` nas posições dadas.
+
+    ``offsets[i]``/``lengths[i]`` são o offset absoluto e o tamanho comprimido
+    da stream i dentro de ``blob`` (ex.: entradas de um ZIP); evita fatiar e
+    concatenar os dados comprimidos (o prefixo ``blob[:max(off+len)]`` vai
+    direto para a GPU).
+    """
+    lib = _carregar()
+    if lib is None:
+        raise RuntimeError(_erro)
+    n = len(caps)
+    if len(offsets) != n or len(lengths) != n:
+        raise ValueError("offsets, lengths e caps devem ter o mesmo tamanho")
+    if n == 0:
+        return []
+    coff = np.ascontiguousarray(offsets, dtype=np.uint32)
+    clen = np.ascontiguousarray(lengths, dtype=np.uint32)
+    cap = np.ascontiguousarray(caps, dtype=np.uint32)
+    return _inflate_arrays(bytes(blob), coff, clen, cap)
