@@ -11,6 +11,7 @@ Uso: ``python -m gpurar gui`` (ou ``python -m gpurar gui --check``).
 
 from __future__ import annotations
 
+import json
 import os
 import queue
 import subprocess
@@ -161,7 +162,8 @@ class App:
         self.txt.configure(state="disabled")
 
     def _comando(self) -> list[str]:
-        cmd = [sys.executable, "-m", "gpurar", self.modo.get(), self.entrada.get().strip()]
+        cmd = [sys.executable, "-m", "gpurar", self.modo.get(), self.entrada.get().strip(),
+               "--progresso"]
         if self.saida.get().strip():
             cmd += ["-o", self.saida.get().strip()]
         if self.modo.get() == "compress":
@@ -183,6 +185,7 @@ class App:
         self.status.set("Executando…")
         self.btn_exec.configure(state="disabled")
         self.btn_cancel.configure(state="normal")
+        self.pbar.configure(mode="indeterminate")
         self.pbar.start(12)
         self._thread = threading.Thread(target=self._rodar, args=(cmd,), daemon=True)
         self._thread.start()
@@ -201,6 +204,14 @@ class App:
         saida_txt: list[str] = []
         assert self.proc.stdout is not None
         for linha in self.proc.stdout:
+            if linha.startswith("{") and '"progresso"' in linha:
+                try:
+                    ev = json.loads(linha)
+                    if ev.get("evento") == "progresso":
+                        self._fila.put(("progresso", float(ev.get("pct", 0.0))))
+                        continue
+                except Exception:
+                    pass
             saida_txt.append(linha)
             self._fila.put(("linha", linha))
         rc = self.proc.wait()
@@ -213,6 +224,12 @@ class App:
                 msg = self._fila.get_nowait()
                 if msg[0] == "linha":
                     self._append_log(msg[1])
+                elif msg[0] == "progresso":
+                    pct = max(0.0, min(100.0, float(msg[1])))
+                    if str(self.pbar.cget("mode")) != "determinate":
+                        self.pbar.stop()
+                        self.pbar.configure(mode="determinate", maximum=100)
+                    self.pbar["value"] = pct
                 else:
                     _, rc, texto = msg
                     self._terminar(rc, texto)

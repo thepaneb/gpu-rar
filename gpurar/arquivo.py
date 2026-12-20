@@ -43,6 +43,7 @@ permutações) na GPU e a sequencial na CPU.
 from __future__ import annotations
 
 import struct
+import threading
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 
@@ -207,6 +208,7 @@ def comprimir(
     chunk_size: int = CHUNK_PADRAO,
     algoritmo: int = ALG_BWT_MTF_RLE_HUF,
     streams: int = 1,
+    progresso=None,
 ) -> bytes:
     """Comprime ``dados`` no formato .gpurar (versão 2).
 
@@ -215,12 +217,28 @@ def comprimir(
     Por chunk: se o payload comprimido não for menor que o chunk original, o
     chunk é gravado cru (``alg_chunk = 0``) - o arquivo nunca expande.
     ``streams``: número de CUDA streams concorrentes para os chunks (GPU).
+    ``progresso`` (opcional): callback ``(feito_bytes, total_bytes)`` chamado
+    a cada chunk processado (pode vir de threads das streams CUDA).
     """
     if algoritmo not in (ALG_BWT_RLE_HUF, ALG_BWT_MTF_RLE_HUF):
         raise ValueError(f"algoritmo inválido: {algoritmo}")
     dev = torch.device(device)
     chunks = [dados[i : i + chunk_size] for i in range(0, len(dados), chunk_size)]
-    payloads = _em_streams(lambda ch: _codificar_chunk(ch, dev, algoritmo), chunks, dev, streams)
+    if progresso is None:
+        payloads = _em_streams(lambda ch: _codificar_chunk(ch, dev, algoritmo), chunks, dev, streams)
+    else:
+        total = len(dados)
+        feito = [0]
+        trava = threading.Lock()
+
+        def codificar_e_reportar(ch: bytes) -> bytes:
+            out = _codificar_chunk(ch, dev, algoritmo)
+            with trava:
+                feito[0] += len(ch)
+                progresso(feito[0], total)
+            return out
+
+        payloads = _em_streams(codificar_e_reportar, chunks, dev, streams)
     partes = [MAGIC + struct.pack(_HEADER, VERSAO, algoritmo, len(dados), len(chunks))]
     for ch, payload in zip(chunks, payloads):
         alg_chunk = algoritmo
@@ -237,6 +255,7 @@ def descomprimir(
     blob: bytes,
     device: str | torch.device = "cpu",
     streams: int = 1,
+    progresso=None,
 ) -> bytes:
     """Descomprime um blob .gpurar (v1 legado ou v2) validando magic e CRC32 por chunk."""
     if not blob.startswith(MAGIC):
@@ -273,4 +292,17 @@ def descomprimir(
             raise ValueError("chunk corrompido (CRC32 não confere)")
         return dados
 
-    return b"".join(_em_streams(decodificar, itens, dev, streams))
+    if progresso is None:
+        return b"".join(_em_streams(decodificar, itens, dev, streams))
+    total = sum(it[2] for it in itens)
+    feito = [0]
+    trava = threading.Lock()
+
+    def decodificar_e_reportar(item: tuple[bytes, int, int, int]) -> bytes:
+        dados = decodificar(item)
+        with trava:
+            feito[0] += len(dados)
+            progresso(feito[0], total)
+        return dados
+
+    return b"".join(_em_streams(decodificar_e_reportar, itens, dev, streams))

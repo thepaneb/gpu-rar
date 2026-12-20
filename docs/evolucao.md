@@ -138,12 +138,24 @@ mercado estão marcadas como **[estimado]**.
 - Imports pesados preguiçosos: `--help` em **102 ms [medido]** (era 1922 ms);
   `gui --check` em 207 ms; `import gpurar.gui` em 67 ms. Erros com `--json`
   devolvem `{"ok": false, "erro": ...}` e código de saída 1.
-- Pacote: `pyproject.toml` (setuptools) com entry point `gpurar =
-  gpurar.cli:main`; `pip wheel --no-build-isolation --no-deps .` gera um
-  wheel Python puro (~59 KB) e `pip install -e .` disponibiliza o comando
-  `gpurar`. Libs nativas são resolvidas por `GPURAR_NATIVE_DIR`,
-  `native/` do repo ou `gpurar/native/` (ainda não vão dentro do wheel).
-- Próximos passos de CLI: progresso incremental/stdio e modo batch/perfis.
+- **`--progresso`** (compress/decompress/deflate): emite linhas JSON
+  `{"evento":"progresso","comando":...,"feito":...,"total":...,"pct":...}`
+  no **stderr** a cada chunk (stdout continua com o resultado único em
+  `--json`). A GUI passa `--progresso` e usa os eventos para a barra
+  determinada; callbacks `progresso(feito, total)` foram adicionados a
+  `deflate.comprimir_deflate` e `arquivo.comprimir`/`descomprimir`.
+- Pacote: `pyproject.toml` (setuptools) + `setup.py`/`MANIFEST.in`: wheel
+  específico da plataforma (`py3-none-win_amd64`, ~460 KB) com as 5 DLLs
+  dentro de `gpurar/native/`; `_libpath` acha em `$GPURAR_NATIVE_DIR`,
+  `native/` do repo ou `gpurar/native/` do pacote. `pip wheel
+  --no-build-isolation --no-deps .` e instalação isolada testados.
+- **Portátil Windows** (`tools/empacotar_windows.ps1`): monta
+  `dist/gpurar-portatil/` com runtime Python base + site-packages do `.venv`
+  + wheel (DLLs inclusas) + `gpurar.cmd`/`gpurar-gui.cmd` (`python -s`);
+  ~3,3 GB com torch/CUDA, `-SemDeps` leve, `-Zip` opcional; testado com GPU
+  (`cuda True`) e roundtrip. `tools/gpurar.iss` é o template Inno Setup.
+- Próximos passos de CLI/distribuição: modo batch/perfis, job de release
+  assinado e instalador compilado em CI.
 
 ### 4.2 GUI atual
 
@@ -206,14 +218,16 @@ tamanho do pacote**, decisiva em arquivos pequenos/uso interativo.
   o CLI; `_libpath` portátil; `build_native_unix.sh`; CI matriz 3 SOs;
   `requirements.txt`; esta análise.
 
-**Fase 1 — distribuição Python utilizável** *(núcleo pronto: `pyproject.toml`/
-wheel Python puro + `gpurar` entry point, subcomandos `deflate`/`inflate`/
-`zip`/`unzip` com `--parsing/--podar/--iteracoes/--workers`/`--json` e
-extração ZIP segura; teste `tests/test_cli.py`)*
-- Falta: incluir DLLs nativas no wheel/pacote (ou instalador Windows/Inno
-  Setup com venv/Python embutido + DLLs), progresso incremental e job de
-  release publicando artefatos por SO (o CI já compila CPU e anexa nativos
-  como artifacts).
+**Fase 1 — distribuição Python utilizável** *(concluída no essencial:
+`pyproject.toml`/`setup.py`/`MANIFEST.in` com wheel de plataforma contendo as
+5 DLLs (`gpu_rar-0.2.0-py3-none-win_amd64.whl`, ~460 KB), entry point
+`gpurar`, CLI `deflate`/`inflate`/`zip`/`unzip`/`compress`/`decompress`/`gui`
+com `--json` e `--progresso` (eventos JSON no stderr), extração ZIP segura,
+teste `tests/test_cli.py`, script portátil Windows
+`tools/empacotar_windows.ps1` testado com GPU (~3,3 GB com torch/CUDA;
+`-SemDeps`/`-Zip`) e template Inno Setup `tools/gpurar.iss`)*
+- Falta: assinatura de código, compilar o instalador Inno Setup e publicar
+  releases/wheels por SO no CI a partir dos artefatos já gerados.
 
 **Fase 2 — GUI de produto e daemon** (2–4 semanas)
 - `gpurar daemon` (JSON-RPC local) com progresso incremental e reuso de

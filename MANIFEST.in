@@ -1,0 +1,3 @@
+include requirements.txt
+recursive-include native *.cu *.cpp
+recursive-include native *.dll *.so *.dylib

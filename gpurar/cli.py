@@ -38,6 +38,24 @@ def _add_json(p: argparse.ArgumentParser) -> None:
                    help="imprime uma linha JSON com o resultado (para automação)")
 
 
+def _add_progresso(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--progresso", action="store_true",
+                   help="emite linhas JSON de progresso no stderr (feito/total/pct)")
+
+
+def _progresso(args: argparse.Namespace, comando: str):
+    if not getattr(args, "progresso", False):
+        return None
+
+    def cb(feito: int, total: int) -> None:
+        pct = 100.0 if total <= 0 else 100.0 * feito / total
+        print(json.dumps({"evento": "progresso", "comando": comando,
+                          "feito": int(feito), "total": int(total),
+                          "pct": round(pct, 1)}, ensure_ascii=False),
+              file=sys.stderr, flush=True)
+    return cb
+
+
 def _add_bench_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--datasets", default="texto,logs,json,dna,f32,aleatorio",
                    help="lista separada por vírgula (texto, logs, json, dna, f32, aleatorio)")
@@ -66,6 +84,7 @@ def _add_arquivo_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--streams", type=int, default=1,
                    help="CUDA streams concorrentes para processar chunks (GPU; 1 = sequencial)")
     _add_json(p)
+    _add_progresso(p)
 
 
 def _add_deflate_opts(p: argparse.ArgumentParser) -> None:
@@ -124,10 +143,13 @@ def _rodar_compress(args: argparse.Namespace) -> int:
     entrada = Path(args.entrada)
     dados = entrada.read_bytes()
     device = _device(args.device)
+    cb = _progresso(args, "compress")
+    if cb is not None:
+        cb(0, len(dados))
     t0 = time.perf_counter()
     blob = arquivo.comprimir(dados, device=device,
                              chunk_size=int(args.chunk_mib * (1 << 20)),
-                             streams=args.streams)
+                             streams=args.streams, progresso=cb)
     dt = time.perf_counter() - t0
     saida = Path(args.saida) if args.saida else entrada.with_name(entrada.name + ".gpurar")
     saida.write_bytes(blob)
@@ -151,8 +173,10 @@ def _rodar_decompress(args: argparse.Namespace) -> int:
     entrada = Path(args.entrada)
     blob = entrada.read_bytes()
     device = _device(args.device)
+    cb = _progresso(args, "decompress")
     t0 = time.perf_counter()
-    dados = arquivo.descomprimir(blob, device=device, streams=args.streams)
+    dados = arquivo.descomprimir(blob, device=device, streams=args.streams,
+                                 progresso=cb)
     dt = time.perf_counter() - t0
     if args.saida:
         saida = Path(args.saida)
@@ -180,11 +204,14 @@ def _rodar_deflate(args: argparse.Namespace) -> int:
     entrada = Path(args.entrada)
     dados = entrada.read_bytes()
     device = _device(args.device)
+    cb = _progresso(args, "deflate")
+    if cb is not None:
+        cb(0, len(dados))
     t0 = time.perf_counter()
     blob = deflate.comprimir_deflate(
         dados, device=device, chunk_size=int(args.chunk_mib * (1 << 20)),
         parsing=args.parsing, iteracoes=args.iteracoes, podar=args.podar,
-        workers=args.workers, cadeia=args.cadeia)
+        workers=args.workers, cadeia=args.cadeia, progresso=cb)
     dt = time.perf_counter() - t0
     saida = Path(args.saida) if args.saida else entrada.with_name(entrada.name + ".deflate")
     saida.write_bytes(blob)
@@ -360,6 +387,7 @@ def main(argv: list[str] | None = None) -> int:
     pdef.add_argument("--chunk-mib", type=float, default=1.0, help="tamanho do chunk em MiB")
     _add_deflate_opts(pdef)
     _add_json(pdef)
+    _add_progresso(pdef)
 
     pinf = sub.add_parser("inflate", help="descomprime Deflate cru (RFC 1951, zlib)")
     pinf.add_argument("entrada", help="arquivo .deflate de entrada")

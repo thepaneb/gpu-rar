@@ -29,6 +29,8 @@ gpurar/
   gui.py         # GUI fina tkinter que consome o CLI via subprocesso
   _libpath.py    # resolve native/*.{dll,so,dylib} por plataforma (env/repo/pacote)
 pyproject.toml     # empacotamento (pip install . / wheel) e entry point `gpurar`
+setup.py           # build customizado: inclui as DLLs/so/dylib no wheel
+MANIFEST.in        # fontes nativas/requirements no sdist
 requirements.txt   # dependências Python (torch, numpy, brotli)
 native/
   rans_native.cu     # kernel CUDA nativo do rANS (nvcc) + API C
@@ -63,6 +65,8 @@ tools/
   build_lz77_native.ps1  # compila native/lz77_native.cu -> native/lz77_native.dll
   build_lz77_cpu.ps1     # compila native/lz77_cpu.cpp -> native/lz77_cpu.dll (MSVC)
   build_native_unix.sh   # build Linux/macOS: lz77_cpu.so|dylib + CUDA se houver nvcc
+  empacotar_windows.ps1  # wheel + pasta portátil Windows (Python/site-packages/DLLs)
+  gpurar.iss             # template Inno Setup do instalador Windows
   build_deflate_pack.ps1 # compila native/deflate_pack.cu -> native/deflate_pack.dll
   sweep_compressao.py    # varredura de C/lazy/max_lazy/too_far/chunk (razão x tempo)
   bench_opt.py           # parsing ótimo (DP): guloso x ótimo x zlib6
@@ -118,6 +122,15 @@ python -m gpurar zip a.txt b.txt -o arqs.zip --device cpu
 python -m gpurar unzip arqs.zip -o pasta_extraida --device auto
 # qualquer comando acima aceita --json (uma linha JSON com ok/razao/tempo_ms/mib_s...)
 python -m gpurar deflate arq.bin --json
+# e --progresso emite eventos JSON de progresso no stderr (feito/total/pct; GUI usa)
+python -m gpurar deflate arq.bin --progresso --json
+
+# distribuição: wheel autossuficiente (pacote + DLLs nativas da plataforma)
+python -m pip wheel --no-build-isolation --no-deps . -w dist
+# portátil Windows (Python embutido + site-packages + DLLs + gpurar.cmd/gpurar-gui.cmd)
+powershell -ExecutionPolicy Bypass -File tools/empacotar_windows.ps1          # ~3.3 GB com deps
+powershell -ExecutionPolicy Bypass -File tools/empacotar_windows.ps1 -Zip     # gera .zip
+powershell -ExecutionPolicy Bypass -File tools/empacotar_windows.ps1 -SemDeps # leve, sem deps
 
 python -m gpurar gui                          # GUI tkinter (chama o CLI; --check testa o Tk)
 # (a análise de evolução/binários/CLI/GUI/stacks está em docs/evolucao.md)
@@ -221,6 +234,18 @@ powershell -ExecutionPolicy Bypass -File tools/build_lz77_cpu.ps1     # só MSVC
 - Sem CUDA/toolchain o projeto continua rodando no caminho torch
   (`motor="auto"` cai para `"torch"`); o parsing ótimo precisa ao menos de
   `native/lz77_cpu.dll` (compilável só com MSVC).
+
+**Distribuição**: `python -m pip wheel --no-build-isolation --no-deps . -w dist`
+gera um wheel **específico da plataforma** (`gpu_rar-0.2.0-py3-none-win_amd64.whl`,
+~460 KB) já com as 5 DLLs em `gpurar/native/` (`setup.py` copia os binários de
+`native/`; `MANIFEST.in` inclui fontes/requirements no sdist); instalado, as
+libs são achadas em `gpurar/native/` (ou por `GPURAR_NATIVE_DIR`).
+`tools/empacotar_windows.ps1` monta `dist/gpurar-portatil/` com runtime Python
+embutido + `site-packages` do `.venv` + DLLs + launchers `gpurar.cmd`/
+`gpurar-gui.cmd` (usam `python -s` para ignorar o user-site da máquina;
+testado com GPU: `torch 2.14.1+cu130`, `cuda True`; ~3,3 GB com torch/CUDA;
+`-SemDeps` para pacote leve; `-Zip` compacta). `tools/gpurar.iss` é o template
+Inno Setup para gerar `gpurar-setup-0.2.0.exe` a partir dessa pasta.
 
 ## Etapas implementadas
 

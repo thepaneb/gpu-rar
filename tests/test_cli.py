@@ -39,6 +39,12 @@ def main() -> int:
             obj = {"_bruto": out}
         return rc, obj
 
+    def rodar_separado(argv: list[str]) -> tuple[int, str, str]:
+        so, se = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(so), contextlib.redirect_stderr(se):
+            rc = cli.main(list(argv))
+        return rc, so.getvalue(), se.getvalue()
+
     s1 = data.texto(60_000).numpy().tobytes()
     s2 = data.json_records(50_000).numpy().tobytes()
     with tempfile.TemporaryDirectory(prefix="gpurar_cli_") as tmp:
@@ -100,6 +106,39 @@ def main() -> int:
         rc, obj = rodar_json(["decompress", str(gp), "-o", str(rest), "--device", "cpu"])
         checa(rc == 0 and obj.get("ok") is True and rest.read_bytes() == s1,
               "decompress .gpurar roundtrip identico")
+
+        print("[progresso incremental]")
+        big = d / "grande.txt"
+        big.write_bytes((data.texto(300_000).numpy().tobytes()))
+        rc, out, err = rodar_separado(
+            ["deflate", str(big), "-o", str(d / "grande.deflate"), "--device", "cpu",
+             "--chunk-mib", "0.1", "--progresso", "--json"])
+        obj = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
+        eventos = []
+        for linha in err.splitlines():
+            if linha.strip():
+                try:
+                    eventos.append(json.loads(linha))
+                except Exception:
+                    pass
+        checa(rc == 0 and obj.get("ok") is True and len(eventos) >= 4
+              and all(e.get("evento") == "progresso" for e in eventos)
+              and eventos[0]["pct"] == 0.0 and eventos[-1]["pct"] == 100.0
+              and all(eventos[i]["feito"] <= eventos[i + 1]["feito"]
+                      for i in range(len(eventos) - 1)),
+              f"deflate --progresso: {len(eventos)} eventos JSON no stderr, stdout 1 JSON")
+        rc, out, err = rodar_separado(
+            ["compress", str(big), "-o", str(d / "grande.gpurar"), "--device", "cpu",
+             "--chunk-mib", "0.1", "--progresso"])
+        eventos = []
+        for linha in err.splitlines():
+            if linha.strip():
+                try:
+                    eventos.append(json.loads(linha))
+                except Exception:
+                    pass
+        checa(rc == 0 and len(eventos) >= 4 and eventos[-1]["pct"] == 100.0,
+              f"compress --progresso: {len(eventos)} eventos JSON no stderr")
 
         print("[erros e utilitarios]")
         rc, obj = rodar_json(["deflate", str(d / "nao_existe.bin")])

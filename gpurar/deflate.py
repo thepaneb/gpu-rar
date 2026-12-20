@@ -595,6 +595,7 @@ def comprimir_deflate(
     iteracoes: int = 3,
     podar: int = 3,
     workers: int = 0,
+    progresso=None,
 ) -> bytes:
     """Comprime ``dados`` em Deflate cru (RFC 1951), escolhendo o bloco por chunk.
 
@@ -616,6 +617,8 @@ def comprimir_deflate(
     modo guloso quando há mais de um chunk (0 = automático até 8; 1 =
     sequencial); no caminho ótimo com GPU o Pareto e a montagem dos blocos
     ficam na thread principal e o DP roda em paralelo entre chunks.
+    ``progresso`` (opcional): callback ``(feito_bytes, total_bytes)`` chamado
+    a cada bloco finalizado (na thread principal, em ordem).
     """
     if parsing not in ("guloso", "otimo"):
         raise ValueError('parsing deve ser "guloso" ou "otimo"')
@@ -644,6 +647,7 @@ def comprimir_deflate(
         return _juntar_blocos(blocos)
     n_chunks = (len(dados) + chunk_size - 1) // chunk_size
     off_bits = 0
+    feito = 0
     if n_chunks > 1 and (
             parsing == "otimo" or (not uso_cuda and motor == "cpu")):
         n_threads = int(workers) if workers and workers > 0 else min(os.cpu_count() or 1, 8)
@@ -656,7 +660,7 @@ def comprimir_deflate(
             head = 0
 
             def concluir_head():
-                nonlocal off_bits, head
+                nonlocal off_bits, head, feito
                 fut, ch_h = pend.pop(head)
                 res = fut.result()
                 s, l, d = res[0], res[1], res[2]
@@ -673,6 +677,9 @@ def comprimir_deflate(
                 blocos.append((bits, w.cpu()))
                 off_bits += bits
                 head += 1
+                feito += len(ch_h)
+                if progresso is not None:
+                    progresso(feito, len(dados))
 
             if not lz77_cpu.disponivel():
                 raise RuntimeError(
@@ -715,4 +722,7 @@ def comprimir_deflate(
                              max_lazy, too_far, parsing, iteracoes, podar)
         blocos.append((bits, w.cpu()))
         off_bits += bits
+        feito += len(ch)
+        if progresso is not None:
+            progresso(feito, len(dados))
     return _juntar_blocos(blocos)
