@@ -491,52 +491,57 @@ dynamic). Lê nosso ZIP e ZIPs do `zipfile` nos níveis 1, 6 e 9.
   **Huffman fixo em shared memory** (construído 1× por bloco, todos os
   códigos ≤ 9 bits → sem fallback) poupando a construção por thread/bloco.
 
-Kernel inflate isolado (8 MiB de texto, 2048 entradas de 4 KiB, mediana de 9):
+Benchmark dedicado (`tools/bench_inflate.py`, com aquecimento; mediana de 15
+para o DLL e 9 para wrapper/ler_zip_gpu; `results/inflate.txt`), 8 MiB de
+texto em 2048 entradas de 4 KiB:
 
-| versão | tempo | throughput |
+| versão / camada | tempo | throughput |
 |---|---|---|
-| v1 didática (estimado: total 32.3 ms − 6 ms de parse) | ~26 ms | ~310 MiB/s |
-| **v2 lookahead** | **10.9 ms** | **752 MiB/s** |
+| v1 didática (wrapper total, `results/zip_deflate_v1.txt`) | 32.3 ms | 248 MiB/s |
+| **v2 lookahead — DLL** (kernel + H2D/D2H, sem Python) | **5.6 ms** | **1422 MiB/s** |
+| v2 — wrapper `inflate_batch` (inclui marshalling ctypes/bytes) | 11.0 ms | 727 MiB/s |
+| v2 — `ler_zip_gpu` (parse do ZIP + inflate + dicionário) | 18.4 ms | 435 MiB/s |
 
-Outros tamanhos de entrada (v2, kernel isolado, 8 MiB): 128 × 64 KiB →
-39,5 ms (208 MiB/s, só 128 threads = 4 warps → latency-bound); 8192 × 1 KiB →
-13,5 ms (606 MiB/s; 2,55× mais rápido que o loop `zlib.decompress` no Python,
-34,6 ms). Stream única (1 entrada de 8 MiB, 1 thread): 1060–1106 ms (era
-1532 ms; 7,6 MiB/s por thread) contra 11 ms do zlib - continua 100× atrás
-porque **Deflate é serial dentro da stream**.
+Outros tamanhos de entrada (v2, DLL, 8 MiB de texto): 128 × 64 KiB →
+35,2 ms (227 MiB/s, só 128 threads = 4 warps → latency-bound); 8192 × 1 KiB
+→ 4,2 ms (1902 MiB/s; wrapper 14,7 ms vs 34,8 ms do loop `zlib.decompress`
+em Python = 2,4× mais rápido). Stream única (1 entrada de 8 MiB, 1 thread):
+863 ms (~9,3 MiB/s por thread; wrapper 865 ms) contra 6–11 ms do zlib -
+continua ~140× atrás porque **Deflate é serial dentro da stream**.
 
-Descompressão de ZIPs do zlib (8 MiB em 2048 entradas de 4 KiB; mediana de 3,
-`tools/bench_zip.py`, com a quebra por etapa):
+Descompressão de ZIPs do zlib (8 MiB em 2048 entradas de 4 KiB; `tools/bench_inflate.py`):
 
-| dataset | zipfile CPU | zlib direto | parse py | inflate CUDA | ler_zip_gpu total |
-|---|---|---|---|---|---|
-| texto | 37.6 ms | 14.3 ms | 6.1 ms | 19.1 ms (418 MiB/s) | 26.5 ms |
-| json | 33.5 ms | 10.2 ms | 6.0 ms | 21.3 ms (376 MiB/s) | 28.4 ms |
-| dna | 38.7 ms | 15.0 ms | 6.1 ms | 25.4 ms (316 MiB/s) | 32.4 ms |
-| aleatório | 25.0 ms | 1.5 ms | 6.2 ms | 18.3 ms (437 MiB/s) | 26.2 ms |
+| dataset | zipfile CPU | zlib direto | parse py | inflate DLL | wrapper | ler_zip_gpu total |
+|---|---|---|---|---|---|---|
+| texto | 39.2 ms | 14.3 ms | 6.0 ms | 5.6 ms (1422 MiB/s) | 11.0 ms | 18.4 ms |
+| json | 35.1 ms | 10.7 ms | 6.0 ms | 3.9 ms (2049 MiB/s) | 9.2 ms | 16.3 ms |
+| dna | 38.9 ms | 15.0 ms | 6.0 ms | 5.1 ms (1573 MiB/s) | 10.6 ms | 17.8 ms |
+| aleatório | 26.7 ms | 1.8 ms | 6.0 ms | 3.7 ms (2144 MiB/s) | 11.1 ms | 18.8 ms |
 
-(Atenção ao ruído: o mesmo kernel medido isoladamente com 9 repetições deu
-10.9 ms / 752 MiB/s; no harness com 3 repetições deu 19.1 ms / 418 MiB/s.
-Clocks e contenção de CPU variam bastante nesta máquina; use as ordens de
-grandeza.)
+(Atenção ao ruído: clocks da GPU variam bastante nesta máquina; o benchmark
+dedicado aquece a GPU com 10 chamadas, usa mediana de 15 e reporta também o
+mínimo. O harness `bench_zip` com aquecimento menor dava 9–28 ms para o
+wrapper.)
 
 Leituras:
 
 1. **A transposição "funciona" para ZIP/Deflate**: um encoder Deflate
-   padrão foi construído só com primitivas vetorizadas + pointer jumping, e
-   um decoder CUDA lê ZIPs reais (dynamic Huffman). O contêiner ZIP em si é
-   trivial; o custo está no codec.
-2. **Paralelismo entre entradas depende de E**: 128 entradas = só 4 warps =
-   ~0,15× do zlib; 2048 entradas → kernel 10,9 ms isolado (752 MiB/s), ~1,3×
-   o loop `zlib.decompress` em Python em texto/json (14,3/10,2 ms), mas ~0,5–
-   0,75× do zlib direto nos dados compressíveis e muito atrás em aleatório
-   (blocos stored: zlib 1,5 ms); 8192 entradas pequenas → o overhead Python
-   por entrada do loop zlib domina e o inflate CUDA fica 2,5× à frente (606
-   vs 240 MiB/s). O kernel continua 1 thread por stream: o limite é a
+   padrão foi construído só com primitivas vetorizadas + pointer jumping +
+   kernels nativos, e um decoder CUDA lê ZIPs reais (dynamic Huffman). O
+   contêiner ZIP em si é trivial; o custo está no codec.
+2. **Paralelismo entre entradas depende de E**: 128 entradas = só 4 warps
+   (~0,18× o loop zlib); 2048 entradas → DLL 5,6 ms (1422 MiB/s), ~2,6×
+   mais rápido que o loop `zlib.decompress` em Python em texto/json/logs
+   (14,3/10,7 ms), mas ~2× mais lento em aleatório (blocos stored: zlib
+   1,8 ms); o wrapper Python (11 ms) ainda fica ~1,2–1,4× à frente do loop
+   zlib nos dados compressíveis. 8192 entradas pequenas → o overhead Python
+   por entrada do loop zlib domina e o wrapper fica 2,4× à frente (14,7 vs
+   34,8 ms; DLL 4,2 ms). O kernel continua 1 thread por stream: o limite é a
    latência por thread, não o número de SMs.
-3. **Stream única não tem como**: 1,06–1,53 s contra 11 ms mostra o limite
-   do serialismo do Deflate; é aí que entram GDeflate (bitstream "swizzled"
-   para GPU) ou o Decompression Engine em hardware (Blackwell).
+3. **Stream única não tem como**: 0,86 s (v2) a 1,53 s (v1) contra 6–11 ms do
+   zlib mostra o limite do serialismo do Deflate; é aí que entram GDeflate
+   (bitstream "swizzled" para GPU) ou o Decompression Engine em hardware
+   (Blackwell).
 4. **Encoder**: com Huffman dinâmico + stored + **cadeia C=128 em chunk
    1 MiB** a razão gulosa ficou **0,5–5% abaixo do zlib6** (5,33/8,39/7,18/3,42
    vs 5,36/8,59/7,54/3,49) e bem à frente do nvCOMP gzip. Com **LZ77 nativo

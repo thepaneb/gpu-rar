@@ -50,6 +50,7 @@ tools/
   rans_phases.py         # breakdown por fase (timers internos da DLL)
   build_rans_native.ps1  # compila native/rans_native.cu -> native/rans_native.dll
   bench_zip.py           # ZIP/Deflate: encoder vetorizado x zlib x inflate CUDA
+  bench_inflate.py       # inflate CUDA v2 dedicado (DLL x wrapper x ler_zip_gpu)
   build_inflate_native.ps1 # compila native/inflate_native.cu -> native/inflate_native.dll
   bench_lz77_native.py   # LZ77 nativo CUDA x LZ77 torch (greedy e encoder)
   prof_deflate.py        # perfil por etapa do encoder Deflate na GPU
@@ -86,6 +87,7 @@ powershell -ExecutionPolicy Bypass -File tools/build_lz77_cpu.ps1
 powershell -ExecutionPolicy Bypass -File tools/build_deflate_pack.ps1
 python tools/bench_rans_native.py --sizes 8 --reps 5
 python tools/bench_zip.py --mib 1 --entries 2048 --entry-kib 4 --reps 7
+python tools/bench_inflate.py --mib 8 --reps 15
 python tools/prof_deflate.py --dataset texto
 python tools/bench_opt.py --mib 1 --iteracoes 3
 python tools/bench_opt_paralelo.py --mib 8 --reps 2
@@ -177,11 +179,12 @@ rápido na GPU** (164–213 ms, ~21–27 ms/MiB) e 4,7–5,2x na CPU, com saída
 byte-idêntica à sequencial. O mesmo `workers` paraleliza o LZ77 nativo de CPU
 no modo guloso (8 MiB: 2,5–4,6 s → 0,49–0,84 s, 5,0–5,6x).
 No decode, o inflate CUDA (1 thread por entrada; tabelas de lookahead 9/8 bits, bit-reader de 64 bits, Huffman fixo
-em shared memory) lê ZIPs reais (dynamic/fixed/stored): kernel isolado
-10,9 ms para 8 MiB em 2048 entradas (**752 MiB/s**, 2,4x a v1 didática;
-~1,3x o loop `zlib.decompress` em Python; 2,55x em 8192 entradas de 1 KiB) —
-mas perde para o zlib direto em dados compressíveis e é serial em stream
-única (1,06 s vs 11 ms).
+em shared memory) lê ZIPs reais (dynamic/fixed/stored): DLL (kernel +
+H2D/D2H) **5,6 ms para 8 MiB em 2048 entradas de 4 KiB (1422 MiB/s)**, ~2,6x
+o loop `zlib.decompress` em Python (wrapper Python incluso: 11 ms, ~1,3x);
+em 8192 entradas de 1 KiB, DLL **4,2 ms (1902 MiB/s)** e wrapper 2,4x o loop
+zlib. Perde para o zlib direto em dados incompressíveis (blocos stored) e é
+serial em stream única (0,86 s vs 6 ms).
 
 Com o formato de arquivo (`gpurar/arquivo.py`, versão 2), cada chunk é
 comprimido independentemente com o pipeline bzip2-like
