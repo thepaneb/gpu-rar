@@ -16,29 +16,29 @@ feitas em 19–20/12.)
 
 | etapa | n | mediana | min | max |
 |---|---|---|---|---|
-| shuffle4 encode | 12 | **70.8x** | 21.2x | 114.8x |
-| shuffle4 decode | 12 | **69.1x** | 18.7x | 137.4x |
-| mtf decode (paralela) | 6 | **63.7x** | 58.3x | 66.3x |
-| bwt encode | 6 | **37.9x** | 18.0x | 43.6x |
-| bwt decode | 6 | **34.7x** | 20.9x | 41.2x |
-| bwt+rle encode | 6 | **37.4x** | 28.2x | 44.0x |
-| bwt+rle decode | 6 | **31.4x** | 20.5x | 39.6x |
-| bwt+rle+huf encode | 6 | **21.8x** | 13.0x | 22.3x |
-| bwt+rle+huf decode | 6 | **7.8x** | 5.1x | 12.4x |
-| huffman encode | 12 | **15.8x** | 12.0x | 21.2x |
-| huffman decode | 12 | **12.0x** | 2.1x | 28.1x |
-| rans encode | 12 | **0.7x** | 0.5x | 0.9x |
-| rans decode | 12 | **0.3x** | 0.2x | 0.6x |
-| mtf encode | 6 | **15.7x** | 11.2x | 21.7x |
-| mtf_serial decode (referência) | 6 | **0.9x** | 0.7x | 1.0x |
-| lz77 encode | 6 | **5.7x** | 4.5x | 14.1x |
-| lz77 decode | 6 | **1.0x** | 0.5x | 1.0x |
-| delta_zigzag encode | 12 | **16.5x** | 9.8x | 20.0x |
-| delta_zigzag decode | 12 | **15.1x** | 10.2x | 21.2x |
-| bitpack4 encode | 12 | **8.8x** | 0.2x | 23.5x |
-| bitpack4 decode | 12 | **12.9x** | 0.3x | 32.9x |
-| rle encode | 12 | **12.7x** | 0.5x | 41.3x |
-| rle decode | 12 | **4.7x** | 0.5x | 10.9x |
+| shuffle4 decode | 12 | **81.7x** | 10.3x | 135.9x |
+| shuffle4 encode | 12 | **71.8x** | 11.0x | 116.1x |
+| mtf decode (paralela) | 6 | **64.5x** | 61.3x | 85.6x |
+| bwt encode | 6 | **37.0x** | 34.7x | 39.7x |
+| bwt decode | 6 | **28.1x** | 21.2x | 42.3x |
+| bwt+rle encode | 6 | **37.1x** | 30.8x | 41.8x |
+| bwt+rle decode | 6 | **26.6x** | 21.1x | 32.2x |
+| bwt+rle+huf encode | 6 | **19.6x** | 16.7x | 22.0x |
+| bwt+rle+huf decode | 6 | **6.4x** | 5.6x | 8.4x |
+| huffman encode | 12 | **17.0x** | 11.2x | 20.6x |
+| huffman decode | 12 | **10.8x** | 2.1x | 25.0x |
+| rans encode | 12 | **0.7x** | 0.6x | 0.9x |
+| rans decode | 12 | **0.3x** | 0.2x | 0.5x |
+| mtf encode | 6 | **18.4x** | 10.9x | 21.5x |
+| mtf_serial decode (referência) | 6 | **0.9x** | 0.9x | 1.7x |
+| lz77 encode | 6 | **6.3x** | 2.7x | 10.2x |
+| lz77 decode | 6 | **1.0x** | 0.9x | 2.0x |
+| delta_zigzag encode | 12 | **17.4x** | 0.5x | 23.1x |
+| delta_zigzag decode | 12 | **17.0x** | 10.6x | 21.8x |
+| bitpack4 encode | 12 | **9.3x** | 0.2x | 20.0x |
+| bitpack4 decode | 12 | **11.8x** | 0.3x | 28.9x |
+| rle encode | 12 | **12.6x** | 0.5x | 34.7x |
+| rle decode | 12 | **5.2x** | 0.4x | 14.8x |
 
 (Linhas `mtf` e `mtf_serial` só aparecem em 1 MiB: o MTF é limitado a 2 MiB por
 padrão. O speedup é o do **mesmo algoritmo** nos dois dispositivos; para
@@ -60,8 +60,8 @@ inverso paralelo.)
 ## Análise
 
 1. **A GPU vence nas etapas que mapeiam em `map`/`scan`/`sort`**: shuffle
-   ~69–71x, MTF decode paralelo ~64x, BWT ~35–38x, Huffman ~12–16x, MTF
-   encode ~16x, LZ77 matching ~6x (mediana 5,7x).
+   ~72–82x, MTF decode paralelo ~64x, BWT ~28–37x, Huffman ~11–17x, MTF
+   encode ~18x, LZ77 matching ~6x (mediana 6,3x).
 2. **O tamanho importa**: em 1 MiB alguns kernels ficam abaixo de 1x
    (bitpack, RLE) enquanto em 8 MiB as mesmas etapas chegam a 15–45x.
    Overhead de lançamento de kernel domina em dados pequenos: eles não pagam
@@ -69,27 +69,27 @@ inverso paralelo.)
 3. **BWT é o destaque**: a inversa, que na CPU single-thread leva ~300 ms por
    MiB, roda em ~13 ms na GPU. Confirma a literatura: BWT é dominada por
    sort/permutação, o que a GPU faz bem quando o algoritmo é vetorizado.
-4. **Huffman** (encode/decode paralelos via gap array): ~16x/~12x.
+4. **Huffman** (encode/decode paralelos via gap array): ~17x/~11x.
 5. **rANS não ganhou na GPU** (encode 0,7x, decode 0,3x): a implementação
    intercalada em primitivas genéricas vira `n/N` rodadas com dezenas de
    kernels minúsculos; o overhead de lançamento domina na GPU enquanto a CPU
    executa o mesmo laço quase sem custo fixo. É a etapa que a literatura só
    acelera com kernel CUDA dedicado (como o nvCOMP ANS). O modelo é exato:
    razões batem com o Huffman e o round-trip passa.
-6. **MTF**: encode paralelo ~16x (após vetorizar o ranking e usar layout
+6. **MTF**: encode paralelo ~18x (após vetorizar o ranking e usar layout
    `[A, B]` no `cummax`). A inversa, que antes era a referência serial
    (~0,9x), agora tem versão paralela (`mtf_decode`, scan de permutações -
    detalhes na seção própria abaixo): **~64x** no critério "mesmo algoritmo
    CPU x GPU" e **~12–14x** contra a melhor implementação em cada dispositivo
    (serial na CPU vs paralela na GPU). Uma inversa sequencial não é destino:
    o problema é expressável como composição de permutações.
-7. **LZ77**: o matching paralelo acelera na GPU (5,7x mediana, 14,1x no
+7. **LZ77**: o matching paralelo acelera na GPU (6,3x mediana, 10,2x no
    melhor caso), mas a decodificação de referência é sequencial (1,0x) e a
    seleção disjunta conservadora limita a razão (boa em json/logs, ~1,0 em
    texto/dna). O guloso ótimo de LZ é intrinsecamente serial - em troca, a
    seleção do protótipo é 100% vetorizada e sempre válida.
-8. **Pipeline completo** `bwt+rle+huf` (isolado no harness): encode ~22x,
-   decode ~8x depois da vetorização da tabela de Huffman. O formato `.gpurar`
+8. **Pipeline completo** `bwt+rle+huf` (isolado no harness): encode ~20x,
+   decode ~6,4x depois da vetorização da tabela de Huffman. O formato `.gpurar`
    usa agora o pipeline bzip2-like `bwt+mtf+rle+huf` - resultados ponta a
    ponta na seção seguinte.
 9. **Transferências PCIe** (este equipamento): H2D ~4–14 GB/s,
@@ -206,30 +206,30 @@ Tempo e throughput ponta a ponta (8 MiB, chunk de 1 MiB, 1 thread de CPU):
 
 | dataset | compress CPU | compress GPU | speedup | decompress CPU | decompress GPU | speedup |
 |---|---|---|---|---|---|---|
-| texto | 14.1 s (0.6 MiB/s) | **0.97 s (8.3 MiB/s)** | 14.6x | 3.59 s (2.2 MiB/s) | **0.56 s (14.3 MiB/s)** | 6.4x |
-| json | 12.9 s (0.6) | **1.03 s (7.7)** | 12.5x | 4.50 s (1.8) | **0.44 s (18.4)** | 10.3x |
-| logs | 13.2 s (0.6) | **1.06 s (7.6)** | 12.5x | 4.67 s (1.7) | **0.43 s (18.5)** | 10.8x |
-| dna | 7.59 s (1.1) | **1.05 s (7.6)** | 7.3x | 6.35 s (1.3) | **0.89 s (9.0)** | 7.1x |
-| f32 | 27.1 s (0.3) | **1.50 s (5.4)** | 18.1x | 4 ms (cru) | 4 ms (cru) | — |
-| aleatório | 27.5 s (0.3) | **1.41 s (5.7)** | 19.5x | 4 ms (cru) | 4 ms (cru) | — |
+| texto | 12.98 s (0.6 MiB/s) | **0.89 s (8.9 MiB/s)** | 14.5x | 3.57 s (2.2 MiB/s) | **0.55 s (14.4 MiB/s)** | 6.4x |
+| json | 12.45 s (0.6) | **0.95 s (8.4)** | 13.1x | 3.19 s (2.5) | **0.40 s (19.8)** | 7.9x |
+| logs | 12.54 s (0.6) | **1.04 s (7.7)** | 12.1x | 3.31 s (2.4) | **0.43 s (18.6)** | 7.7x |
+| dna | 6.65 s (1.2) | **0.88 s (9.1)** | 7.6x | 4.07 s (2.0) | **0.81 s (9.9)** | 5.0x |
+| f32 | 27.8 s (0.3) | **1.42 s (5.6)** | 19.6x | 4 ms (cru) | 4 ms (cru) | — |
+| aleatório | 27.7 s (0.3) | **1.46 s (5.5)** | 19.0x | 4 ms (cru) | 4 ms (cru) | — |
 
-Em 1 MiB: compressão 4.3–8.3x mais rápida na GPU (0.22–0.51 s contra
-0.94–4.24 s na CPU; 2.0–4.6 MiB/s), descompressão 7.1–9.9x (54–102 ms contra
-477–723 ms).
+Em 1 MiB: compressão 3.9–9.4x mais rápida na GPU (0.18–0.51 s contra
+0.83–3.49 s na CPU; 1.9–5.6 MiB/s), descompressão 4.6–9.9x (50–101 ms contra
+403–498 ms).
 
 Leituras:
 
-1. **De ponta a ponta a GPU ganha 7–19x** na compressão e 6–11x na
+1. **De ponta a ponta a GPU ganha 7.6–19.6x** na compressão e 5.0–7.9x na
    descompressão, mesmo com a CPU fazendo a escolha ótima de algoritmo em
    cada dispositivo (decompressão serial na CPU, paralela na GPU).
 2. **O gargalo da compressão na GPU é o `mtf_encode` + BWT** (~60 ms + 16 ms
    por MiB de texto); Huffman e serialização somam ~15 ms. A descompressão é
    dominada pelo `huffman_decode` (~35 ms/MiB) e pelo MTF paralelo (~14 ms).
 3. **Throughput ainda longe de zlib/brotli** (bibliotecas C maduras: zlib
-   comprime a ~37 MiB/s e descomprime a ~1,3 GiB/s na CPU): o ganho de 7–19x
-   sobre a nossa própria CPU leva a ~8–9 MiB/s de compressão e ~14–19 MiB/s
-   de descompressão na GPU. BWT+MTF+Huffman é um algoritmo caro; o `.gpurar`
-   troca throughput por razão.
+   comprime a ~35 MiB/s e descomprime a ~1,3 GiB/s na CPU): o ganho de
+   8–20x sobre a nossa própria CPU leva a ~5.5–9 MiB/s de compressão e
+   ~10–20 MiB/s de descompressão na GPU. BWT+MTF+Huffman é um algoritmo caro;
+   o `.gpurar` troca throughput por razão.
 4. **Razão competitiva** em texto/json/logs (5.25 / 9.37 / 7.46 contra zlib
    5.39 / 8.73 / 7.53 e brotli 4.73 / 9.46 / 7.78), sem nunca expandir.
 
@@ -248,23 +248,23 @@ Varredura de K (8 MiB, chunk de 1 MiB, GPU, mediana de 2;
 
 | dataset | k=1 | k=2 | k=4 | k=8 | ganho em k=4 |
 |---|---|---|---|---|---|
-| **compressão** texto | 808 ms (9.9 MiB/s) | 656 ms (12.2) | **556 ms (14.4)** | 552 ms (14.5) | 1.45x |
-| compressão json | 813 ms (9.8) | 601 ms (13.3) | **565 ms (14.2)** | 570 ms (14.0) | 1.44x |
-| compressão dna | 826 ms (9.7) | 563 ms (14.2) | **484 ms (16.5)** | 500 ms (16.0) | 1.71x |
-| **descompressão** texto | 580 ms (13.8 MiB/s) | 385 ms (20.8) | **327 ms (24.5)** | 405 ms (19.7) | 1.77x |
-| descompressão json | 410 ms (19.5) | 290 ms (27.6) | **269 ms (29.7)** | 348 ms (23.0) | 1.52x |
-| descompressão dna | 829 ms (9.7) | 534 ms (15.0) | **411 ms (19.4)** | 509 ms (15.7) | 2.02x |
+| **compressão** texto | 808 ms (9.9 MiB/s) | 639 ms (12.5) | **553 ms (14.5)** | 551 ms (14.5) | 1.46x |
+| compressão json | 798 ms (10.0) | 605 ms (13.2) | **564 ms (14.2)** | 570 ms (14.0) | 1.41x |
+| compressão dna | 779 ms (10.3) | 547 ms (14.6) | **486 ms (16.5)** | 498 ms (16.1) | 1.60x |
+| **descompressão** texto | 544 ms (14.7 MiB/s) | 368 ms (21.7) | **323 ms (24.8)** | 370 ms (21.6) | 1.68x |
+| descompressão json | 399 ms (20.0) | 301 ms (26.6) | **274 ms (29.2)** | 362 ms (22.1) | 1.46x |
+| descompressão dna | 816 ms (9.8) | 502 ms (15.9) | **354 ms (22.6)** | 380 ms (21.0) | 2.31x |
 
 Leituras:
 
 1. **K=4 é o ótimo**; K=8 já regride na descompressão (concorrência demais
-   para 8 chunks / pressão de memória). O ganho é sublinear (1.4–2.0x, não 4x):
+   para 8 chunks / pressão de memória). O ganho é sublinear (1.4–2.3x, não 4x):
    os kernels do MTF/BWT são limitados por banda de memória, então os streams
    preenchem lacunas de sincronização e ocupação, não somam banda.
-2. Com k=4 o formato ponta a ponta fica **~25x mais rápido que a CPU (1
-   thread) comprimindo** (texto: 14.1 s -> 0.56 s; json 22.9x; dna 15.7x) e
-   **~11–17x descomprimindo** (texto 3.59 s -> 0.33 s; json 16.7x; dna 15.4x),
-   chegando a **14–16 MiB/s de compressão** e **19–30 MiB/s de descompressão**
+2. Com k=4 o formato ponta a ponta fica **~24x mais rápido que a CPU (1
+   thread) comprimindo** (texto: 12.98 s -> 0.55 s; json 22.1x; dna 13.7x) e
+   **~11–12x descomprimindo** (texto 3.57 s -> 0.32 s; json 11.6x; dna 11.5x),
+   chegando a **14–16 MiB/s de compressão** e **23–29 MiB/s de descompressão**
    na GPU.
 3. O padrão continua `streams=1` (sequencial); ative com `--streams 4`.
 
