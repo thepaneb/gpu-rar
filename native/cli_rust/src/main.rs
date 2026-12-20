@@ -51,13 +51,13 @@ fn exe_dir() -> PathBuf {
     PathBuf::from(".")
 }
 
-fn candidatos_dll() -> Vec<String> {
+fn candidatos_dll(arquivo: &str, env_var: &str) -> Vec<String> {
     let mut v = Vec::new();
-    if let Ok(p) = std::env::var("GPURAR_CORE_DLL") {
+    if let Ok(p) = std::env::var(env_var) {
         v.push(p);
     }
     let dir = exe_dir();
-    v.push(dir.join("gpurar_core.dll").to_string_lossy().to_string());
+    v.push(dir.join(arquivo).to_string_lossy().to_string());
     for anc in [2usize, 3usize] {
         let mut p = dir.clone();
         for _ in 0..anc {
@@ -65,20 +65,105 @@ fn candidatos_dll() -> Vec<String> {
                 p = par.to_path_buf();
             }
         }
-        v.push(p.join("gpurar_core.dll").to_string_lossy().to_string());
+        v.push(p.join(arquivo).to_string_lossy().to_string());
     }
-    v.push("native/gpurar_core.dll".to_string());
-    v.push("gpurar_core.dll".to_string());
+    v.push(format!("native/{arquivo}"));
+    v.push(arquivo.to_string());
     v
 }
 
-unsafe fn resolve(modulo: *mut c_void, nome: &str) -> Result<*mut c_void, String> {
+unsafe fn resolve(modulo: *mut c_void, nome: &str, dll: &str) -> Result<*mut c_void, String> {
     let c = CString::new(nome).unwrap();
     let p = GetProcAddress(modulo, c.as_ptr());
     if p.is_null() {
-        Err(format!("símbolo {nome} não encontrado em gpurar_core.dll"))
+        Err(format!("símbolo {nome} não encontrado em {dll}"))
     } else {
         Ok(p)
+    }
+}
+
+type FnDisponivel = unsafe extern "C" fn() -> i32;
+
+/// Motor CUDA opcional (gpurar_cuda.dll): acelera .gpurar alg1/alg2.
+struct CudaMotor {
+    comp: FnComp,
+    decomp: FnDecomp,
+    free: FnFree,
+    erro: FnErro,
+    ver: FnVer,
+    disponivel: FnDisponivel,
+}
+
+impl CudaMotor {
+    fn carregar() -> Result<CudaMotor, String> {
+        let mut ultimo = String::new();
+        for cand in candidatos_dll("gpurar_cuda.dll", "GPURAR_CUDA_DLL") {
+            let c = CString::new(cand.as_str()).map_err(|_| "caminho inválido".to_string())?;
+            let m = unsafe { LoadLibraryA(c.as_ptr()) };
+            if m.is_null() {
+                ultimo = cand;
+                continue;
+            }
+            let r = unsafe {
+                (|| -> Result<CudaMotor, String> {
+                    let dll = "gpurar_cuda.dll";
+                    let comp: FnComp =
+                        std::mem::transmute(resolve(m, "gpurar_cuda_gpurar_compress", dll)?);
+                    let decomp: FnDecomp =
+                        std::mem::transmute(resolve(m, "gpurar_cuda_gpurar_decompress", dll)?);
+                    let free: FnFree = std::mem::transmute(resolve(m, "gpurar_cuda_free", dll)?);
+                    let erro: FnErro =
+                        std::mem::transmute(resolve(m, "gpurar_cuda_ultimo_erro", dll)?);
+                    let ver: FnVer = std::mem::transmute(resolve(m, "gpurar_cuda_versao", dll)?);
+                    let disponivel: FnDisponivel =
+                        std::mem::transmute(resolve(m, "gpurar_cuda_disponivel", dll)?);
+                    Ok(CudaMotor { comp, decomp, free, erro, ver, disponivel })
+                })()
+            };
+            match r {
+                Ok(motor) => return Ok(motor),
+                Err(_) => return Err(format!("gpurar_cuda.dll inválida ({ultimo})")),
+            }
+        }
+        Err(format!(
+            "gpurar_cuda.dll não encontrada (tentado: {ultimo}); rode tools/build_gpurar_cuda.ps1 ou defina GPURAR_CUDA_DLL"
+        ))
+    }
+
+    fn ultimo_erro(&self) -> String {
+        unsafe {
+            let p = (self.erro)();
+            if p.is_null() { "erro desconhecido".to_string() } else { CStr::from_ptr(p).to_string_lossy().to_string() }
+        }
+    }
+
+    fn versao(&self) -> String {
+        unsafe {
+            let p = (self.ver)();
+            if p.is_null() { "?".to_string() } else { CStr::from_ptr(p).to_string_lossy().to_string() }
+        }
+    }
+
+    fn pegar(&self, ptr: *mut u8, len: u64) -> Vec<u8> {
+        let out = unsafe { std::slice::from_raw_parts(ptr, len as usize).to_vec() };
+        unsafe { (self.free)(ptr) };
+        out
+    }
+
+    fn comprimir(&self, dados: &[u8], chunk: u64, alg: i32) -> Result<Vec<u8>, String> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u64 = 0;
+        let rc = unsafe { (self.comp)(dados.as_ptr(), dados.len() as u64, chunk, alg, &mut ptr, &mut len) };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(self.pegar(ptr, len))
+    }
+
+    fn descomprimir(&self, dados: &[u8]) -> Result<Vec<u8>, String> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u64 = 0;
+        let rc = unsafe { (self.decomp)(dados.as_ptr(), dados.len() as u64, &mut ptr, &mut len) };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(self.pegar(ptr, len))
     }
 }
 
@@ -86,7 +171,7 @@ impl Core {
     fn carregar() -> Result<Core, String> {
         let mut ultimo_erro = String::new();
         let mut modulo: *mut c_void = std::ptr::null_mut();
-        for cand in candidatos_dll() {
+        for cand in candidatos_dll("gpurar_core.dll", "GPURAR_CORE_DLL") {
             let c = CString::new(cand.as_str()).map_err(|_| "caminho inválido".to_string())?;
             let m = unsafe { LoadLibraryA(c.as_ptr()) };
             if !m.is_null() {
@@ -101,17 +186,18 @@ impl Core {
             ));
         }
         unsafe {
-            let comp: FnComp = std::mem::transmute(resolve(modulo, "gpurar_core_gpurar_compress")?);
+            let dll = "gpurar_core.dll";
+            let comp: FnComp = std::mem::transmute(resolve(modulo, "gpurar_core_gpurar_compress", dll)?);
             let decomp: FnDecomp =
-                std::mem::transmute(resolve(modulo, "gpurar_core_gpurar_decompress")?);
+                std::mem::transmute(resolve(modulo, "gpurar_core_gpurar_decompress", dll)?);
             let def_comp: FnDefComp =
-                std::mem::transmute(resolve(modulo, "gpurar_core_deflate_compress")?);
+                std::mem::transmute(resolve(modulo, "gpurar_core_deflate_compress", dll)?);
             let def_decomp: FnDefDecomp =
-                std::mem::transmute(resolve(modulo, "gpurar_core_deflate_decompress")?);
-            let crc: FnCrc = std::mem::transmute(resolve(modulo, "gpurar_core_crc32")?);
-            let free: FnFree = std::mem::transmute(resolve(modulo, "gpurar_core_free")?);
-            let erro: FnErro = std::mem::transmute(resolve(modulo, "gpurar_core_ultimo_erro")?);
-            let ver: FnVer = std::mem::transmute(resolve(modulo, "gpurar_core_versao")?);
+                std::mem::transmute(resolve(modulo, "gpurar_core_deflate_decompress", dll)?);
+            let crc: FnCrc = std::mem::transmute(resolve(modulo, "gpurar_core_crc32", dll)?);
+            let free: FnFree = std::mem::transmute(resolve(modulo, "gpurar_core_free", dll)?);
+            let erro: FnErro = std::mem::transmute(resolve(modulo, "gpurar_core_ultimo_erro", dll)?);
+            let ver: FnVer = std::mem::transmute(resolve(modulo, "gpurar_core_versao", dll)?);
             Ok(Core { comp, decomp, def_comp, def_decomp, crc, free, erro, ver })
         }
     }
@@ -194,8 +280,8 @@ fn ajuda() -> &'static str {
 
 Uso:
   gpurar-native --version | --help
-  gpurar-native compress <entrada> [-o saida] [--chunk-mib N] [--algoritmo 1|2] [--json]
-  gpurar-native decompress <entrada> [-o saida] [--json]
+  gpurar-native compress <entrada> [-o saida] [--chunk-mib N] [--algoritmo 1|2] [--motor auto|cpu|cuda] [--json]
+  gpurar-native decompress <entrada> [-o saida] [--motor auto|cpu|cuda] [--json]
   gpurar-native deflate <entrada> [-o saida] [--chunk-mib N] [--json]
   gpurar-native inflate <entrada> [-o saida] [--json]
   gpurar-native zip <arquivos...> [-o saida.zip] [--metodo auto|deflate|stored] [--chunk-mib N] [--json]
@@ -211,8 +297,11 @@ Opções:
   --chunk-mib <N>        tamanho do chunk em MiB (default 1.0)
   --algoritmo <1|2>      algoritmo do .gpurar (default 2)
   --metodo <auto|deflate|stored>  método do zip (default auto)
+  --motor <auto|cpu|cuda>  motor do .gpurar (default auto: CUDA em arquivos
+                           >= 1 MiB comprimindo / >= 256 KiB descomprimindo)
   --json                 imprime uma linha JSON com o resultado
   GPURAR_CORE_DLL        caminho alternativo para gpurar_core.dll
+  GPURAR_CUDA_DLL        caminho alternativo para gpurar_cuda.dll
 "
 }
 
@@ -223,8 +312,12 @@ struct Args {
     chunk_mib: f64,
     algoritmo: i32,
     metodo: String,
+    motor: String,
     json: bool,
 }
+
+const LIMIAR_CUDA_COMP: usize = 1 << 20;   // 1 MiB
+const LIMIAR_CUDA_DECOMP: usize = 256 << 10; // 256 KiB
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     if argv.is_empty() || argv.iter().any(|a| a == "-h" || a == "--help") {
@@ -242,6 +335,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut chunk_mib = 1.0f64;
     let mut algoritmo = 2i32;
     let mut metodo = "auto".to_string();
+    let mut motor = "auto".to_string();
     let mut json = false;
     let mut i = 1;
     while i < argv.len() {
@@ -269,6 +363,14 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                     return Err("metodo deve ser auto, deflate ou stored".to_string());
                 }
             }
+            "--motor" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --motor".to_string()); }
+                motor = argv[i].clone();
+                if !matches!(motor.as_str(), "auto" | "cpu" | "cuda") {
+                    return Err("motor deve ser auto, cpu ou cuda".to_string());
+                }
+            }
             "--json" => json = true,
             a if a.starts_with('-') => return Err(format!("opção desconhecida: {a}")),
             a => pos.push(a.to_string()),
@@ -282,7 +384,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     }
     if algoritmo != 1 && algoritmo != 2 { return Err("algoritmo deve ser 1 ou 2".to_string()); }
     if !(chunk_mib > 0.0) { return Err("chunk-mib deve ser > 0".to_string()); }
-    Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, metodo, json })
+    Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, metodo, motor, json })
 }
 
 fn emitir_final(
@@ -311,11 +413,49 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             let entrada = &args.entradas[0];
             let dados = fs::read(entrada).map_err(|e| format!("erro lendo {entrada}: {e}"))?;
             let eh_compress = args.comando == "compress" || args.comando == "deflate";
+            let eh_gpurar = args.comando == "compress" || args.comando == "decompress";
+            // motor CUDA opcional para .gpurar: --motor cuda força; auto usa
+            // GPU acima dos limiares (1 MiB comprimindo / 256 KiB descomprimindo)
+            let cuda: Option<CudaMotor> = if eh_gpurar && args.motor != "cpu" {
+                let quer = args.motor == "cuda"
+                    || (args.comando == "compress" && dados.len() >= LIMIAR_CUDA_COMP)
+                    || (args.comando == "decompress" && dados.len() >= LIMIAR_CUDA_DECOMP);
+                if quer {
+                    match CudaMotor::carregar() {
+                        Ok(m) => {
+                            if unsafe { (m.disponivel)() } != 0 {
+                                Some(m)
+                            } else if args.motor == "cuda" {
+                                return Err("motor CUDA solicitado, mas nenhum device CUDA está disponível".to_string());
+                            } else {
+                                None
+                            }
+                        }
+                        Err(e) => {
+                            if args.motor == "cuda" { return Err(e); } else { None }
+                        }
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let out = match args.comando.as_str() {
-                "compress" => core.comprimir(&dados, chunk, args.algoritmo)?,
-                "decompress" => core.descomprimir(&dados)?,
+                "compress" => match &cuda {
+                    Some(g) => g.comprimir(&dados, chunk, args.algoritmo)?,
+                    None => core.comprimir(&dados, chunk, args.algoritmo)?,
+                },
+                "decompress" => match &cuda {
+                    Some(g) => g.descomprimir(&dados)?,
+                    None => core.descomprimir(&dados)?,
+                },
                 "deflate" => core.deflate_compress(&dados, chunk)?,
                 _ => core.deflate_decompress(&dados)?,
+            };
+            let (motor_txt, versao_core) = match &cuda {
+                Some(g) => ("nativo CUDA", g.versao()),
+                None => ("nativo CPU", core.versao()),
             };
             let dt = t0.elapsed().as_secs_f64();
             let in_len = dados.len() as f64;
@@ -353,21 +493,26 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             let tempo_ms = dt * 1000.0;
             let txt = if eh_compress {
                 format!(
-                    "{} -> {}: {} -> {} bytes (razão {:.2}x, {:.1} MiB/s, {:.1} ms, nativo CPU, core {})",
-                    entrada, saida.display(), dados.len(), out.len(), razao, mib_s, tempo_ms, core.versao()
+                    "{} -> {}: {} -> {} bytes (razão {:.2}x, {:.1} MiB/s, {:.1} ms, {}, core {})",
+                    entrada, saida.display(), dados.len(), out.len(), razao, mib_s, tempo_ms, motor_txt, versao_core
                 )
             } else {
                 format!(
-                    "{} -> {}: {} -> {} bytes ({:.1} MiB/s, {:.1} ms, nativo CPU, core {})",
-                    entrada, saida.display(), dados.len(), out.len(), mib_s, tempo_ms, core.versao()
+                    "{} -> {}: {} -> {} bytes ({:.1} MiB/s, {:.1} ms, {}, core {})",
+                    entrada, saida.display(), dados.len(), out.len(), mib_s, tempo_ms, motor_txt, versao_core
                 )
             };
             let extra = format!(
                 "\"entrada\": \"{}\", \"algoritmo\": {}, \"chunk_mib\": {}",
                 json_esc(entrada), args.algoritmo, args.chunk_mib
             );
+            let motor_json = if cuda.is_some() {
+                format!("nativo_cuda_core_{versao_core}")
+            } else {
+                format!("nativo_cpu_core_{versao_core}")
+            };
             emitir_final(&args.comando, dados.len(), out.len(), &saida.to_string_lossy(),
-                         razao, mib_s, tempo_ms, &format!("nativo_cpu_core_{}", core.versao()), &txt, args.json, &extra);
+                         razao, mib_s, tempo_ms, &motor_json, &txt, args.json, &extra);
             Ok(())
         }
         "zip" => {

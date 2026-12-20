@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -145,6 +146,88 @@ def main() -> int:
     rc = lib.gpurar_core_deflate_decompress(trunc, len(trunc), ctypes.byref(ptr), ctypes.byref(ln))
     checa(rc == 1, "stream Deflate truncado retorna erro")
 
+    print("[núcleo CUDA .gpurar alg1/alg2 (sem torch)]")
+    suf = ".dll" if sys.platform == "win32" else (".dylib" if sys.platform == "darwin" else ".so")
+    cuda_path = RAIZ / "native" / ("gpurar_cuda" + suf)
+    usa_cuda = False
+    if not cuda_path.exists():
+        print(f"  PULADO: {cuda_path} ausente (rode tools/build_gpurar_cuda.ps1)")
+    else:
+        gpu = ctypes.CDLL(str(cuda_path))
+        gpu.gpurar_cuda_gpurar_compress.argtypes = [
+            ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_int32,
+            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64),
+        ]
+        gpu.gpurar_cuda_gpurar_decompress.argtypes = [
+            ctypes.c_char_p, ctypes.c_uint64,
+            ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64),
+        ]
+        gpu.gpurar_cuda_free.argtypes = [ctypes.c_void_p]
+        gpu.gpurar_cuda_ultimo_erro.restype = ctypes.c_char_p
+        gpu.gpurar_cuda_versao.restype = ctypes.c_char_p
+        gpu.gpurar_cuda_disponivel.restype = ctypes.c_int
+        gpu.gpurar_cuda_ultimo_motor.restype = ctypes.c_char_p
+        if gpu.gpurar_cuda_disponivel() != 1:
+            print("  PULADO: nenhum device CUDA disponível")
+        else:
+            usa_cuda = True
+
+            def comp_gpu(dados: bytes, chunk: int, alg: int) -> bytes:
+                ptr = ctypes.c_void_p()
+                nn = ctypes.c_uint64(0)
+                rc = gpu.gpurar_cuda_gpurar_compress(dados, len(dados), chunk, alg,
+                                                     ctypes.byref(ptr), ctypes.byref(nn))
+                if rc != 0:
+                    raise RuntimeError(gpu.gpurar_cuda_ultimo_erro().decode("utf-8", "replace"))
+                out = ctypes.string_at(ptr, nn.value)
+                gpu.gpurar_cuda_free(ptr)
+                return out
+
+            def decomp_gpu(blob: bytes) -> bytes:
+                ptr = ctypes.c_void_p()
+                nn = ctypes.c_uint64(0)
+                rc = gpu.gpurar_cuda_gpurar_decompress(blob, len(blob), ctypes.byref(ptr),
+                                                       ctypes.byref(nn))
+                if rc != 0:
+                    raise RuntimeError(gpu.gpurar_cuda_ultimo_erro().decode("utf-8", "replace"))
+                out = ctypes.string_at(ptr, nn.value)
+                gpu.gpurar_cuda_free(ptr)
+                return out
+
+            checa(gpu.gpurar_cuda_versao() == b"0.2.0", "versão do core CUDA")
+            amostras = [
+                ("texto", data.texto(60_000).numpy().tobytes()),
+                ("json", data.json_records(50_000).numpy().tobytes()),
+                ("logs", data.logs(50_000).numpy().tobytes()),
+                ("dna", data.dna(50_000).numpy().tobytes()),
+                ("zeros", bytes(20_000)),
+                ("aleatorio", os.urandom(30_000)),
+                ("vazio", b""),
+                ("1byte", b"x"),
+                ("ab", b"ab"),
+            ]
+            for nome, s in amostras:
+                for alg in (2, 1):
+                    g = comp_gpu(s, 1 << 17, alg)
+                    c = comp_nat(s, 1 << 17, alg)
+                    motor_c = gpu.gpurar_cuda_ultimo_motor().decode()
+                    checa(g == c, f"{nome} alg={alg}: CUDA byte-idêntico ao CPU ({len(g)})")
+                    if len(s) > 0:
+                        checa(motor_c == "gpu", f"{nome} alg={alg}: compressão usou GPU ({motor_c})")
+                    d_g = decomp_gpu(c)
+                    motor_d = gpu.gpurar_cuda_ultimo_motor().decode()
+                    checa(d_g == s and decomp_nat(g) == s and arquivo.descomprimir(g, device="cpu") == s,
+                          f"{nome} alg={alg}: descompressão CUDA/CPU/Python")
+                    if len(s) > 0:
+                        checa(motor_d == "gpu", f"{nome} alg={alg}: descompressão usou GPU ({motor_d})")
+            # múltiplos chunks (4 x 256 KiB) e chunk maior (1 MiB)
+            s_multi = data.texto(1 << 20).numpy().tobytes()
+            for chunk in (1 << 18, 1 << 20):
+                g = comp_gpu(s_multi, chunk, 2)
+                c = comp_nat(s_multi, chunk, 2)
+                checa(g == c and decomp_gpu(c) == s_multi and decomp_nat(g) == s_multi,
+                      f"multi-chunk texto 1 MiB chunk={chunk >> 10} KiB CUDA==CPU")
+
     print("[CLI nativa Rust]")
     cli = caminho_cli()
     if not cli.exists():
@@ -231,6 +314,38 @@ def main() -> int:
                                 capture_output=True, text=True)
             checa(r9.returncode == 1 and not (d / "escapou.txt").exists(),
                   "CLI Rust unzip recusa path traversal")
+
+            # motor CUDA na CLI Rust (--motor cuda / auto em arquivo >= 1 MiB)
+            if not usa_cuda:
+                print("  PULADO: motor CUDA na CLI Rust (sem device/DLL)")
+            else:
+                gc = d / "gpu.gpurar"
+                r10 = subprocess.run([str(cli), "compress", str(f), "-o", str(gc), "--motor", "cuda", "--json"],
+                                     capture_output=True, text=True)
+                o10 = json.loads(r10.stdout.strip().splitlines()[-1]) if r10.stdout.strip() else {}
+                r11 = subprocess.run([str(cli), "decompress", str(gc), "-o", str(d / "gpu.out"), "--motor", "cuda", "--json"],
+                                     capture_output=True, text=True)
+                o11 = json.loads(r11.stdout.strip().splitlines()[-1]) if r11.stdout.strip() else {}
+                checa(r10.returncode == 0 and o10.get("ok") is True
+                      and "nativo_cuda" in str(o10.get("motor", "")) and gc.read_bytes() == g.read_bytes(),
+                      "CLI Rust compress --motor cuda (byte-idêntico, motor cuda)")
+                checa(r11.returncode == 0 and o11.get("ok") is True
+                      and "nativo_cuda" in str(o11.get("motor", ""))
+                      and (d / "gpu.out").read_bytes() == orig,
+                      "CLI Rust decompress --motor cuda")
+                grande = d / "grande.bin"
+                grande.write_bytes(data.texto(2_200_000).numpy().tobytes())
+                gz = d / "grande.gpurar"
+                r12 = subprocess.run([str(cli), "compress", str(grande), "-o", str(gz), "--json"],
+                                     capture_output=True, text=True)
+                o12 = json.loads(r12.stdout.strip().splitlines()[-1]) if r12.stdout.strip() else {}
+                r13 = subprocess.run([str(cli), "decompress", str(gz), "-o", str(d / "grande.out"), "--json"],
+                                     capture_output=True, text=True)
+                o13 = json.loads(r13.stdout.strip().splitlines()[-1]) if r13.stdout.strip() else {}
+                checa(r12.returncode == 0 and "nativo_cuda" in str(o12.get("motor", ""))
+                      and r13.returncode == 0 and "nativo_cuda" in str(o13.get("motor", ""))
+                      and (d / "grande.out").read_bytes() == grande.read_bytes(),
+                      "CLI Rust --motor auto usa CUDA em arquivo >= 1 MiB")
     print("tudo certo" if falhas == 0 else f"{falhas} falha(s)")
     return 1 if falhas else 0
 

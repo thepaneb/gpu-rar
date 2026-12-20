@@ -258,24 +258,31 @@ progresso, cancelar e log consumindo o daemon; `tests/test_daemon.py`)*
   carga com múltiplos clientes.
 
 **Fase 3 — núcleo nativo portátil, binários leves** *(em andamento — caminho
-CPU completo: `native/gpurar_core.cpp` (~200 KB, C++ puro) com `.gpurar`
-alg1/alg2 byte-idêntico ao Python (BWT/MTF/RLE/Huffman/CRC32) **e** Deflate
-RFC 1951 (dinâmico/fixo/stored + inflate próprio, validado contra zlib);
-`native/cli_rust/` gera `gpurar-native.exe` (~240 KB, **startup 6,7 ms
+CPU + CUDA alg2 completos: `native/gpurar_core.cpp` (~200 KB, C++ puro) com
+`.gpurar` alg1/alg2 byte-idêntico ao Python (BWT/MTF/RLE/Huffman/CRC32) **e**
+Deflate RFC 1951 (dinâmico/fixo/stored + inflate próprio, validado contra
+zlib); `native/gpurar_cuda.cu` → `gpurar_cuda.dll` (~563 KB, sem torch)
+acelera alg1/alg2 em kernels CUDA próprios (BWT prefix-doubling com CUB
+radix sort, MTF em blocos, RLE, unique/inv, Huffman encode/decode, BWT decode
+LF+pointer doubling), **byte-idêntico ao CPU**, com fallback CPU automático
+para chunks > 8 MiB/erro CUDA — 62–91 MiB/s comp e 75–90 MiB/s decomp em
+processo (6,9–9,3× o core CPU), 2,4–2,7× na CLI com init CUDA;
+`native/cli_rust/` gera `gpurar-native.exe` (~245 KB, **startup 6,6 ms
 [medido]**) sem Python/torch com `compress`/`decompress`/`deflate`/`inflate`/
-`zip`/`unzip`/`--json`; medido em 4 MiB: `.gpurar` 7,0–9,5 MiB/s comp,
-7,1–10,6 MiB/s decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6),
-inflate 128–255 MiB/s; ZIP +5–10 ms; testado em `tests/test_core_nativo.py`;
-build Unix inclui o core)*
-- Falta: alg2 em CUDA sem torch (BWT/MTF/Huffman nativos), distribuir o
-  binário Rust + `gpurar_core.dll` nos pacotes por SO, versão Unix do CLI Rust
-  (hoje carrega a DLL via `LoadLibraryA`) e fuzz de zip bombs/inflate.
+`zip`/`unzip`/`--motor auto|cpu|cuda`/`--json`; medido em 4 MiB: `.gpurar`
+CPU 7,0–9,5 MiB/s comp, 7,1–10,6 MiB/s decomp; Deflate 9,4–47,2 MiB/s comp
+(0,2–5,5% abaixo do zlib6), inflate 128–255 MiB/s; ZIP +5–10 ms; testado em
+`tests/test_core_nativo.py`; build Unix inclui o core)*
+- Falta: distribuir o binário Rust + `gpurar_core.dll`/`gpurar_cuda.dll` nos
+  pacotes por SO, versão Unix do CLI Rust (hoje carrega DLLs via
+  `LoadLibraryA`), CUDA em Linux (`build_native_unix.sh` ainda não compila
+  `gpurar_cuda.cu`) e fuzz de zip bombs/inflate.
 
 ## 6. Arquivos relacionados
 
 - CLI: `gpurar/cli.py`; operações: `gpurar/ops.py`; daemon/cliente:
   `gpurar/daemon.py`, `gpurar/daemon_client.py`; GUI: `gpurar/gui.py`;
-  núcleo nativo sem torch: `native/gpurar_core.cpp`,
+  núcleo nativo sem torch: `native/gpurar_core.cpp`, `native/gpurar_cuda.cu`,
   `native/cli_rust/src/main.rs`; libs portáteis: `gpurar/_libpath.py`; build
   Unix: `tools/build_native_unix.sh`; CI: `.github/workflows/ci.yml`.
 - Resultados que embasam os números: `docs/resultados.md`, `results/*.txt|csv`.

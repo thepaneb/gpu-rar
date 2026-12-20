@@ -762,3 +762,89 @@ Startup da CLI (`--version`): **6,7 ms** (vs 102 ms do `gpurar --help` Python).
   declarados dos streams antes de alocar.
 
 
+
+## Fase 3 — alg1/alg2 `.gpurar` em CUDA nativo sem Python/torch
+
+`native/gpurar_cuda.cu` → `native/gpurar_cuda.dll` (~563 KB, compilado com
+`tools/build_gpurar_cuda.ps1`, nvcc 13.5 + CUB, `-arch=sm_86`). Inclui o mesmo
+código host de `gpurar_core.cpp` com prefixo `gpurar_cuda_` e troca as etapas
+pesadas do payload alg1/alg2 por kernels CUDA próprios; chunks > 8 MiB ou
+qualquer falha de CUDA caem no CPU dentro da mesma DLL. Saída **byte-idêntica**
+ao core CPU/Python em alg1 e alg2 (texto, json, logs, dna, zeros, aleatório,
+vazio, 1 byte, `ab`, multi-chunk) — validado em `tests/test_core_nativo.py`
+(`gpurar_cuda_ultimo_motor()` confirma `gpu`/`cpu` em cada payload).
+
+### Kernels nativos (RTX 3060, sm_86)
+
+- **BWT encode**: prefix-doubling circular com chave `u64 = rank[i]<<b |
+  rank[i+k]` + `cub::DeviceRadixSort::SortPairs` (end_bit = 2b, só os bits
+  significativos) + `k_diff_keys`/`InclusiveSum`/scatter de ranks; SA final por
+  `sa[rank[i]] = i`; sentinela/offset/primary idênticos ao CPU.
+- **MTF encode/decode**: 1 thread por bloco de 8192 (128 blocos/m, todos em
+  paralelo nos SMs), lista + posição em shared (2×257 ints); custo O(rank)
+  por símbolo. Lista inicial fixa 0..256 (válida pois os símbolos do BWT vêm
+  de bytes + sentinela); ranks inválidos marcam erro e caem no CPU.
+- **RLE**: encode com flags de início de run + `InclusiveSum` + scatter de
+  inícios + construção `(vals, lens)`; decode com `ExclusiveSum(lens)` e
+  expansão por busca binária nos inícios (evita 1 thread escrevendo runs
+  longos).
+- **unique/inv**: `cub::DeviceRadixSort::SortKeys` int32 nos comprimentos +
+  flags/scan/unique + `lower_bound` binário por token. (Primeiro bug
+  encontrado: radix sort usava `bit_width(K)` em vez de `bit_width(m)`,
+  truncando comprimentos de runs longos; corrigido antes do commit.)
+- **Huffman encode**: comprimentos/códigos calculados no host exatamente como
+  no core (heap (freq,nó), limite 16, canônico); histograma na GPU;
+  `ExclusiveSum` dos tamanhos; `atomicOr` nas palavras de 32 bits e
+  `atomicMin` no `raw`; gap array calculado no host com a mesma fórmula de
+  min-sufixo (n_words ~centenas de KB D2H por stream).
+- **Huffman decode**: 1 thread por palavra de 32 bits; passo 1 conta
+  códigos que começam em cada palavra (`gap`), `ExclusiveSum`, passo 2
+  preenche a saída; tabela de decodificação construída no host como no core.
+- **BWT decode**: LF mapping com `k_lf_block_hist` (tiles de 1024, histograma
+  em shared), bases exclusivas por símbolo (`k_lf_scan_blocks`), `k_lf_build`
+  (1 thread/tile) e pointer doubling (`nxt`/`dist`) por `bit_length(m)`
+  rodadas, escrito direto em bytes já com o offset.
+
+### Desempenho
+
+DLL em processo (4 MiB em chunks de 1 MiB, mediana de 7; CPU core = mesmo
+processo):
+
+| dataset | razão | comp CPU | comp CUDA | ganho | decomp CPU | decomp CUDA | ganho |
+|---|---|---|---|---|---|---|---|
+| texto | 5,246 | 306 ms (13,1 MiB/s) | 43,9 ms (91,2 MiB/s) | 7,0× | 381 ms (10,5) | 53,1 ms (75,3 MiB/s) | 7,2× |
+| json | 9,352 | 329 ms (12,2) | 45,1 ms (88,7) | 7,3× | 315 ms (12,7) | 44,7 ms (89,5) | 7,0× |
+| logs | 7,468 | 322 ms (12,4) | 47,0 ms (85,1) | 6,9× | 311 ms (12,9) | 47,5 ms (84,2) | 6,5× |
+| dna | 2,378 | 519 ms (7,7) | 64,2 ms (62,3) | 8,1× | 498 ms (8,0) | 53,5 ms (74,7) | 9,3× |
+| aleatório | 1,000 | 622 ms (6,4) | 147,4 ms (27,1) | 4,2× | 12,2 ms | 12,2 ms | 1,0× |
+
+CLI Rust em processo novo (4 MiB, parede, inclui startup e ~120–150 ms de
+inicialização do CUDA runtime; mediana de 5; `--motor cpu` × `--motor cuda`,
+bytes idênticos):
+
+| dataset | comp CPU | comp CUDA | ganho | decomp CPU | decomp CUDA | ganho |
+|---|---|---|---|---|---|---|
+| texto | 490,7 ms | 200,4 ms | 2,4× | 424,2 ms | 203,1 ms | 2,1× |
+| json | 493,5 ms | 187,8 ms | 2,6× | 374,6 ms | 185,3 ms | 2,0× |
+| logs | 521,7 ms | 193,1 ms | 2,7× | 354,4 ms | 193,0 ms | 1,8× |
+| dna | 481,9 ms | 197,0 ms | 2,4× | 454,2 ms | 195,9 ms | 2,3× |
+| aleatório | 514,9 ms | 302,8 ms | 1,7× | 23,2 ms | 55,1 ms | 0,4× |
+
+- Startups (CLI `--version`): 6,6 ms (não carrega CUDA nesse caminho).
+- Em tamanhos pequenos (32–64 KiB) a DLL CUDA fica ~2–3 ms contra ~1–3,5 ms do
+  CPU (overhead de ~10 lançamentos + sincronizações); a partir de ~128 KiB o
+  CUDA passa à frente (128 KiB: 4,1 ms vs 8,0 ms comp; 1 MiB: 10,9 ms vs
+  91,4 ms; 2 MiB: 23,0 ms vs 270,6 ms). Por isso o `--motor auto` da CLI só
+  usa CUDA para `.gpurar` com entrada ≥ 1 MiB comprimindo ou arquivo
+  comprimido ≥ 256 KiB descomprimindo; `--motor cuda`/`cpu` forçam.
+- Decompressão de `.gpurar` aleatório (chunks raw) não chama kernels: o custo
+  no CLI é só `cudaGetDeviceCount` + leitura/escrita; em processo empata com
+  o CPU (12,2 ms).
+- Correções de robustez: entrada H2D (a primeira versão passava o ponteiro
+  host direto ao kernel de init → illegal memory access), `bit_width(m)` no
+  radix sort de comprimentos, limites de alfabeto/tamanho e validação de
+  streams (tamanho declarado antes de alocar, truncamento Huffman, ranks MTF
+  < 257, `uniq` estritamente crescente/positivo, primary < m, fallback CPU em
+  qualquer falha).
+
+

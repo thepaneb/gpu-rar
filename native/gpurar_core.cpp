@@ -35,6 +35,23 @@
 #define GPURAR_EXPORT __attribute__((visibility("default")))
 #endif
 
+// Prefixo dos simbolos exportados: o mesmo arquivo gera gpurar_core.dll
+// (CPU puro) e, incluido por native/gpurar_cuda.cu com GPURAR_CUDA_BUILD,
+// gpurar_cuda.dll (algoritmo 2 acelerado em CUDA, com fallback CPU).
+#ifndef GPURAR_PREFIX
+#define GPURAR_PREFIX gpurar_core_
+#endif
+#define GPURAR_CAT_(a, b) a##b
+#define GPURAR_CAT(a, b) GPURAR_CAT_(a, b)
+#define GPURAR_API(nome) GPURAR_CAT(GPURAR_PREFIX, nome)
+
+#ifdef GPURAR_CUDA_BUILD
+namespace gpurar_gpu {
+bool encode_payload_gpu(const uint8_t* ch, size_t n, int alg, std::vector<uint8_t>& out);
+bool decode_payload_gpu(const uint8_t* p, size_t len, int alg, std::vector<uint8_t>& out);
+}  // namespace gpurar_gpu
+#endif
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -572,6 +589,12 @@ const uint8_t MAGIC[6] = {'G', 'P', 'U', 'R', 'A', 'R'};
 const int MTF_BLOCK = 8192;
 
 std::vector<uint8_t> encode_payload(const uint8_t* ch, size_t n, int alg) {
+#ifdef GPURAR_CUDA_BUILD
+    {
+        std::vector<uint8_t> saida;
+        if (gpurar_gpu::encode_payload_gpu(ch, n, alg, saida)) return saida;
+    }
+#endif
     std::vector<int64_t> bwt;
     uint64_t primary = 0;
     int64_t offset = 0;
@@ -601,6 +624,12 @@ std::vector<uint8_t> encode_payload(const uint8_t* ch, size_t n, int alg) {
 }
 
 std::vector<uint8_t> decode_payload(const uint8_t* p, size_t len, int alg) {
+#ifdef GPURAR_CUDA_BUILD
+    {
+        std::vector<uint8_t> saida;
+        if (gpurar_gpu::decode_payload_gpu(p, len, alg, saida)) return saida;
+    }
+#endif
     Reader r{p, len, 0};
     uint64_t primary = r.u64();
     int64_t offset = r.i64();
@@ -1271,7 +1300,7 @@ bool copiar_saida(const std::vector<uint8_t>& v, uint8_t** out, uint64_t* out_le
 
 extern "C" {
 
-GPURAR_EXPORT int gpurar_core_gpurar_compress(const uint8_t* in, uint64_t n,
+GPURAR_EXPORT int GPURAR_API(gpurar_compress)(const uint8_t* in, uint64_t n,
                                               uint64_t chunk_size, int32_t algoritmo,
                                               uint8_t** out, uint64_t* out_len) {
     if (out) *out = nullptr;
@@ -1290,7 +1319,7 @@ GPURAR_EXPORT int gpurar_core_gpurar_compress(const uint8_t* in, uint64_t n,
     }
 }
 
-GPURAR_EXPORT int gpurar_core_gpurar_decompress(const uint8_t* in, uint64_t n,
+GPURAR_EXPORT int GPURAR_API(gpurar_decompress)(const uint8_t* in, uint64_t n,
                                                 uint8_t** out, uint64_t* out_len) {
     if (out) *out = nullptr;
     if (out_len) *out_len = 0;
@@ -1308,7 +1337,7 @@ GPURAR_EXPORT int gpurar_core_gpurar_decompress(const uint8_t* in, uint64_t n,
     }
 }
 
-GPURAR_EXPORT int gpurar_core_deflate_compress(const uint8_t* in, uint64_t n,
+GPURAR_EXPORT int GPURAR_API(deflate_compress)(const uint8_t* in, uint64_t n,
                                                uint64_t chunk_size, uint8_t** out,
                                                uint64_t* out_len) {
     if (out) *out = nullptr;
@@ -1327,7 +1356,7 @@ GPURAR_EXPORT int gpurar_core_deflate_compress(const uint8_t* in, uint64_t n,
     }
 }
 
-GPURAR_EXPORT int gpurar_core_deflate_decompress(const uint8_t* in, uint64_t n,
+GPURAR_EXPORT int GPURAR_API(deflate_decompress)(const uint8_t* in, uint64_t n,
                                                  uint8_t** out, uint64_t* out_len) {
     if (out) *out = nullptr;
     if (out_len) *out_len = 0;
@@ -1345,12 +1374,12 @@ GPURAR_EXPORT int gpurar_core_deflate_decompress(const uint8_t* in, uint64_t n,
     }
 }
 
-GPURAR_EXPORT uint32_t gpurar_core_crc32(const uint8_t* in, uint64_t n) {
+GPURAR_EXPORT uint32_t GPURAR_API(crc32)(const uint8_t* in, uint64_t n) {
     return crc32_buf(in, (size_t)n);
 }
 
-GPURAR_EXPORT void gpurar_core_free(void* p) { std::free(p); }
-GPURAR_EXPORT const char* gpurar_core_ultimo_erro() { return g_erro.c_str(); }
-GPURAR_EXPORT const char* gpurar_core_versao() { return "0.2.0"; }
+GPURAR_EXPORT void GPURAR_API(free)(void* p) { std::free(p); }
+GPURAR_EXPORT const char* GPURAR_API(ultimo_erro)() { return g_erro.c_str(); }
+GPURAR_EXPORT const char* GPURAR_API(versao)() { return "0.2.0"; }
 
 }  // extern "C"
