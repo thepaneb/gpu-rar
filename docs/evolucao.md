@@ -257,15 +257,19 @@ progresso, cancelar e log consumindo o daemon; `tests/test_daemon.py`)*
   persistentes, autenticação/token se escutar além de localhost e testes de
   carga com múltiplos clientes.
 
-**Fase 3 — núcleo nativo portátil, binários leves** *(em andamento — marco
-`.gpurar` CPU pronto: `native/gpurar_core.cpp` codec alg1/alg2 C++ puro
-byte-idêntico ao Python, ~170 KB, ~9,6 MiB/s comp / ~12,6 MiB/s decomp em
-1 MiB numa thread; `native/cli_rust/` gera `gpurar-native.exe` de ~208 KB com
-**startup 6,8 ms [medido]** sem Python/torch, `compress`/`decompress`/`--json`,
-testado em `tests/test_core_nativo.py`; build Unix inclui o core)*
-- Falta: Deflate/ZIP nativos em CPU no core e na CLI Rust (compatíveis com
-  zlib), alg2 em CUDA sem torch (BWT/MTF/Huffman nativos), distribuir o
-  binário Rust + `gpurar_core.dll` nos pacotes por SO.
+**Fase 3 — núcleo nativo portátil, binários leves** *(em andamento — caminho
+CPU completo: `native/gpurar_core.cpp` (~200 KB, C++ puro) com `.gpurar`
+alg1/alg2 byte-idêntico ao Python (BWT/MTF/RLE/Huffman/CRC32) **e** Deflate
+RFC 1951 (dinâmico/fixo/stored + inflate próprio, validado contra zlib);
+`native/cli_rust/` gera `gpurar-native.exe` (~240 KB, **startup 6,7 ms
+[medido]**) sem Python/torch com `compress`/`decompress`/`deflate`/`inflate`/
+`zip`/`unzip`/`--json`; medido em 4 MiB: `.gpurar` 7,0–9,5 MiB/s comp,
+7,1–10,6 MiB/s decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6),
+inflate 128–255 MiB/s; ZIP +5–10 ms; testado em `tests/test_core_nativo.py`;
+build Unix inclui o core)*
+- Falta: alg2 em CUDA sem torch (BWT/MTF/Huffman nativos), distribuir o
+  binário Rust + `gpurar_core.dll` nos pacotes por SO, versão Unix do CLI Rust
+  (hoje carrega a DLL via `LoadLibraryA`) e fuzz de zip bombs/inflate.
 
 ## 6. Arquivos relacionados
 

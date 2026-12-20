@@ -726,3 +726,39 @@ Leituras:
    block_bytes, ilp)`, `rans_decompress`) + `tests/test_native.py`
    (round-trip em vazios, curtos, 1 MiB, B 64–4096, K 1–8). O kernel é hoje
    um módulo do protótipo, fora do pipeline do `.gpurar`.
+
+## Fase 3 — núcleo nativo sem Python/torch (CPU): `.gpurar`, Deflate e ZIP
+
+Core C++ puro `native/gpurar_core.cpp` → `native/gpurar_core.dll` (~200 KB) e
+CLI Rust `native/gpurar-native.exe` (~240 KB, sem dependências, carrega o core
+via `LoadLibraryA`/`GPURAR_CORE_DLL`). Medições de 4 MiB no Ryzen 7 5700X,
+processo inteiro (parede, inclui startup), mediana de 7 execuções; baseline
+`zlib.compressobj(6, DEFLATED, -15)` no mesmo Python, mediana de 5.
+Startup da CLI (`--version`): **6,7 ms** (vs 102 ms do `gpurar --help` Python).
+
+| dataset | `.gpurar` alg2 | comp / decomp | Deflate nativo | comp / inflate | ZIP comp / unzip | zlib6 razão / comp / decomp |
+|---|---|---|---|---|---|---|
+| texto | 5,246 | 570 / 464 ms (7,0 / 8,6 MiB/s) | 5,325 | 195 ms / 27,4 ms (20,5 / 146 MiB/s) | 202 / 35,5 ms | 5,318 / 110 ms / 3,1 ms |
+| json | 9,352 | 504 / 379 ms (7,9 / 10,6 MiB/s) | 8,492 | 84,8 ms / 23,9 ms (47,2 / 168 MiB/s) | 91,8 / 31,7 ms | 8,703 / 29,0 ms / 2,7 ms |
+| logs | 7,468 | 422 / 421 ms (9,5 / 9,5 MiB/s) | 7,149 | 98,7 ms / 26,1 ms (40,5 / 153 MiB/s) | 107 / 34,2 ms | 7,542 / 31,9 ms / 3,1 ms |
+| dna | 2,378 | 509 / 561 ms (7,9 / 7,1 MiB/s) | 3,425 | 424 ms / 31,2 ms (9,4 / 128 MiB/s) | 432 / 39,2 ms | 3,499 / 238 ms / 4,4 ms |
+| aleatório | 1,000 | 638 / 23 ms (6,3 / 173 MiB/s) | 1,000 | 88,1 ms / 15,7 ms (45,4 / 255 MiB/s) | 94,3 / 19,8 ms | 1,000 / 87,2 ms / 1,5 ms |
+
+- `.gpurar` alg1/alg2 do core é **byte-idêntico** ao encoder Python (texto,
+  json, aleatório, vazio) e interoperável nos dois sentidos; compressão ~16×
+  mais rápida que o caminho torch CPU (~0,6 MiB/s).
+- Deflate nativo: LZ77 guloso (hash-chain 128, janela 32 KiB), seleção de bloco
+  dinâmico/fixo/stored por custo em bits; inflate próprio com tabela de
+  decodificação. Razão 0,2–5,5% abaixo do zlib6; compressão ~1,8–2,3× mais
+  lenta que o zlib6 (sem lazy matching); inflate 128–255 MiB/s (~7–9× mais
+  lento que o zlib C, um símbolo por vez). Streams de ida e volta validados
+  contra `zlib` em todos os datasets.
+- ZIP nativo: mesmo Deflate + CRC32 do core, cabeçalho/cd/EOCD escritos em
+  Rust; +5–10 ms sobre o Deflate; lido por `zipfile`/`zipmod.ler_zip_gpu` e
+  escrito pelo `zipfile` lido pela CLI Rust; extração rejeita `..`/absolutos.
+- Correção de desempenho: o `out.reserve(out.size()+len)` por cópia de match
+  degenerava o inflate para O(n²) (30,7 s em 4 MiB de dna → 30 ms após
+  remoção). Guardas de truncamento no `BitReader` e validação de tamanhos
+  declarados dos streams antes de alocar.
+
+

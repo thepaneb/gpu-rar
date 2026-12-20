@@ -277,6 +277,9 @@ std::vector<int64_t> decode_huff(Reader& r) {
     uint64_t n_words = r.u64();
     uint64_t n_syms = r.u64();
     if (n_syms > (1ull << 24) || n_words > (1ull << 31)) throw std::runtime_error("stream grande demais");
+    // valida o tamanho declarado contra os bytes restantes antes de alocar
+    uint64_t minimo = n_syms * 9 + n_words * 5;
+    if (minimo > r.rest()) throw std::runtime_error("stream Huffman truncado");
     std::vector<int64_t> syms((size_t)n_syms);
     std::vector<uint8_t> slens((size_t)n_syms);
     for (uint64_t i = 0; i < n_syms; ++i) syms[(size_t)i] = r.i64();
@@ -605,6 +608,7 @@ std::vector<uint8_t> decode_payload(const uint8_t* p, size_t len, int alg) {
     std::vector<int64_t> inv = decode_huff(r);
     uint64_t k = r.u64();
     if (k > (1ull << 30)) throw std::runtime_error("tabela de comprimentos grande demais");
+    if (k * 8 > r.rest()) throw std::runtime_error("tabela de comprimentos truncada");
     std::vector<int64_t> uniq((size_t)k);
     for (uint64_t i = 0; i < k; ++i) uniq[(size_t)i] = r.i64();
     if (r.off != r.len) throw std::runtime_error("payload inconsistente");
@@ -691,6 +695,567 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n) {
     return out.b;
 }
 
+// ---------------------------------------------------------------------------
+// Deflate (RFC 1951): encoder dinâmico/fixo/stored + inflate, em CPU nativo
+// ---------------------------------------------------------------------------
+const int DL_LEN_BASE[29] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
+                             35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
+const int DL_LEN_EXTRA[29] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
+                              3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
+const int DL_DIST_BASE[30] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
+                              257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145,
+                              8193, 12289, 16385, 24577};
+const int DL_DIST_EXTRA[30] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
+                               7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
+const int DL_CL_ORDER[19] = {16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
+
+inline int def_len_sym(int L, int& eb, int& base) {
+    for (int i = 0; i < 29; ++i) {
+        int hi = (i == 28) ? 259 : DL_LEN_BASE[i + 1];
+        if (L >= DL_LEN_BASE[i] && L < hi) {
+            eb = DL_LEN_EXTRA[i];
+            base = DL_LEN_BASE[i];
+            return 257 + i;
+        }
+    }
+    throw std::runtime_error("comprimento Deflate invalido");
+}
+
+inline int def_dist_sym(int D, int& eb, int& base) {
+    for (int i = 0; i < 30; ++i) {
+        int hi = (i == 29) ? 32769 : DL_DIST_BASE[i + 1];
+        if (D >= DL_DIST_BASE[i] && D < hi) {
+            eb = DL_DIST_EXTRA[i];
+            base = DL_DIST_BASE[i];
+            return i;
+        }
+    }
+    throw std::runtime_error("distancia Deflate invalida");
+}
+
+struct BitWriter {
+    std::vector<uint8_t> out;
+    uint64_t nbits = 0;
+    void put(uint32_t v, int n) {
+        for (int k = 0; k < n; ++k) {
+            if ((nbits & 7) == 0) out.push_back(0);
+            if ((v >> k) & 1u) out.back() |= (uint8_t)(1u << (nbits & 7));
+            ++nbits;
+        }
+    }
+    void align() {
+        while (nbits & 7) put(0, 1);
+    }
+    void bytes(const uint8_t* p, size_t n) {
+        out.insert(out.end(), p, p + n);
+        nbits += (uint64_t)n * 8;
+    }
+};
+
+struct DTok {
+    uint16_t len;   // 0 = literal
+    uint16_t dist;
+    uint8_t lit;
+};
+
+std::vector<DTok> lz77_tokens_greedy(const uint8_t* data, size_t n, int max_chain = 128) {
+    std::vector<DTok> toks;
+    if (n == 0) return toks;
+    toks.reserve(n / 2 + 16);
+    const uint32_t HBITS = 20;
+    const uint32_t HSIZE = 1u << HBITS;
+    std::vector<int32_t> head(HSIZE, -1);
+    std::vector<int32_t> prev(n, -1);
+    auto hash3 = [&](size_t pos) -> uint32_t {
+        uint32_t h = (uint32_t)data[pos];
+        h = h * 257u + data[pos + 1];
+        h = h * 257u + data[pos + 2];
+        h *= 2654435761u;
+        return (h >> (32 - HBITS)) & (HSIZE - 1);
+    };
+    size_t i = 0;
+    while (i < n) {
+        int best_len = 0, best_dist = 0;
+        if (i + 2 < n) {
+            uint32_t h = hash3(i);
+            int32_t cand = head[h];
+            prev[i] = cand;
+            head[h] = (int32_t)i;
+            int limit = (int)std::min<size_t>(258, n - i);
+            int min_cand = (int)(i > 32768 ? i - 32768 : 0);
+            int chain = 0;
+            while (cand >= 0 && chain < max_chain) {
+                if (cand < min_cand) break;
+                int d = (int)i - cand;
+                if (d <= 0) break;
+                if (best_len < limit &&
+                    data[(size_t)cand + (size_t)best_len] == data[i + (size_t)best_len]) {
+                    int l = 0;
+                    while (l < limit &&
+                           data[(size_t)cand + (size_t)l] == data[i + (size_t)l]) {
+                        ++l;
+                    }
+                    if (l > best_len) {
+                        best_len = l;
+                        best_dist = d;
+                        if (best_len >= limit) break;
+                    }
+                }
+                cand = prev[(size_t)cand];
+                ++chain;
+            }
+        }
+        if (best_len >= 3) {
+            toks.push_back({(uint16_t)best_len, (uint16_t)best_dist, 0});
+            for (size_t k = i + 1; k < i + (size_t)best_len && k + 2 < n; ++k) {
+                uint32_t hk = hash3(k);
+                prev[k] = head[hk];
+                head[hk] = (int32_t)k;
+            }
+            i += (size_t)best_len;
+        } else {
+            toks.push_back({0, 0, data[i]});
+            ++i;
+        }
+    }
+    return toks;
+}
+
+void fixed_huffman_tables(std::vector<int>& ll_len, std::vector<uint32_t>& ll_code,
+                          std::vector<int>& d_len, std::vector<uint32_t>& d_code) {
+    ll_len.assign(288, 0);
+    for (int i = 0; i <= 143; ++i) ll_len[(size_t)i] = 8;
+    for (int i = 144; i <= 255; ++i) ll_len[(size_t)i] = 9;
+    for (int i = 256; i <= 279; ++i) ll_len[(size_t)i] = 7;
+    for (int i = 280; i <= 287; ++i) ll_len[(size_t)i] = 8;
+    canonical_codes(ll_len, 288, ll_code);
+    d_len.assign(32, 5);
+    canonical_codes(d_len, 32, d_code);
+}
+
+uint64_t deflate_tokens_bits(const std::vector<DTok>& toks, const std::vector<int>& ll_len,
+                             const std::vector<int>& d_len) {
+    uint64_t bits = (uint64_t)ll_len[256];  // EOB
+    for (const DTok& t : toks) {
+        if (t.len == 0) {
+            bits += (uint64_t)ll_len[t.lit];
+        } else {
+            int eb, b;
+            int sym = def_len_sym((int)t.len, eb, b);
+            bits += (uint64_t)(ll_len[(size_t)sym] + eb);
+            int de, db;
+            int ds = def_dist_sym((int)t.dist, de, db);
+            bits += (uint64_t)(d_len[(size_t)ds] + de);
+        }
+    }
+    return bits;
+}
+
+struct DynHeader {
+    std::vector<int> len_ll, len_d, len_cl;
+    std::vector<uint32_t> code_ll, code_d, code_cl;
+    std::vector<std::pair<int, int>> rle;
+    int hlit = 257, hdist = 1, hclen = 4;
+    uint64_t bits = 0;
+};
+
+DynHeader build_dyn_header(const std::vector<DTok>& toks) {
+    std::vector<uint64_t> cll(286, 0), cd(30, 0);
+    for (const DTok& t : toks) {
+        if (t.len == 0) {
+            cll[t.lit]++;
+        } else {
+            int eb, b, de, db;
+            cll[(size_t)def_len_sym((int)t.len, eb, b)]++;
+            cd[(size_t)def_dist_sym((int)t.dist, de, db)]++;
+        }
+    }
+    cll[256]++;
+    bool tem_d = false;
+    for (uint64_t c : cd) if (c > 0) { tem_d = true; break; }
+    if (!tem_d) cd[0] = 1;
+    DynHeader dh;
+    huffman_lengths(cll, 286, 15, dh.len_ll);
+    huffman_lengths(cd, 30, 15, dh.len_d);
+    canonical_codes(dh.len_ll, 286, dh.code_ll);
+    canonical_codes(dh.len_d, 30, dh.code_d);
+    dh.hlit = 286;
+    while (dh.hlit > 257 && dh.len_ll[(size_t)(dh.hlit - 1)] == 0) dh.hlit--;
+    dh.hdist = 30;
+    while (dh.hdist > 1 && dh.len_d[(size_t)(dh.hdist - 1)] == 0) dh.hdist--;
+    std::vector<int> comb;
+    comb.reserve((size_t)dh.hlit + (size_t)dh.hdist);
+    for (int i = 0; i < dh.hlit; ++i) comb.push_back(dh.len_ll[(size_t)i]);
+    for (int i = 0; i < dh.hdist; ++i) comb.push_back(dh.len_d[(size_t)i]);
+    size_t i = 0;
+    while (i < comb.size()) {
+        int v = comb[i];
+        size_t j = i;
+        while (j < comb.size() && comb[j] == v) ++j;
+        size_t run = j - i;
+        if (v == 0) {
+            while (run > 0) {
+                if (run >= 11) {
+                    size_t c = std::min<size_t>(run, 138);
+                    dh.rle.push_back({18, (int)c});
+                    run -= c;
+                } else if (run >= 3) {
+                    size_t c = std::min<size_t>(run, 10);
+                    dh.rle.push_back({17, (int)c});
+                    run -= c;
+                } else {
+                    dh.rle.push_back({0, 0});
+                    run--;
+                }
+            }
+        } else {
+            dh.rle.push_back({v, 0});
+            run--;
+            while (run > 0) {
+                if (run >= 4) {
+                    size_t c = std::min<size_t>(run, 6);
+                    dh.rle.push_back({16, (int)c});
+                    run -= c;
+                } else if (run == 3) {
+                    dh.rle.push_back({16, 3});
+                    run -= 3;
+                } else {
+                    dh.rle.push_back({v, 0});
+                    run--;
+                }
+            }
+        }
+        i = j;
+    }
+    std::vector<uint64_t> ccl(19, 0);
+    for (auto& rc : dh.rle) ccl[(size_t)rc.first]++;
+    huffman_lengths(ccl, 19, 7, dh.len_cl);
+    canonical_codes(dh.len_cl, 19, dh.code_cl);
+    dh.hclen = 19;
+    while (dh.hclen > 4 && dh.len_cl[(size_t)DL_CL_ORDER[dh.hclen - 1]] == 0) dh.hclen--;
+    uint64_t bits = 5 + 5 + 4 + 3 * (uint64_t)dh.hclen;
+    for (auto& rc : dh.rle) {
+        int sym = rc.first;
+        int l = dh.len_cl[(size_t)sym];
+        if (l <= 0) throw std::runtime_error("arvore de comprimentos Deflate invalida");
+        bits += (uint64_t)l;
+        if (sym == 16) bits += 2;
+        else if (sym == 17) bits += 3;
+        else if (sym == 18) bits += 7;
+    }
+    dh.bits = bits;
+    return dh;
+}
+
+void deflate_emit_tokens(BitWriter& w, const std::vector<DTok>& toks,
+                         const std::vector<int>& ll_len, const std::vector<uint32_t>& ll_code,
+                         const std::vector<int>& d_len, const std::vector<uint32_t>& d_code) {
+    for (const DTok& t : toks) {
+        if (t.len == 0) {
+            int s = t.lit;
+            int l = ll_len[(size_t)s];
+            w.put(rev_bits(ll_code[(size_t)s], l), l);
+        } else {
+            int eb, b;
+            int sym = def_len_sym((int)t.len, eb, b);
+            int l = ll_len[(size_t)sym];
+            w.put(rev_bits(ll_code[(size_t)sym], l), l);
+            if (eb) w.put((uint32_t)((int)t.len - b), eb);
+            int de, db;
+            int ds = def_dist_sym((int)t.dist, de, db);
+            int dl = d_len[(size_t)ds];
+            w.put(rev_bits(d_code[(size_t)ds], dl), dl);
+            if (de) w.put((uint32_t)((int)t.dist - db), de);
+        }
+    }
+    int l = ll_len[256];
+    w.put(rev_bits(ll_code[256], l), l);
+}
+
+void deflate_emit_fixed(BitWriter& w, const std::vector<DTok>& toks, bool final,
+                        const std::vector<int>& ll_len, const std::vector<uint32_t>& ll_code,
+                        const std::vector<int>& d_len, const std::vector<uint32_t>& d_code) {
+    w.put(final ? 1u : 0u, 1);
+    w.put(1u, 2);  // BTYPE=01
+    deflate_emit_tokens(w, toks, ll_len, ll_code, d_len, d_code);
+}
+
+void deflate_emit_dynamic(BitWriter& w, const std::vector<DTok>& toks, const DynHeader& dh,
+                          bool final) {
+    w.put(final ? 1u : 0u, 1);
+    w.put(2u, 2);  // BTYPE=10
+    w.put((uint32_t)(dh.hlit - 257), 5);
+    w.put((uint32_t)(dh.hdist - 1), 5);
+    w.put((uint32_t)(dh.hclen - 4), 4);
+    for (int i = 0; i < dh.hclen; ++i) {
+        w.put((uint32_t)dh.len_cl[(size_t)DL_CL_ORDER[i]], 3);
+    }
+    for (auto& rc : dh.rle) {
+        int sym = rc.first, cnt = rc.second;
+        int l = dh.len_cl[(size_t)sym];
+        w.put(rev_bits(dh.code_cl[(size_t)sym], l), l);
+        if (sym == 16) w.put((uint32_t)(cnt - 3), 2);
+        else if (sym == 17) w.put((uint32_t)(cnt - 3), 3);
+        else if (sym == 18) w.put((uint32_t)(cnt - 11), 7);
+    }
+    deflate_emit_tokens(w, toks, dh.len_ll, dh.code_ll, dh.len_d, dh.code_d);
+}
+
+uint64_t stored_block_bits(const BitWriter& w, size_t n) {
+    uint64_t bits = 0;
+    size_t rem = n;
+    uint64_t off = w.nbits & 7;
+    while (rem > 0) {
+        size_t sub = std::min<size_t>(rem, 65535);
+        uint64_t pad = (8 - ((off + 3) % 8)) % 8;
+        uint64_t b = 3 + pad + 32 + 8 * (uint64_t)sub;
+        bits += b;
+        off = (off + b) % 8;
+        rem -= sub;
+    }
+    return bits;
+}
+
+void deflate_emit_stored(BitWriter& w, const uint8_t* data, size_t n, bool final) {
+    size_t pos = 0;
+    do {
+        size_t sub = std::min<size_t>(n - pos, 65535);
+        bool ultimo = (pos + sub >= n);
+        w.put((final && ultimo) ? 1u : 0u, 1);
+        w.put(0u, 2);
+        w.align();
+        uint16_t len = (uint16_t)sub;
+        uint16_t nlen = (uint16_t)(~len);
+        w.out.push_back((uint8_t)(len & 0xFF));
+        w.out.push_back((uint8_t)(len >> 8));
+        w.out.push_back((uint8_t)(nlen & 0xFF));
+        w.out.push_back((uint8_t)(nlen >> 8));
+        w.nbits += 32;
+        w.bytes(data + pos, sub);
+        pos += sub;
+    } while (pos > 0 && pos < n);
+}
+
+struct HuffTable {
+    int maxlen = 0;
+    std::vector<int32_t> sym;
+    std::vector<uint8_t> len;
+};
+
+HuffTable build_decode_table(const std::vector<int>& lens, int max_allowed) {
+    int maxl = 0;
+    for (int l : lens) if (l > maxl) maxl = l;
+    HuffTable t;
+    if (maxl == 0) return t;
+    if (maxl > max_allowed) throw std::runtime_error("tabela Huffman Deflate invalida");
+    t.maxlen = maxl;
+    size_t sz = (size_t)1 << maxl;
+    t.sym.assign(sz, -1);
+    t.len.assign(sz, 0);
+    std::vector<uint32_t> codes;
+    canonical_codes(lens, (int)lens.size(), codes);
+    for (size_t s = 0; s < lens.size(); ++s) {
+        int l = lens[s];
+        if (l <= 0) continue;
+        if (l > 16) throw std::runtime_error("tabela Huffman Deflate invalida");
+        uint32_t c = rev_bits(codes[s], l);
+        size_t step = (size_t)1 << l;
+        for (size_t idx = c; idx < sz; idx += step) {
+            t.len[idx] = (uint8_t)l;
+            t.sym[idx] = (int32_t)s;
+        }
+    }
+    return t;
+}
+
+struct BitReader {
+    const uint8_t* p;
+    size_t len;
+    size_t pos = 0;
+    int bit = 0;
+    uint64_t restantes() const {
+        uint64_t usado = (uint64_t)pos * 8 + (uint64_t)bit;
+        uint64_t total = (uint64_t)len * 8;
+        return total > usado ? total - usado : 0;
+    }
+    uint32_t peek(int n) const {
+        uint64_t v = 0;
+        for (int i = 0; i < 4 && pos + (size_t)i < len; ++i) {
+            v |= (uint64_t)p[pos + (size_t)i] << (8 * i);
+        }
+        v >>= bit;
+        return (uint32_t)(v & ((n >= 32) ? 0xFFFFFFFFu : ((1u << n) - 1u)));
+    }
+    void drop(int n) {
+        bit += n;
+        while (bit >= 8) {
+            bit -= 8;
+            pos++;
+        }
+    }
+    uint32_t bits(int n) {
+        if (n > 0 && (uint64_t)n > restantes()) throw std::runtime_error("stream Deflate truncado");
+        uint32_t v = peek(n);
+        drop(n);
+        return v;
+    }
+    void align() {
+        if (bit) {
+            bit = 0;
+            if (pos < len) pos++;
+        }
+    }
+};
+
+int deflate_decode_sym(BitReader& br, const HuffTable& t) {
+    if (t.sym.empty()) throw std::runtime_error("tabela Huffman Deflate vazia");
+    uint64_t disp = br.restantes();
+    if (disp == 0) throw std::runtime_error("stream Deflate truncado");
+    uint32_t v = br.peek(t.maxlen);
+    uint8_t l = t.len[v];
+    int32_t s = t.sym[v];
+    if (l == 0 || s < 0) throw std::runtime_error("codigo Huffman invalido no Deflate");
+    if ((uint64_t)l > disp) throw std::runtime_error("stream Deflate truncado");
+    br.drop(l);
+    return s;
+}
+
+std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t chunk_size) {
+    if (chunk_size == 0) chunk_size = 1 << 20;
+    BitWriter w;
+    std::vector<int> fll_l, fdl_l;
+    std::vector<uint32_t> fll_c, fdl_c;
+    fixed_huffman_tables(fll_l, fll_c, fdl_l, fdl_c);
+    if (n == 0) {
+        w.put(1u, 1);
+        w.put(1u, 2);
+        int l = fll_l[256];
+        w.put(rev_bits(fll_c[256], l), l);
+        w.align();
+        return w.out;
+    }
+    size_t nchunks = (n + chunk_size - 1) / chunk_size;
+    for (size_t ci = 0; ci < nchunks; ++ci) {
+        size_t off = ci * chunk_size;
+        size_t clen = std::min(chunk_size, n - off);
+        bool final = ci + 1 == nchunks;
+        std::vector<DTok> toks = lz77_tokens_greedy(in + off, clen, 128);
+        DynHeader dh = build_dyn_header(toks);
+        uint64_t dyn_cost = 3 + dh.bits + deflate_tokens_bits(toks, dh.len_ll, dh.len_d);
+        uint64_t fix_cost = 3 + deflate_tokens_bits(toks, fll_l, fdl_l);
+        uint64_t sto_cost = stored_block_bits(w, clen);
+        if (sto_cost <= dyn_cost && sto_cost <= fix_cost) {
+            deflate_emit_stored(w, in + off, clen, final);
+        } else if (fix_cost <= dyn_cost) {
+            deflate_emit_fixed(w, toks, final, fll_l, fll_c, fdl_l, fdl_c);
+        } else {
+            deflate_emit_dynamic(w, toks, dh, final);
+        }
+    }
+    w.align();
+    return w.out;
+}
+
+std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n) {
+    BitReader br{in, n, 0, 0};
+    std::vector<uint8_t> out;
+    bool final = false;
+    while (!final) {
+        final = br.bits(1) != 0;
+        int btype = (int)br.bits(2);
+        if (btype == 0) {
+            br.align();
+            if (br.pos + 4 > br.len) throw std::runtime_error("bloco stored truncado");
+            uint16_t len = (uint16_t)(br.p[br.pos] | ((uint16_t)br.p[br.pos + 1] << 8));
+            uint16_t nlen = (uint16_t)(br.p[br.pos + 2] | ((uint16_t)br.p[br.pos + 3] << 8));
+            br.pos += 4;
+            if ((uint16_t)(len ^ 0xFFFF) != nlen) throw std::runtime_error("LEN/NLEN invalido");
+            if (br.pos + len > br.len) throw std::runtime_error("bloco stored truncado");
+            out.insert(out.end(), br.p + br.pos, br.p + br.pos + len);
+            br.pos += len;
+            continue;
+        }
+        HuffTable llt, dt;
+        if (btype == 1) {
+            std::vector<int> ll_l, dl_l;
+            std::vector<uint32_t> lc, dc;
+            fixed_huffman_tables(ll_l, lc, dl_l, dc);
+            llt = build_decode_table(ll_l, 9);
+            dt = build_decode_table(dl_l, 5);
+        } else if (btype == 2) {
+            int hlit = (int)br.bits(5) + 257;
+            int hdist = (int)br.bits(5) + 1;
+            int hclen = (int)br.bits(4) + 4;
+            if (hlit > 288 || hdist > 32) throw std::runtime_error("cabecalho dinamico invalido");
+            std::vector<int> cl(19, 0);
+            for (int i = 0; i < hclen; ++i) cl[(size_t)DL_CL_ORDER[i]] = (int)br.bits(3);
+            HuffTable clt = build_decode_table(cl, 7);
+            std::vector<int> all;
+            all.reserve((size_t)(hlit + hdist));
+            while ((int)all.size() < hlit + hdist) {
+                int sym = deflate_decode_sym(br, clt);
+                if (sym <= 15) {
+                    all.push_back(sym);
+                } else if (sym == 16) {
+                    int rep = 3 + (int)br.bits(2);
+                    if (all.empty() || (int)all.size() + rep > hlit + hdist)
+                        throw std::runtime_error("RLE de comprimentos invalido");
+                    int prev = all.back();
+                    for (int k = 0; k < rep; ++k) all.push_back(prev);
+                } else if (sym == 17) {
+                    int rep = 3 + (int)br.bits(3);
+                    if ((int)all.size() + rep > hlit + hdist)
+                        throw std::runtime_error("RLE de comprimentos invalido");
+                    for (int k = 0; k < rep; ++k) all.push_back(0);
+                } else if (sym == 18) {
+                    int rep = 11 + (int)br.bits(7);
+                    if ((int)all.size() + rep > hlit + hdist)
+                        throw std::runtime_error("RLE de comprimentos invalido");
+                    for (int k = 0; k < rep; ++k) all.push_back(0);
+                } else {
+                    throw std::runtime_error("simbolo de comprimento invalido");
+                }
+            }
+            std::vector<int> ll_l(all.begin(), all.begin() + hlit);
+            ll_l.resize(288, 0);
+            std::vector<int> dl_l(all.begin() + hlit, all.end());
+            dl_l.resize(32, 0);
+            llt = build_decode_table(ll_l, 15);
+            dt = build_decode_table(dl_l, 15);
+        } else {
+            throw std::runtime_error("BTYPE Deflate invalido");
+        }
+        for (;;) {
+            int sym = deflate_decode_sym(br, llt);
+            if (sym < 256) {
+                out.push_back((uint8_t)sym);
+            } else if (sym == 256) {
+                break;
+            } else if (sym <= 285) {
+                int idx = sym - 257;
+                int len = DL_LEN_BASE[idx];
+                if (DL_LEN_EXTRA[idx]) len += (int)br.bits(DL_LEN_EXTRA[idx]);
+                if (len < 3 || len > 258) throw std::runtime_error("comprimento Deflate invalido");
+                int ds = deflate_decode_sym(br, dt);
+                if (ds < 0 || ds >= 30) throw std::runtime_error("codigo de distancia invalido");
+                int dist = DL_DIST_BASE[ds];
+                if (DL_DIST_EXTRA[ds]) dist += (int)br.bits(DL_DIST_EXTRA[ds]);
+                if (dist <= 0 || dist > 32768 || (size_t)dist > out.size())
+                    throw std::runtime_error("distancia Deflate invalida");
+                if (out.size() + (size_t)len > (1ull << 32))
+                    throw std::runtime_error("saida Deflate grande demais");
+                for (int k = 0; k < len; ++k) {
+                    uint8_t b = out[out.size() - (size_t)dist];
+                    out.push_back(b);
+                }
+            } else {
+                throw std::runtime_error("simbolo litlen Deflate invalido");
+            }
+        }
+    }
+    return out;
+}
+
 bool copiar_saida(const std::vector<uint8_t>& v, uint8_t** out, uint64_t* out_len) {
     if (!out || !out_len) return false;
     size_t n = v.size();
@@ -741,6 +1306,47 @@ GPURAR_EXPORT int gpurar_core_gpurar_decompress(const uint8_t* in, uint64_t n,
         g_erro = "erro desconhecido";
         return 1;
     }
+}
+
+GPURAR_EXPORT int gpurar_core_deflate_compress(const uint8_t* in, uint64_t n,
+                                               uint64_t chunk_size, uint8_t** out,
+                                               uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        std::vector<uint8_t> res = deflate_compress_cpp(in, (size_t)n, (size_t)chunk_size);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int gpurar_core_deflate_decompress(const uint8_t* in, uint64_t n,
+                                                 uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        std::vector<uint8_t> res = deflate_decompress_cpp(in, (size_t)n);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT uint32_t gpurar_core_crc32(const uint8_t* in, uint64_t n) {
+    return crc32_buf(in, (size_t)n);
 }
 
 GPURAR_EXPORT void gpurar_core_free(void* p) { std::free(p); }

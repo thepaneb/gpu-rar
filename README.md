@@ -111,6 +111,10 @@ powershell -ExecutionPolicy Bypass -File tools/build_gpurar_core.ps1
 powershell -ExecutionPolicy Bypass -File tools/build_cli_rust.ps1
 native\gpurar-native.exe compress arquivo.bin -o arquivo.gpurar
 native\gpurar-native.exe decompress arquivo.gpurar -o arquivo.bin --json
+native\gpurar-native.exe deflate arquivo.bin -o arquivo.deflate
+native\gpurar-native.exe inflate arquivo.deflate -o arquivo.bin
+native\gpurar-native.exe zip a.txt b.json -o saida.zip
+native\gpurar-native.exe unzip saida.zip -o pasta --json
 
 # kernels CUDA nativos do rANS/LZ77/Deflate: compilar (nvcc + CUB) e medir
 # (detalhes de toolchain/archives na seção "Build dos DLLs nativos")
@@ -266,20 +270,29 @@ testado com GPU: `torch 2.14.1+cu130`, `cuda True`; ~3,3 GB com torch/CUDA;
 `-SemDeps` para pacote leve; `-Zip` compacta). `tools/gpurar.iss` é o template
 Inno Setup para gerar `gpurar-setup-0.2.0.exe` a partir dessa pasta.
 
-**Núcleo nativo sem Python/torch (Fase 3 — marco `.gpurar`)**: 
-`native/gpurar_core.cpp` é um codec `.gpurar` alg1/alg2 completo em C++ puro
-(CRC32, BWT prefix-doubling, MTF em blocos, RLE, Huffman canônico com streams
-words/gap/meta) compilado por `tools/build_gpurar_core.ps1`
-(`native/gpurar_core.dll`, ~170 KB; no Unix `build_native_unix.sh` gera
-`.so/.dylib`). É **byte-idêntico** ao encoder Python (alg1/alg2, inclusive
-vazio/aleatório) e lê/escreve arquivos interoperáveis nos dois sentidos;
-1 MiB de texto comprime em ~104 ms (~9,6 MiB/s) e descomprime em ~79 ms
-(~12,6 MiB/s) numa thread de CPU (vs ~0,6 MiB/s do caminho torch CPU).
+**Núcleo nativo sem Python/torch (Fase 3 — caminho CPU completo)**: 
+`native/gpurar_core.cpp` (C++ puro, compilado por `tools/build_gpurar_core.ps1`
+em `native/gpurar_core.dll`, ~200 KB; no Unix `build_native_unix.sh` gera
+`.so/.dylib`; API C estável) contém:
+- `.gpurar` alg1/alg2 (CRC32, BWT prefix-doubling, MTF em blocos, RLE, Huffman
+  canônico com streams words/gap/meta) — **byte-idêntico** ao encoder Python
+  (alg1/alg2, inclusive vazio/aleatório) e interoperável nos dois sentidos;
+- Deflate cru (RFC 1951): encoder com LZ77 guloso (janela 32 KiB, hash-chain)
+  escolhendo bloco dinâmico/fixo/stored por custo em bits, e inflate próprio;
+  validado contra `zlib` e contra o módulo Python nos dois sentidos.
+
 `native/cli_rust/` (Rust, sem dependências externas; `tools/build_cli_rust.ps1`)
-gera `native/gpurar-native.exe` (~208 KB, **startup ~6,8 ms**) com
-`compress`/`decompress`/`--json`/`--algoritmo`/`--chunk-mib`, carregando
-`gpurar_core.dll` via `LoadLibraryA` (ou `GPURAR_CORE_DLL`). Ainda faltam na
-Fase 3: Deflate/ZIP nativos em CPU no core/CLI Rust e alg2 em CUDA sem torch.
+gera `native/gpurar-native.exe` (~240 KB, **startup ~6,7 ms**) com
+`compress`/`decompress` (`.gpurar`), `deflate`/`inflate`, `zip`/`unzip`
+(contêiner escrito/lido em Rust sobre o Deflate do core, extração segura contra
+`..`, CRC32 validado, UTF-8), `--json`/`--algoritmo`/`--chunk-mib`/`--metodo`,
+carregando `gpurar_core.dll` via `LoadLibraryA` (ou `GPURAR_CORE_DLL`).
+Medido em 4 MiB (parede, inclui startup; mediana de 7): `.gpurar` alg2
+7,0–9,5 MiB/s comprimindo e 7,1–10,6 MiB/s descomprimindo; Deflate nativo
+9,4–47,2 MiB/s comprimindo (0,2–5,5% abaixo do zlib6 em razão) e inflate
+128–255 MiB/s; ZIP praticamente igual ao Deflate (+5–10 ms). Ainda faltam na
+Fase 3: alg2 em CUDA sem torch e distribuir o binário Rust + `gpurar_core.dll`
+nos pacotes por SO.
 
 ## Etapas implementadas
 

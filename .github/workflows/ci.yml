@@ -38,6 +38,7 @@ jobs:
           $vcvars = Join-Path $inst "VC\Auxiliary\Build\vcvars64.bat"
           powershell -ExecutionPolicy Bypass -File tools/build_lz77_cpu.ps1 -Vcvars $vcvars
           powershell -ExecutionPolicy Bypass -File tools/build_gpurar_core.ps1 -Vcvars $vcvars
+          powershell -ExecutionPolicy Bypass -File tools/build_cli_rust.ps1 -Vcvars $vcvars
       - name: Compilar nativos (Linux/macOS, CPU)
         if: runner.os != 'Windows'
         shell: bash
@@ -69,6 +70,7 @@ jobs:
           name: nativos-${{ matrix.os }}
           path: |
             native/*.dll
+            native/*.exe
             native/*.so
             native/*.dylib
           if-no-files-found: ignore

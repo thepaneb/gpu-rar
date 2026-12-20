@@ -13,7 +13,7 @@ import torch
 
 RAIZ = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(RAIZ))
-from gpurar import arquivo, data  # noqa: E402
+from gpurar import arquivo, data, deflate  # noqa: E402
 
 
 def caminho_core() -> Path:
@@ -89,6 +89,62 @@ def main() -> int:
     rc = lib.gpurar_core_gpurar_decompress(b"ZZZZZZ", 6, ctypes.byref(p), ctypes.byref(n))
     checa(rc == 1 and b"magic" in lib.gpurar_core_ultimo_erro(), "magic invalido retorna erro")
 
+    print("[deflate nativo no core (RFC 1951)]")
+    import zlib
+
+    lib.gpurar_core_deflate_compress.argtypes = [
+        ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.gpurar_core_deflate_decompress.argtypes = [
+        ctypes.c_char_p, ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.gpurar_core_crc32.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
+    lib.gpurar_core_crc32.restype = ctypes.c_uint32
+
+    def def_comp_nat(dados: bytes, chunk: int = 1 << 18) -> bytes:
+        ptr = ctypes.c_void_p()
+        ln = ctypes.c_uint64(0)
+        rc = lib.gpurar_core_deflate_compress(dados, len(dados), chunk,
+                                              ctypes.byref(ptr), ctypes.byref(ln))
+        if rc != 0:
+            raise RuntimeError(lib.gpurar_core_ultimo_erro().decode("utf-8", "replace"))
+        out = ctypes.string_at(ptr, ln.value)
+        lib.gpurar_core_free(ptr)
+        return out
+
+    def def_decomp_nat(blob: bytes) -> bytes:
+        ptr = ctypes.c_void_p()
+        ln = ctypes.c_uint64(0)
+        rc = lib.gpurar_core_deflate_decompress(blob, len(blob), ctypes.byref(ptr), ctypes.byref(ln))
+        if rc != 0:
+            raise RuntimeError(lib.gpurar_core_ultimo_erro().decode("utf-8", "replace"))
+        out = ctypes.string_at(ptr, ln.value)
+        lib.gpurar_core_free(ptr)
+        return out
+
+    checa(lib.gpurar_core_crc32(b"123456789", 9) == (zlib.crc32(b"123456789") & 0xFFFFFFFF),
+          "crc32 nativo == zlib")
+    for nome, s in (("texto", s_texto), ("json", data.json_records(80_000).numpy().tobytes()),
+                    ("aleatorio", s_rand), ("vazio", b""), ("zeros", bytes(70_000))):
+        nat_d = def_comp_nat(s)
+        checa(zlib.decompress(nat_d, -15) == s and def_decomp_nat(nat_d) == s,
+              f"{nome}: deflate nativo valido para zlib e roundtrip ({len(s)} -> {len(nat_d)})")
+        co = zlib.compressobj(6, zlib.DEFLATED, -15)
+        zraw = co.compress(s) + co.flush()
+        checa(def_decomp_nat(zraw) == s, f"{nome}: inflate nativo le stream zlib")
+        if len(s) >= 16:
+            amostra = s[:100_000]
+            pyraw = deflate.comprimir_deflate(amostra, device="cpu")
+            checa(def_decomp_nat(pyraw) == amostra, f"{nome}: inflate nativo le stream do modulo Python")
+    # truncado/corrompido deve falhar (sem loop/alloc gigante)
+    trunc = def_comp_nat(s_texto)[:40]
+    ptr = ctypes.c_void_p()
+    ln = ctypes.c_uint64(0)
+    rc = lib.gpurar_core_deflate_decompress(trunc, len(trunc), ctypes.byref(ptr), ctypes.byref(ln))
+    checa(rc == 1, "stream Deflate truncado retorna erro")
+
     print("[CLI nativa Rust]")
     cli = caminho_cli()
     if not cli.exists():
@@ -121,6 +177,60 @@ def main() -> int:
                                 capture_output=True, text=True)
             checa(r3.returncode == 0 and out2.read_bytes() == f.read_bytes(),
                   "CLI Rust le .gpurar gerado pelo Python")
+
+            # deflate/inflate na CLI Rust
+            import zipfile
+
+            orig = f.read_bytes()
+            df = d / "in.deflate"
+            r4 = subprocess.run([str(cli), "deflate", str(f), "-o", str(df), "--json"],
+                                capture_output=True, text=True)
+            checa(r4.returncode == 0 and zlib.decompress(df.read_bytes(), -15) == orig,
+                  "CLI Rust deflate valido para zlib")
+            co = zlib.compressobj(6, zlib.DEFLATED, -15)
+            zf_path = d / "zlib.deflate"
+            zf_path.write_bytes(co.compress(orig) + co.flush())
+            zout = d / "zlib.out"
+            r5 = subprocess.run([str(cli), "inflate", str(zf_path), "-o", str(zout)],
+                                capture_output=True, text=True)
+            checa(r5.returncode == 0 and zout.read_bytes() == orig,
+                  "CLI Rust inflate le stream zlib")
+
+            # zip/unzip na CLI Rust
+            f2 = d / "b.json"
+            f2.write_bytes(data.json_records(80_000).numpy().tobytes())
+            zout_zip = d / "r.zip"
+            r6 = subprocess.run([str(cli), "zip", str(f), str(f2), "-o", str(zout_zip), "--json"],
+                                capture_output=True, text=True)
+            ok_zip = False
+            if r6.returncode == 0 and zout_zip.exists():
+                with zipfile.ZipFile(zout_zip) as zf:
+                    ok_zip = (zf.testzip() is None and zf.read("in.txt") == orig
+                              and zf.read("b.json") == f2.read_bytes())
+            checa(ok_zip, "CLI Rust zip valido no zipfile")
+            ext = d / "ext"
+            r7 = subprocess.run([str(cli), "unzip", str(zout_zip), "-o", str(ext)],
+                                capture_output=True, text=True)
+            checa(r7.returncode == 0 and (ext / "in.txt").read_bytes() == orig
+                  and (ext / "b.json").read_bytes() == f2.read_bytes(),
+                  "CLI Rust unzip roundtrip")
+            pyzip = d / "py.zip"
+            with zipfile.ZipFile(pyzip, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                zf.writestr("sub/in.txt", orig)
+                zf.writestr("b.json", f2.read_bytes())
+            ext2 = d / "ext_py"
+            r8 = subprocess.run([str(cli), "unzip", str(pyzip), "-o", str(ext2)],
+                                capture_output=True, text=True)
+            checa(r8.returncode == 0 and (ext2 / "sub" / "in.txt").read_bytes() == orig,
+                  "CLI Rust unzip le ZIP do zipfile")
+            mal = d / "mal.zip"
+            with zipfile.ZipFile(mal, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("../escapou.txt", b"x")
+            ext3 = d / "ext_mal"
+            r9 = subprocess.run([str(cli), "unzip", str(mal), "-o", str(ext3), "--json"],
+                                capture_output=True, text=True)
+            checa(r9.returncode == 1 and not (d / "escapou.txt").exists(),
+                  "CLI Rust unzip recusa path traversal")
     print("tudo certo" if falhas == 0 else f"{falhas} falha(s)")
     return 1 if falhas else 0
 
