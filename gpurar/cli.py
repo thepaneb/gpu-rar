@@ -1,4 +1,8 @@
-"""Interface de linha de comando do gpu-rar."""
+"""Interface de linha de comando do gpu-rar.
+
+Imports pesados (torch/arquivo/bench) são preguiçosos: ``--help`` e o
+lançamento da GUI não carregam o PyTorch (~2 s de startup).
+"""
 
 from __future__ import annotations
 
@@ -7,15 +11,12 @@ import sys
 import time
 from pathlib import Path
 
-import torch
-
-from . import arquivo, bench
-
-_COMANDOS = ("bench", "compress", "decompress")
+_COMANDOS = ("bench", "compress", "decompress", "gui")
 
 
 def _device(nome: str) -> str:
     if nome == "auto":
+        import torch
         return "cuda" if torch.cuda.is_available() else "cpu"
     return nome
 
@@ -50,6 +51,8 @@ def _add_arquivo_args(p: argparse.ArgumentParser) -> None:
 
 
 def _rodar_bench(args: argparse.Namespace) -> int:
+    import torch
+    from . import bench
     if args.threads:
         torch.set_num_threads(args.threads)
 
@@ -87,11 +90,13 @@ def _rodar_bench(args: argparse.Namespace) -> int:
 
 
 def _rodar_compress(args: argparse.Namespace) -> int:
+    from . import arquivo
     entrada = Path(args.entrada)
     dados = entrada.read_bytes()
     device = _device(args.device)
     t0 = time.perf_counter()
-    blob = arquivo.comprimir(dados, device=device, chunk_size=int(args.chunk_mib * (1 << 20)),
+    blob = arquivo.comprimir(dados, device=device,
+                             chunk_size=int(args.chunk_mib * (1 << 20)),
                              streams=args.streams)
     dt = time.perf_counter() - t0
     saida = Path(args.saida) if args.saida else entrada.with_name(entrada.name + ".gpurar")
@@ -104,6 +109,7 @@ def _rodar_compress(args: argparse.Namespace) -> int:
 
 
 def _rodar_decompress(args: argparse.Namespace) -> int:
+    from . import arquivo
     entrada = Path(args.entrada)
     blob = entrada.read_bytes()
     device = _device(args.device)
@@ -121,6 +127,11 @@ def _rodar_decompress(args: argparse.Namespace) -> int:
     print(f"{entrada} -> {saida}: {len(blob)} -> {len(dados)} bytes "
           f"({mib_s:.1f} MiB/s, {dt * 1e3:.0f} ms, device {device})")
     return 0
+
+
+def _rodar_gui(args: argparse.Namespace) -> int:
+    from . import gui
+    return gui.main(["--check"] if getattr(args, "check", False) else [])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -149,9 +160,15 @@ def main(argv: list[str] | None = None) -> int:
     pd = sub.add_parser("decompress", help="descomprime um arquivo .gpurar")
     _add_arquivo_args(pd)
 
+    pg = sub.add_parser("gui", help="abre a interface gráfica (tkinter) que chama o CLI")
+    pg.add_argument("--check", action="store_true",
+                    help="só verifica se o Tk está disponível e sai")
+
     args = p.parse_args(argv)
     if args.cmd == "bench":
         return _rodar_bench(args)
     if args.cmd == "compress":
         return _rodar_compress(args)
-    return _rodar_decompress(args)
+    if args.cmd == "decompress":
+        return _rodar_decompress(args)
+    return _rodar_gui(args)

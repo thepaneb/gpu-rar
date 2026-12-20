@@ -21,7 +21,9 @@ __all__ = [
     "dp_pareto_cpu",
 ]
 
-_DLL = Path(__file__).resolve().parent.parent / "native" / "lz77_cpu.dll"
+from ._libpath import caminho_nativo
+
+_DLL = caminho_nativo("lz77_cpu")
 _lib = None
 _erro: str | None = None
 _carregado = False

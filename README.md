@@ -25,7 +25,9 @@ gpurar/
   data.py        # datasets sintéticos determinísticos
   baselines.py   # codecs nativos da CPU para referência
   bench.py       # harness de medição + geração de relatório
-  cli.py         # linha de comando
+  cli.py         # linha de comando (compress/decompress/bench/gui)
+  gui.py         # GUI fina tkinter que consome o CLI via subprocesso
+  _libpath.py    # resolve native/*.{dll,so,dylib} por plataforma
 native/
   rans_native.cu     # kernel CUDA nativo do rANS (nvcc) + API C
   inflate_native.cu  # inflate Deflate/RFC1951 em CUDA (1 thread por stream)
@@ -41,6 +43,7 @@ tests/
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   resultados.md       # análise dos resultados do benchmark
+  evolucao.md         # análise de evolução: plataformas, binários, CLI/GUI e stacks
 tools/
   agregar_resultados.py  # speedups agregados a partir do CSV
   bench_arquivo.py       # benchmark ponta a ponta do formato .gpurar (CPU x GPU)
@@ -56,6 +59,7 @@ tools/
   prof_deflate.py        # perfil por etapa do encoder Deflate na GPU
   build_lz77_native.ps1  # compila native/lz77_native.cu -> native/lz77_native.dll
   build_lz77_cpu.ps1     # compila native/lz77_cpu.cpp -> native/lz77_cpu.dll (MSVC)
+  build_native_unix.sh   # build Linux/macOS: lz77_cpu.so|dylib + CUDA se houver nvcc
   build_deflate_pack.ps1 # compila native/deflate_pack.cu -> native/deflate_pack.dll
   sweep_compressao.py    # varredura de C/lazy/max_lazy/too_far/chunk (razão x tempo)
   bench_opt.py           # parsing ótimo (DP): guloso x ótimo x zlib6
@@ -101,6 +105,8 @@ python tools/sweep_compressao.py --cadeias 32,64,128,256 --chunks 20
 python -m gpurar compress README.md           # gera README.md.gpurar
 python -m gpurar decompress README.md.gpurar  # restaura README.md
 python -m gpurar compress big.bin --streams 4 # chunks em 4 CUDA streams concorrentes
+python -m gpurar gui                          # GUI tkinter (chama o CLI; --check testa o Tk)
+# (a análise de evolução/binários/CLI/GUI/stacks está em docs/evolucao.md)
 
 # benchmark ponta a ponta do formato (razão e tempo CPU x GPU; varre streams)
 python tools/bench_arquivo.py --sizes 8 --devices cuda --streams 1,2,4,8

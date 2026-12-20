@@ -1,0 +1,222 @@
+# Evolução do gpu-rar: plataformas, binários, CLI e GUI
+
+Análise feita em 20/12/2026 na máquina de referência (Windows x64, Ryzen 7
+5700X, RTX 3060 12 GB, Python 3.14.11, torch 2.14.1+cu130). Números medidos
+nesta máquina estão marcados como **[medido]**; estimativas/faixas típicas de
+mercado estão marcadas como **[estimado]**.
+
+## 1. Resumo executivo
+
+- O **núcleo** já é forte: encoder Deflate guloso **8–9 ms/MiB** na GPU
+  (108–127 MiB/s), parsing ótimo (DP) **46–59 ms/MiB** com razão 5,72 / 9,83
+  / 8,82 / 3,60 (3–17% acima do zlib6), inflate CUDA em batch **ler_zip_gpu
+  8,6–10,2 ms** para 8 MiB (2048 entradas, ~4× o `zipfile` CPU), rANS nativo
+  ~0,9–2,9 GiB/s, formato `.gpurar` com streams CUDA.
+- O maior ponto de evolução **não é o algoritmo**: é o **acoplamento a
+  Python + PyTorch**. Só importar `torch` custa **1,96 s [medido]**, o que
+  domina o startup de qualquer CLI/GUI e infla o tamanho de um binário
+  empacotado (PyInstaller/Nuitka com torch+CUDA passa de ~1,5–2,5 GB
+  [estimado]).
+- Estratégia recomendada: **manter o Python/torch como oráculo de benchmark
+  e prototipagem**, mas extrair um **núcleo nativo portátil (C++/CUDA + C++ CPU)**
+  com API C para as funções de compressão/descompressão, e construir em cima
+  dele: (a) **CLI nativa leve** (Rust ou C++), (b) **GUI fina** (tkinter hoje;
+  Tauri/Qt depois) que só fala com o CLI/daemon, (c) **binários por
+  plataforma** gerados em CI (`.exe`/`.dll` no Windows, ELF/`.so` no Linux,
+  Mach-O/`.dylib` no macOS).
+
+## 2. Estado atual e pontos de evolução
+
+### 2.1 O que já existe
+
+| componente | estado | evidência |
+|---|---|---|
+| `.gpurar` (BWT+MTF+RLE+Huffman, streams CUDA) | pronto, testado | 8 MiB GPU: 0,88–1,46 s comp / 0,40–0,81 s decomp; 7,6–19,6× / 5,0–7,9× a CPU |
+| Deflate/ZIP encoder (guloso + ótimo DP) | pronto, testado vs zlib | 8–9 ms/MiB guloso; 46–59 ms/MiB ótimo; `ler_zip_gpu` 8,6–10,2 ms |
+| Inflate CUDA (1 thread/stream) | pronto, testado vs zlib níveis 1/6/9 | DLL 3,5–5,6 ms; DLL+parse 8,6–10,2 ms (8 MiB / 2048 entradas) |
+| rANS CUDA nativo (DLL) | pronto, testado | 0,9–2,9 GiB/s comp / 1,1–2,2 GiB/s decomp (8 MiB) |
+| CLI Python | existe (`compress`, `decompress`, `bench`) | `--help` caiu de **1922 ms → 102 ms [medido]** com imports preguiçosos |
+| GUI | nova, fina em tkinter, consome o CLI via subprocesso | `python -m gpurar gui`; `--check` = **207 ms [medido]** |
+| build nativo | Windows: 5 scripts `.ps1`; Unix: `tools/build_native_unix.sh`; CI matriz 3 SOs | DLLs Windows geradas; `.so/.dylib` via script/CI |
+| carregador nativo | resolve `.dll`/`.so`/`.dylib` por plataforma | `gpurar/_libpath.py` |
+
+### 2.2 Dívidas e pontos de evolução (priorizados)
+
+1. **Dependência de torch no caminho quente** (impacto alto, esforço alto).
+   Todo o `.gpurar`/alg2 e o benchmark dependem de `torch`; o startup de
+   qualquer comando que comprima é ≥2 s e a distribuição exige instalar
+   torch (com CUDA ~2–3 GB). O Deflate/ZIP já tem grande parte do trabalho em
+   DLLs nativas (`lz77_native`, `deflate_pack`, `lz77_cpu`, `inflate_native`);
+   falta um **encoder `.gpurar` nativo** (BWT+MTF+RLE+Huffman em CUDA/C++)
+   para um binário sem Python/torch.
+2. **Paridade CPU/GPU e fallback**: caminho CPU nativo existe só para LZ77
+   (`lz77_cpu.cpp`); tokens/pack em CPU ainda usam torch. Um `deflate_cpu`
+   nativo completo (incluindo Huffman canônico) eliminaria torch também no
+   modo CPU.
+3. **Empacotamento e binários por plataforma**: faltam wheels/instaladores
+   assinados, versão portátil, CI com runners de GPU (hoje CI só valida CPU;
+   builds CUDA exigem runner com nvcc/CCCL). macOS não tem CUDA: precisa de
+   caminho CPU/MPS (kernels torch em MPS precisam ser validados) e binários
+   `.dylib` universais (x86_64 + arm64).
+4. **CLI**: hoje só cobre `.gpurar` (`compress`/`decompress`), `bench` e
+   `gui`. Faltam subcomandos para os outros codecs (`zip`/`unzip`,
+   `deflate`/`inflate`, `rans`), opções de encoding/parsing (`--parsing
+   otimo --podar 3 --iteracoes 3 --workers`), saída JSON/stdio para
+   integração, barra de progresso/verbosidade e códigos de saída estáveis.
+   A CLI é o contrato natural para GUI/plugins.
+5. **GUI**: a tkinter atual é funcional e leve, mas básica visualmente. Para
+   produto, migrar para Tauri (Rust + WebView2) ou Qt nativo mantendo o
+   mesmo protocolo de CLI/daemon. Falta feedback de progresso real (o CLI
+   imprime só no fim), fila de arquivos, extração de ZIP e perfis.
+6. **Servidor/daemon local**: carregar torch/CUDA leva segundos; uma GUI ou
+   automação que chama o CLI repetidamente paga esse custo a cada arquivo.
+   Um `gpurar daemon` (JSON-RPC/HTTP em `127.0.0.1`) reutilizaria contexto
+   CUDA/estado e eliminaria o startup por operação.
+7. **Rede de segurança**: limites de memória/entrada em `inflate`/ZIP
+   (proteção contra zip bombs), fuzzing do inflate/parse ZIP, CRC/verificação
+   de integridade no `.gpurar` (já tem CRC32 por chunk), formatos
+   versionados e compatibilidade retroativa testada.
+8. **Qualidade de CI**: o workflow proposto (`.github/workflows/ci.yml`)
+   roda CPU nos 3 SOs; falta job CUDA em runner com nvcc/CCCL (ou container
+   `nvidia/cuda:*`) e testes de `inflate` contra corpus (zip64, data
+   descriptors, ZIPs aninhados).
+
+## 3. Binários por plataforma
+
+### 3.1 Matriz de suporte
+
+| plataforma | CPU | GPU | libs nativas | observações |
+|---|---|---|---|---|
+| Windows x64 | torch CPU / `lz77_cpu.dll` | CUDA 13.x (DLLs atuais, `sm_86` default) | `.dll` | **completo hoje**; precisa driver NVIDIA e `cudart` (redist) no PATH ou empacotado |
+| Windows ARM64 | C++ compila | sem CUDA (driver/Xe?) | `.dll` (ARM) | caminho CPU nativo portável; torch ARM disponível |
+| Linux x64 | torch CPU / `lz77_cpu.so` | CUDA (nvcc + CCCL) | `.so` | `tools/build_native_unix.sh`; CI ubuntu valida CPU; CUDA em runner com nvcc |
+| macOS Intel/ARM | torch CPU / `lz77_cpu.dylib` | **sem CUDA**; MPS opcional | `.dylib` (universal) | precisa validar kernels torch em MPS; propagandas de GPU desabilitadas |
+| Linux ARM64 | torch CPU / `lz77_cpu.so` | CUDA em Grace/Jetson | `.so` | cross-compile ou runner ARM |
+
+### 3.2 Como gerar/entregar binários
+
+- **Já feito (Windows)**: 5 DLLs nativas + Python. Scripts em `tools/build_*.ps1`;
+  `native/*.dll` ignoradas pelo git.
+- **Unix (esqueleto pronto)**: `tools/build_native_unix.sh` compila
+  `lz77_cpu.{so,dylib}` sempre e os módulos CUDA se `nvcc` existir (precisa
+  `CUDA_HOME`/`CCCL_INC`; `lz77_native`/`deflate_pack` usam CUB/CCCL).
+  Já validado sintaticamente em WSL (`bash -n`); falta runner com compilador
+  (o WSL local não tem `g++`/`nvcc`).
+- **CI**: `.github/workflows/ci.yml` roda em `windows-latest`,
+  `ubuntu-latest`, `macos-latest`, compila o `lz77_cpu` nativo, roda as 5
+  suítes e publica os artefatos nativos (`native/*.dll|so|dylib`). Para
+  releases com GPU, adicionar job em container/runner CUDA.
+- **Distribuição Python**: `requirements.txt` + wheel/pacote. Um
+  `pyproject.toml` simples (`entry_points: gpurar = gpurar.cli:main`) permite
+  `pip install .` e o comando `gpurar`; para incluir as libs nativas, copiá-las
+  para dentro do pacote (ou manter `native/` ao lado do pacote e ajustar
+  `_libpath.py` para procurar também em `site-packages/native`).
+- **Binário único**: evitar PyInstaller/Nuitka com torch+CUDA (centenas de MB
+  a ~2 GB, extração lenta, antivírus). Se o objetivo é binário único real,
+  extrair o **núcleo nativo C++/CUDA** com API C e expor via CLI nativa
+  (Rust/C++) sem Python; distribuir como `.exe` + `.dll` (Windows), AppImage
+  (Linux), `.dmg`/`.app` (macOS, CPU/MPS).
+- **Instalador Windows**: Inno Setup/WiX com `gpurar.exe` (ou Python embutido
+  `python.exe` + venv) + DLLs; para GPU, exigir driver CUDA e opcionalmente
+  empacotar `cudart64_13.dll` (já usado nos tools).
+
+## 4. CLI e GUI
+
+### 4.1 CLI atual (depois da refatoração)
+
+- `python -m gpurar compress <arquivo> [-o saida] [--device auto|cpu|cuda]
+  [--chunk-mib 1] [--streams K]`
+- `python -m gpurar decompress <arquivo.gpurar> [...]`
+- `python -m gpurar bench ...`
+- `python -m gpurar gui [--check]`
+- Imports pesados preguiçosos: `--help` em **102 ms [medido]** (era 1922 ms);
+  `gui --check` em 207 ms; `import gpurar.gui` em 67 ms.
+- Próximos passos: subcomandos `zip`/`unzip` e `deflate`/`inflate` com as
+  opções do encoder (`--parsing otimo`, `--podar`, `--iteracoes`, `--workers`),
+  modo `--json`/`--quiet`, protocolo `--stdio` para GUI (linhas JSON de
+  progresso/resultado), e `gpurar daemon` para reutilizar contexto CUDA/torch.
+
+### 4.2 GUI atual
+
+- `gpurar/gui.py` (tkinter, biblioteca padrão): comprimir/descomprimir
+  `.gpurar`, escolher entrada/saída, dispositivo, streams, chunk, log e
+  cancelar. **Não importa torch**: chama `python -m gpurar compress|decompress`
+  em subprocesso e lê o stdout em thread.
+- Consumo do CLI via subprocesso = isolamento de falhas/memória e startup
+  rápido; o custo é o startup Python+torch no subprocesso (~2 s) e a ausência
+  de progresso incremental. O daemon resolve ambos.
+
+### 4.3 Avaliação de stacks (performance + custo)
+
+Medições de startup nesta máquina **[medido]** (mediana de 5–10 execuções):
+
+| processo | startup |
+|---|---|
+| Python 3.14 vazio | **48,5 ms** |
+| `import numpy` | **139 ms** |
+| `import tkinter` | **70,5 ms** |
+| `import torch` | **1963 ms** |
+| CLI `gpurar --help` (depois de lazy imports) | **102 ms** |
+| GUI `gpurar gui --check` | **207 ms** |
+| Node.js vazio | **51 ms** |
+| Rust vazio (binário 124 KB) | **6,7 ms** |
+
+Comparação de stacks para CLI e GUI:
+
+| stack | startup típico | pacote/RAM | integração com o núcleo | veredito |
+|---|---|---|---|---|
+| **Python CLI (atual, lazy)** | 50 ms sem torch; ~2 s com torch | venv ~0,3–3 GB (torch) | direta (mesmo processo) | **melhor custo-benefício hoje**; ótimo para dev/benchmark; pesado para usuário final |
+| **Rust/C++ CLI nativo** (dlopen/API C nas DLLs) | **~5–15 ms** | 0,1–5 MB | requer núcleo nativo (C++/CUDA), sem torch | **mais performático** para produto final (startup e memória); esforço alto até extrair alg2/Deflate CPU nativo |
+| Go CLI | ~5–10 ms [estimado] | ~2–5 MB | via cgo/dlopen | bom, mas ecossistema GPU/CUDA mais pobre que Rust/C++ |
+| .NET CLI (AOT) | ~20–50 ms [estimado] | ~15–30 MB | P/Invoke nas DLLs | bom no Windows, custo maior em Linux/macOS |
+| **Electron** (GUI) | ~150–400 ms [estimado] | 100–250 MB RAM; >100 MB | Node + IPC | pior relação peso/RAM; só se já houver app web |
+| **Tauri** (Rust + WebView2/WebKit) | ~80–250 ms [estimado] | ~5–15 MB; WebView do SO | Rust chama API C/DLLs ou CLI | **melhor GUI “de produto”** (leve, rápida, cross-platform); exige toolchain Rust/web |
+| **Qt nativo (C++)** | ~30–100 ms [estimado] | ~15–40 MB | direta (C++/DLLs) | **mais performático** e maduro; maior custo de UI |
+| **PySide6/PyQt6** | ~250–500 ms [estimado] | ~80–200 MB | Python direto | conveniente, mas carrega Qt + Python; pesado para distribuir |
+| **tkinter** (atual) | **~70 ms de import; 207 ms no check** | embutido no Python (~poucos MB) | via subprocesso CLI | **mais leve e rápido para começar**, visual básico; ótima GUI fina |
+| GUI web local (servidor + browser) | ~2 s (servidor com torch) | browser já aberto | HTTP/JSON-RPC | zero instalação de UI; bom para uso técnico |
+
+Para **throughput de arquivos grandes**, todos empatam: o custo dominante é o
+núcleo (CUDA/C++) — a diferença de stack aparece em **startup, memória e
+tamanho do pacote**, decisiva em arquivos pequenos/uso interativo.
+
+**Recomendação por perfil**:
+- Uso técnico/desenvolvimento: **Python CLI + tkinter atual** (já funciona,
+  zero dependência extra, 102–207 ms de startup sem torch).
+- Produto desktop: **CLI nativa em Rust** + **GUI Tauri** (ou Qt nativo se
+  quiser máximo desempenho e equipe C++), ambos falando com um **daemon/API
+  local** ou diretamente com as DLLs nativas; macOS sem CUDA usando núcleo
+  CPU (e MPS opcional).
+- Se a prioridade for Windows apenas: .NET/WinUI ou C++/Qt com as DLLs atuais
+  é o caminho mais curto para um `.exe` nativo.
+
+## 5. Roadmap sugerido
+
+**Fase 0 — agora** (barato, feito nesta rodada)
+- CLI com imports preguiçosos, subcomando `gui`, GUI tkinter fina consumindo
+  o CLI; `_libpath` portátil; `build_native_unix.sh`; CI matriz 3 SOs;
+  `requirements.txt`; esta análise.
+
+**Fase 1 — distribuição Python utilizável** (1–2 semanas)
+- `pyproject.toml` + wheel/editable install, entry point `gpurar`;
+  subcomandos `zip/unzip` e `deflate/inflate` com `--parsing/--podar/
+  --workers`; `--json`; incluir DLLs no pacote; testar em CI CPU; publicar
+  artefatos por SO; instalador Windows (Inno Setup) da versão Python+venv.
+
+**Fase 2 — GUI de produto e daemon** (2–4 semanas)
+- `gpurar daemon` (JSON-RPC local) com progresso incremental e reuso de
+  CUDA/torch; migrar a GUI tkinter para Tauri (ou Qt) falando com o daemon;
+  fila de arquivos, ZIP, perfis e histórico.
+
+**Fase 3 — núcleo nativo portátil, binários leves** (4–8 semanas)
+- Portar alg2 (BWT/MTF/RLE/Huffman) e o caminho CPU do Deflate para C++/CUDA
+  puro; API C estável; CLI nativa Rust/C++ (~5–15 ms de startup, poucos MB);
+  builds Windows/Linux/macOS (+ CUDA em Linux/Windows) via CI; macOS CPU e
+  MPS opcional; testes de fuzz/zip bombs e fuzzing do inflate.
+
+## 6. Arquivos relacionados
+
+- CLI: `gpurar/cli.py`; GUI: `gpurar/gui.py`; libs portáteis:
+  `gpurar/_libpath.py`; build Unix: `tools/build_native_unix.sh`; CI:
+  `.github/workflows/ci.yml`.
+- Resultados que embasam os números: `docs/resultados.md`, `results/*.txt|csv`.

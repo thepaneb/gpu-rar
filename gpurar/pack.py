@@ -26,7 +26,9 @@ __all__ = [
     "pack_block",
 ]
 
-_DLL = Path(__file__).resolve().parent.parent / "native" / "deflate_pack.dll"
+from ._libpath import caminho_nativo
+
+_DLL = caminho_nativo("deflate_pack")
 _lib = None
 _erro: str | None = None
 _carregado = False

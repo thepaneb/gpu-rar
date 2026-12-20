@@ -15,7 +15,9 @@ import numpy as np
 
 __all__ = ["disponivel", "motivo_indisponivel", "inflate_batch", "inflate_batch_blob"]
 
-_DLL = Path(__file__).resolve().parent.parent / "native" / "inflate_native.dll"
+from ._libpath import caminho_nativo
+
+_DLL = caminho_nativo("inflate_native")
 _lib = None
 _erro: str | None = None
 _carregado = False

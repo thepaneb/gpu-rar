@@ -1,0 +1,68 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  testes:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python-version: ["3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Instalar dependências Python
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install numpy brotli
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            python -m pip install torch
+          else
+            python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+          fi
+      - name: Compilar nativos (Windows, MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $inst "VC\Auxiliary\Build\vcvars64.bat"
+          powershell -ExecutionPolicy Bypass -File tools/build_lz77_cpu.ps1 -Vcvars $vcvars
+      - name: Compilar nativos (Linux/macOS, CPU)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: bash tools/build_native_unix.sh
+      - name: Testes
+        shell: bash
+        run: |
+          python tests/test_roundtrip.py
+          python tests/test_arquivo.py
+          python tests/test_mtf_par.py
+          python tests/test_native.py
+          python tests/test_zip_deflate.py
+      - name: Smoke CLI/GUI
+        shell: bash
+        run: |
+          python -m gpurar --help
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            echo "gui --check pulado no Linux headless"
+          else
+            python -m gpurar gui --check
+          fi
+      - name: Artefatos nativos
+        uses: actions/upload-artifact@v4
+        with:
+          name: nativos-${{ matrix.os }}
+          path: |
+            native/*.dll
+            native/*.so
+            native/*.dylib
+          if-no-files-found: ignore

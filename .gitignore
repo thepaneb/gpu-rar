@@ -7,6 +7,8 @@ tools/*.dll
 tools/*.obj
 tools/*.pdb
 native/*.dll
+native/*.so
+native/*.dylib
 native/*.lib
 native/*.exp
 native/*.pdb

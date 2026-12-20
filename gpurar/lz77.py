@@ -15,7 +15,9 @@ import numpy as np
 
 __all__ = ["disponivel", "motivo_indisponivel", "lz77_greedy_cuda", "pareto_cuda"]
 
-_DLL = Path(__file__).resolve().parent.parent / "native" / "lz77_native.dll"
+from ._libpath import caminho_nativo
+
+_DLL = caminho_nativo("lz77_native")
 _lib = None
 _erro: str | None = None
 _carregado = False

@@ -13,7 +13,9 @@ from pathlib import Path
 
 __all__ = ["disponivel", "motivo_indisponivel", "rans_compress", "rans_decompress", "TAMANHO_MIN"]
 
-_DLL = Path(__file__).resolve().parent.parent / "native" / "rans_native.dll"
+from ._libpath import caminho_nativo
+
+_DLL = caminho_nativo("rans_native")
 _lib = None
 _erro: str | None = None
 _carregado = False
