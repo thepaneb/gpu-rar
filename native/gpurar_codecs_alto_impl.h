@@ -191,7 +191,7 @@ std::vector<uint8_t> codec_lzma_enc(const uint8_t* in, size_t n, int nivel) {
 }
 
 std::vector<uint8_t> codec_lzma_dec(const uint8_t* p, size_t len, uint64_t expected) {
-    if (expected > GPURAR_MAX_CHUNK) throw std::runtime_error("LZMA: saida grande demais");
+    if (expected > GPURAR_MAX_SAIDA_PADRAO) throw std::runtime_error("LZMA: saida grande demais");
     if (len < 13) throw std::runtime_error("LZMA: payload truncado (header LZMA-alone)");
     CLzmaProps lp;
     if (LzmaProps_Decode(&lp, p, 5) != SZ_OK)
@@ -393,7 +393,7 @@ std::vector<uint8_t> codec_lzma2_enc(const uint8_t* in, size_t n, int nivel) {
 }
 
 std::vector<uint8_t> codec_lzma2_dec(const uint8_t* p, size_t len, uint64_t expected) {
-    if (expected > GPURAR_MAX_CHUNK) throw std::runtime_error("LZMA2/xz: saida grande demais");
+    if (expected > GPURAR_MAX_SAIDA_PADRAO) throw std::runtime_error("LZMA2/xz: saida grande demais");
     if (len < 12 + 8 + 12) throw std::runtime_error("LZMA2/xz: payload truncado");
     gpurar_7z_init_tables();
     static const uint8_t magic[6] = { 0xFD, '7', 'z', 'X', 'Z', 0 };
@@ -726,8 +726,8 @@ std::vector<uint8_t> codec_zpaq_enc(const uint8_t* in, size_t n, int nivel) {
     return out;
 }
 
-std::vector<uint8_t> codec_zpaq_dec(const uint8_t* p, size_t len, uint64_t expected) {
-    if (expected > GPURAR_MAX_CHUNK) throw std::runtime_error("ZPAQ: saida grande demais");
+std::vector<uint8_t> codec_zpaq_dec_limit(const uint8_t* p, size_t len, uint64_t max_out) {
+    if (max_out > GPURAR_MAX_SAIDA_PADRAO) max_out = GPURAR_MAX_SAIDA_PADRAO;
     if (len < sizeof(kGpurarZpaqTag) ||
         std::memcmp(p, kGpurarZpaqTag, sizeof(kGpurarZpaqTag)) != 0)
         throw std::runtime_error("ZPAQ: payload vazio/truncado ou assinatura de bloco ausente");
@@ -736,10 +736,10 @@ std::vector<uint8_t> codec_zpaq_dec(const uint8_t* p, size_t len, uint64_t expec
     r.len = len;
     r.pos = 0;
     std::vector<uint8_t> out;
-    out.reserve((size_t)expected);
+    out.reserve((size_t)std::min<uint64_t>(max_out, 1u << 20));
     GpurarZpaqWriter w;
     w.out = &out;
-    w.limit = (size_t)expected;
+    w.limit = (size_t)max_out;
     libzpaq::Decompresser d;
     d.setInput(&r);
     libzpaq::SHA1 sha1;
@@ -778,6 +778,12 @@ std::vector<uint8_t> codec_zpaq_dec(const uint8_t* p, size_t len, uint64_t expec
         }
     }
     if (!anySeg) throw std::runtime_error("ZPAQ: nenhum segmento encontrado");
+    return out;
+}
+
+std::vector<uint8_t> codec_zpaq_dec(const uint8_t* p, size_t len, uint64_t expected) {
+    if (expected > GPURAR_MAX_CHUNK) throw std::runtime_error("ZPAQ: saida grande demais");
+    std::vector<uint8_t> out = codec_zpaq_dec_limit(p, len, expected);
     if (out.size() != (size_t)expected)
         throw std::runtime_error("ZPAQ: descompressao falhou ou tamanho nao confere");
     return out;

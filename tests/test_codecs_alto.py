@@ -209,8 +209,11 @@ def main() -> int:
               f"codec {cid} {nome}: implementado, faixa A, gpu=0, niveis {nmin}..{nmax}, filtros 0xF")
     inf = CodecInfo()
     lib.gpurar_core_codec_info_por_id(28, ctypes.byref(inf))
-    checa(inf.implementado == 0 and campo(inf.nome) == "lzh",
-          "lzh (28): ainda pendente (Onda 4)")
+    checa(inf.implementado == 1 and campo(inf.nome) == "lzh" and
+          inf.faixa == ord("A") and inf.gpu == 0 and
+          inf.nivel_min == 0 and inf.nivel_max == 0 and inf.filtros == 0xF and
+          lib.gpurar_core_codec_id_por_nome(b"lzh") == 28,
+          "lzh (28): implementado na Onda 4 (faixa A, gpu=0, sem niveis, filtros 0xF)")
 
     rng = random.Random(20261223)
     texto = (b"gpu-rar Fase 6 Onda 3: Brotli LZMA LZMA2/xz bzip2 PPMd ZPAQ alto razao! " * 40 +
@@ -502,9 +505,8 @@ def main() -> int:
         jc = {}
     por_nome = {c["nome"]: c for c in jc.get("codecs", [])}
     checa(rc == 0 and all(por_nome.get(n, {}).get("implementado") is True
-                          for n in ("brotli", "lzma", "lzma2", "bzip2", "ppmd", "zpaq")) and
-          por_nome.get("lzh", {}).get("estado") == "planejado",
-          "codecs --json: Onda 3 implementada; lzh pendente (Onda 4)")
+                          for n in ("brotli", "lzma", "lzma2", "bzip2", "ppmd", "zpaq", "lzh")),
+          "codecs --json: Onda 3 + lzh (Onda 4) implementados")
 
     with tempfile.TemporaryDirectory(prefix="gpurar_alto_") as td:
         d = Path(td)
@@ -554,7 +556,7 @@ def main() -> int:
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "bzip2", "--nivel", "10", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "ppmd", "--nivel", "6", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "zpaq", "--nivel", "6", "--json"], "aceita n"),
-            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzh", "--json"], "implementado"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzh", "--nivel", "1", "--json"], "aceita n"),
             (["codec", "compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzma2", "--frame", "--json"], "frame"),
         ):
             rc, j, _ = rodar_json(argv)

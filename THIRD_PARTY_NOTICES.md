@@ -1,7 +1,7 @@
 # Avisos de terceiros
 
 Este arquivo registra código e bibliotecas de terceiros eventualmente
-distribuídos com o gpu-rar. Atualizado em **2026-12-21** (Fase 6, Ondas 2 e 3).
+distribuídos com o gpu-rar. Atualizado em **2026-12-21** (Fase 6, Ondas 2, 3 e 4).
 
 ## Código de terceiros vendorizado
 
@@ -17,6 +17,7 @@ distribuídos com o gpu-rar. Atualizado em **2026-12-21** (Fase 6, Ondas 2 e 3).
 | **LZMA SDK / 7-Zip C** | 24.09 | `native/third_party/lzma/*.h` e fontes C selecionados (`LzmaEnc.c`, `LzmaDec.c`, `Lzma2Enc.c`, `Lzma2Dec.c`, `LzFind*.c`, `Ppmd8*.c`, `7zCrc*.c`, `XzCrc64*.c`, `Sha256*.c`, `Bra.c`, `Bra86.c`, `Delta.c`, `CpuArch.c`) | Domínio público (cabeçalhos de Igor Pavlov/Shkarin; ver cada arquivo) | https://github.com/ip7z/7zip |
 | **bzip2** | 1.0.8 | `native/third_party/bzip2/blocksort.c`, `bz_huffman.c` (renomeado de `huffman.c`), `crctable.c`, `randtable.c`, `compress.c`, `decompress.c`, `bzlib.c`, headers, `LICENSE` | BSD-like bzip2 (texto preservado em `LICENSE`) | https://github.com/libarchive/bzip2 |
 | **libzpaq / ZPAQ** | 7.15 (`libzpaq.h` 7.12) | `native/third_party/zpaq/libzpaq.cpp`, `libzpaq.h`, `COPYING` | Unlicense/domínio público; `divsufsort` embutido é MIT (ver `COPYING` e cabeçalho) | https://github.com/zpaq/zpaq |
+| **lhasa** (liblhasa) | 0.4.0 (tag `v0.4.0`) | `native/third_party/lhasa/lib/**`, `COPYING` | ISC (texto preservado em `COPYING`) | https://github.com/fragglet/lhasa |
 
 Detalhes de integração:
 
@@ -125,6 +126,18 @@ Detalhes de integração:
   (inclusive com corpo total > 64 KiB). Oferece o codec ZPAQ (ID 23, níveis
   1..5, 0=3, bloco ZPAQ nível 2, `compressBlock`/`Decompresser`).
 
+- **lhasa 0.4.0**: Copyright (c) 2011, 2012 Simon Howard; `COPYING` (ISC)
+  preservado. Vendorizados sem alterações os fontes C de `lib/` (parsers de
+  cabeçalho LHA level 0..3, leitor básico, decoders `-lh0-..-lh7-`, `-lhx-`,
+  `-lk7-`, `-lz4-`, `-lz5-`, `-lzs-`, `-pm0-..-pm2-`, CRC16 e
+  `lha_arch_unix.c`/`lha_arch_win32.c`), compilados como C. Usado pelo codec
+  LZH/LHA (ID 28) e pelo contêiner standalone `lzh` em
+  `native/gpurar_codecs_onda4_impl.h`; o wrapper pré-valida o cabeçalho (sem
+  SFX/lixo inicial), exige um único arquivo regular, valida tamanho e CRC16 do
+  decoder e rejeita múltiplos arquivos/bytes extras não-padding (aceita o
+  terminador NUL padrão do LHA e padding 0x1A de arquivos PMarc). O
+  codificador LH5/LH0 é implementação própria (sem código do lhasa).
+
 ## Implementações próprias (sem código de terceiros copiado)
 
 - Onda 0: RLE PackBits, LZSS, LZW, LZRW1-like, LZP, Huffman canônico estático,
@@ -144,6 +157,13 @@ Detalhes de integração:
   Brotli, LZMA, LZMA2, bzip2, PPMd e ZPAQ), container `.xz` próprio
   (header/bloco/index/footer/checksums) e header interno do PPMd; os
   algoritmos são os fontes vendorizados acima.
+- Onda 4: `native/gpurar_codecs_onda4_impl.h` e
+  `native/gpurar_container_api.h` (encoder LZH/LHA `-lh5-` com
+  fallback `-lh0-`, decoder `-lh5-` próprio de fixtures e
+  contêineres standalone, encoder/decoder `.Z`/LZW compress, wrapper
+  gzip RFC 1952 e API C de contêineres) e `native/cli_rust/src/main.rs`
+  (comandos `container`, `tar`/`untar` ustar e leitura ZIP métodos
+  12/14/93); `gpurar/zipmod.py` lê os mesmos métodos extras.
 - Nenhum código GPL/AGPL/CDDL foi copiado para o núcleo ou para os binários.
 
 ## Ferramentas usadas apenas em testes/desenvolvimento (não distribuídas)
@@ -166,11 +186,12 @@ Detalhes de integração:
   quando houver, serão registradas aqui com versão, licença, URL e arquivo de
   origem.
 
-## Licenças dos codecs planejados (referência; ver `docs/codecs-livres.md`)
+## Licenças dos codecs e formatos (referência; ver `docs/codecs-livres.md`)
 
 Para as próximas ondas, a estratégia híbrida aprovada é vendorizar apenas sob
 licenças permissivas (MIT/BSD/ISC/Apache-2.0/domínio público) em módulo
 separado, com avisos preservados; nenhum código GPL/AGPL entra no núcleo ou nos
-binários. Ondas 2 e 3 já entregaram Zstd/LZFSE/LZVN/Density/LZHAM/Lizard
-20..49 e Brotli/LZMA/LZMA2/bzip2/PPMd/ZPAQ; as ondas seguintes (legado,
-contêineres e produto) seguirão a mesma estratégia.
+binários. Ondas 2, 3 e 4 entregaram Zstd/LZFSE/LZVN/Density/LZHAM/Lizard
+20..49, Brotli/LZMA/LZMA2/bzip2/PPMd/ZPAQ e lhasa (LZH/LHA, ISC), além dos
+contêineres/legados próprios; as ondas seguintes (produto/hardening) seguem a
+mesma estratégia.

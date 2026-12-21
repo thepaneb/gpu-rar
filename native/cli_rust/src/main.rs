@@ -86,6 +86,15 @@ type FnFrameComp = unsafe extern "C" fn(
 type FnFrameDecomp = unsafe extern "C" fn(
     i32, *const u8, u64, u64, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
 ) -> i32;
+type FnContainerDetectar = unsafe extern "C" fn(*const u8, u64) -> i32;
+type FnContainerIdPorNome = unsafe extern "C" fn(*const c_char) -> i32;
+type FnContainerNome = unsafe extern "C" fn(i32) -> *const c_char;
+type FnContainerComp = unsafe extern "C" fn(
+    i32, *const u8, u64, i32, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+) -> i32;
+type FnContainerDecomp = unsafe extern "C" fn(
+    i32, *const u8, u64, u64, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+) -> i32;
 
 #[repr(C)]
 struct CodecInfo {
@@ -140,6 +149,11 @@ struct Core {
     codec_decomp: FnCodecDecomp,
     frame_comp: FnFrameComp,
     frame_decomp: FnFrameDecomp,
+    cont_detectar: FnContainerDetectar,
+    cont_id_por_nome: FnContainerIdPorNome,
+    cont_nome: FnContainerNome,
+    cont_comp: FnContainerComp,
+    cont_decomp: FnContainerDecomp,
     crc: FnCrc,
     free: FnFree,
     erro: FnErro,
@@ -386,6 +400,16 @@ impl Core {
                 modulo, "gpurar_core_codec_frame_comprimir", dll)?);
             let frame_decomp: FnFrameDecomp = std::mem::transmute(resolve(
                 modulo, "gpurar_core_codec_frame_descomprimir", dll)?);
+            let cont_detectar: FnContainerDetectar = std::mem::transmute(resolve(
+                modulo, "gpurar_core_container_detectar", dll)?);
+            let cont_id_por_nome: FnContainerIdPorNome = std::mem::transmute(resolve(
+                modulo, "gpurar_core_container_id_por_nome", dll)?);
+            let cont_nome: FnContainerNome = std::mem::transmute(resolve(
+                modulo, "gpurar_core_container_nome", dll)?);
+            let cont_comp: FnContainerComp = std::mem::transmute(resolve(
+                modulo, "gpurar_core_container_comprimir", dll)?);
+            let cont_decomp: FnContainerDecomp = std::mem::transmute(resolve(
+                modulo, "gpurar_core_container_descomprimir", dll)?);
             let crc: FnCrc = std::mem::transmute(resolve(modulo, "gpurar_core_crc32", dll)?);
             let free: FnFree = std::mem::transmute(resolve(modulo, "gpurar_core_free", dll)?);
             let erro: FnErro = std::mem::transmute(resolve(modulo, "gpurar_core_ultimo_erro", dll)?);
@@ -393,6 +417,7 @@ impl Core {
             Ok(Core { comp_ex, decomp, def_comp, def_decomp, codec_total,
                       codec_info_indice, codec_info_id, codec_id_por_nome,
                       codec_comp, codec_decomp, frame_comp, frame_decomp,
+                      cont_detectar, cont_id_por_nome, cont_nome, cont_comp, cont_decomp,
                       crc, free, erro, ver })
         }
     }
@@ -517,6 +542,48 @@ impl Core {
         Ok(self.pegar(ptr, len))
     }
 
+    fn container_detectar(&self, dados: &[u8]) -> i32 {
+        unsafe { (self.cont_detectar)(dados.as_ptr(), dados.len() as u64) }
+    }
+
+    fn container_id_por_nome(&self, nome: &str) -> i32 {
+        let c = match CString::new(nome) { Ok(c) => c, Err(_) => return -1 };
+        unsafe { (self.cont_id_por_nome)(c.as_ptr()) }
+    }
+
+    fn container_nome(&self, id: i32) -> String {
+        unsafe {
+            let p = (self.cont_nome)(id);
+            if p.is_null() { "?".to_string() } else { CStr::from_ptr(p).to_string_lossy().to_string() }
+        }
+    }
+
+    fn container_comprimir(&self, id: i32, dados: &[u8], nivel: i32,
+                           progresso: bool) -> Result<Vec<u8>, String> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
+        let rc = unsafe {
+            (self.cont_comp)(id, dados.as_ptr(), dados.len() as u64, nivel, cb,
+                             std::ptr::null_mut(), &mut ptr, &mut len)
+        };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(self.pegar(ptr, len))
+    }
+
+    fn container_descomprimir(&self, id: i32, dados: &[u8], limite: u64,
+                              progresso: bool) -> Result<Vec<u8>, String> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
+        let rc = unsafe {
+            (self.cont_decomp)(id, dados.as_ptr(), dados.len() as u64, limite, cb,
+                               std::ptr::null_mut(), &mut ptr, &mut len)
+        };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(self.pegar(ptr, len))
+    }
+
     fn crc32(&self, dados: &[u8]) -> u32 {
         unsafe { (self.crc)(dados.as_ptr(), dados.len() as u64) }
     }
@@ -586,11 +653,16 @@ Uso:
   gpurar-native inflate <entrada> [-o saida] [--motor auto|cpu|cuda] [--limite-mib N] [--json]
   gpurar-native zip <arquivos...> [-o saida.zip] [--metodo auto|deflate|stored] [--chunk-mib N] [--parsing guloso|otimo] [--podar N] [--iteracoes N] [--workers N] [--motor auto|cpu|cuda] [--json]
   gpurar-native unzip <arquivo.zip> [-o pasta] [--motor auto|cpu|cuda] [--limite-mib N] [--json]
+  gpurar-native container <compress|decompress> <entrada> [-o saida] [--formato auto|gzip|bz2|xz|lzma|zst|br|lz4|lzfse|z|zpaq|lzh] [--nivel N] [--limite-mib N] [--json]
+  gpurar-native tar <arquivos...> [-o saida.tar[.gz|.bz2|.xz|.zst|.br|.lz4|.lzfse|.lzma]] [--formato auto|tar|gzip|bz2|xz|lzma|zst|br|lz4|lzfse] [--nivel N] [--json]
+  gpurar-native untar <arquivo.tar[.gz|.bz2|.xz|.zst|.br|.lz4|.lzfse|.lzma]> [-o pasta] [--formato auto|tar|gzip|bz2|xz|lzma|zst|br|lz4|lzfse] [--limite-mib N] [--json]
 
 Comandos:
   compress/decompress  formato .gpurar (alg 2 = bwt+mtf+rle+huf, padrão)
   deflate/inflate      Deflate cru (RFC 1951), compatível com zlib
   zip/unzip            contêiner ZIP com o Deflate nativo
+  container            formatos standalone (.gz/.bz2/.xz/.lzma/.zst/.br/.lz4/.lzfse/.Z/.zpaq/.lzh)
+  tar/untar            arquivos tar (ustar) com ou sem compressao (gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse)
   codecs               lista o catálogo de codecs/IDs do .gpurar (disponíveis e planejados)
 
 Opções:
@@ -612,8 +684,10 @@ Opções:
                            deflate/zip >=16 MiB e unzip em lote >=8 MiB com
                            >=64 entradas pequenas; inflate stream única é CPU)
   --frame                (so com 'codec') usa frame padrao LZ4/Snappy em vez do payload interno
+  --formato <nome|auto>  formato dos comandos container/tar/untar (default auto:
+                           extensao no compress; magic/extensao no decompress)
   --progresso            emite eventos JSON de progresso no stderr
-                           (compress/decompress/deflate/inflate/zip/unzip)
+                           (compress/decompress/deflate/inflate/zip/unzip/container)
   --limite-mib <N>       limite de expansão em MiB para decompress/inflate/
                            unzip (default 1024; protege contra zip bombs)
   --json                 imprime uma linha JSON com o resultado
@@ -639,6 +713,7 @@ struct Args {
     workers: i32,
     limite_mib: u64,
     frame: bool,
+    formato: String,
     progresso: bool,
     json: bool,
 }
@@ -657,7 +732,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         return Err("__version__".to_string());
     }
     let comando = argv[0].clone();
-    if !matches!(comando.as_str(), "compress" | "decompress" | "deflate" | "inflate" | "zip" | "unzip" | "codecs" | "codec") {
+    if !matches!(comando.as_str(), "compress" | "decompress" | "deflate" | "inflate" | "zip" |
+                 "unzip" | "codecs" | "codec" | "container" | "tar" | "untar") {
         return Err(format!("comando desconhecido: {comando} (use --help)"));
     }
     let mut pos: Vec<String> = Vec::new();
@@ -675,6 +751,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut workers: i32 = 0;
     let mut limite_mib: u64 = 1024;
     let mut frame = false;
+    let mut formato = "auto".to_string();
     let mut progresso = false;
     let mut json = false;
     let mut i = 1;
@@ -761,6 +838,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                 if limite_mib == 0 { return Err("limite-mib deve ser >= 1".to_string()); }
             }
             "--frame" => frame = true,
+            "--formato" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --formato".to_string()); }
+                formato = argv[i].clone();
+                if formato.is_empty() { return Err("formato vazio".to_string()); }
+            }
             "--progresso" => progresso = true,
             "--json" => json = true,
             a if a.starts_with('-') => return Err(format!("opção desconhecida: {a}")),
@@ -776,11 +859,22 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         }
     } else if comando == "zip" {
         if pos.is_empty() { return Err("informe ao menos um arquivo para o zip".to_string()); }
+    } else if comando == "container" {
+        if pos.len() != 2 || !matches!(pos[0].as_str(), "compress" | "decompress") {
+            return Err("uso: container <compress|decompress> <entrada> -o saida [--formato auto|gzip|bz2|xz|lzma|zst|br|lz4|lzfse|z|zpaq|lzh]".to_string());
+        }
+    } else if comando == "tar" {
+        if pos.is_empty() { return Err("informe ao menos um arquivo para o tar".to_string()); }
+    } else if comando == "untar" {
+        if pos.len() != 1 { return Err("informe exatamente um arquivo .tar para o untar".to_string()); }
     } else if pos.len() != 1 {
         return Err("informe exatamente um arquivo de entrada".to_string());
     }
     if frame && comando != "codec" {
         return Err("--frame so pode ser usado com o comando codec".to_string());
+    }
+    if formato != "auto" && !matches!(comando.as_str(), "container" | "tar" | "untar") {
+        return Err("--formato so pode ser usado com container/tar/untar".to_string());
     }
     if !(chunk_mib > 0.0) { return Err("chunk-mib deve ser > 0".to_string()); }
     if chunk_mib > 16.0 { return Err("chunk-mib deve ser <= 16 (limite do núcleo nativo)".to_string()); }
@@ -789,7 +883,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if workers < 0 { return Err("workers deve ser >= 0".to_string()); }
     Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, algoritmo_nome,
               nivel, filtro, metodo, motor, parsing, podar, iteracoes, workers,
-              limite_mib, frame, progresso, json })
+              limite_mib, frame, formato, progresso, json })
 }
 
 fn emitir_final(
@@ -808,6 +902,325 @@ fn emitir_final(
     } else {
         println!("{texto}");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Onda 4: contêineres standalone, .Z/gzip, ZIP métodos extras e tar+codecs
+// ---------------------------------------------------------------------------
+fn formato_por_extensao(caminho: &str) -> Option<&'static str> {
+    let base = Path::new(caminho).file_name()?.to_str()?.to_ascii_lowercase();
+    if base.ends_with(".tar.gz") || base.ends_with(".tgz") { return Some("gzip"); }
+    if base.ends_with(".tar.bz2") || base.ends_with(".tbz2") || base.ends_with(".tbz") { return Some("bzip2"); }
+    if base.ends_with(".tar.xz") || base.ends_with(".txz") { return Some("xz"); }
+    if base.ends_with(".tar.zst") || base.ends_with(".tzst") { return Some("zstd"); }
+    if base.ends_with(".tar.br") { return Some("brotli"); }
+    if base.ends_with(".tar.lz4") { return Some("lz4"); }
+    if base.ends_with(".tar.lzfse") { return Some("lzfse"); }
+    if base.ends_with(".tar.lzma") { return Some("lzma"); }
+    if base.ends_with(".tar.z") { return Some("z"); }
+    if base.ends_with(".tar") { return Some("tar"); }
+    let ext = Path::new(&base).extension()?.to_str()?;
+    match ext {
+        "gz" | "gzip" => Some("gzip"),
+        "bz2" | "bzip2" => Some("bzip2"),
+        "xz" => Some("xz"),
+        "lzma" => Some("lzma"),
+        "zst" | "zstd" => Some("zstd"),
+        "br" | "brotli" => Some("brotli"),
+        "lz4" => Some("lz4"),
+        "lzfse" => Some("lzfse"),
+        "z" => Some("z"),
+        "zpaq" => Some("zpaq"),
+        "lzh" | "lha" => Some("lzh"),
+        _ => None,
+    }
+}
+
+fn extensao_do_formato(nome: &str) -> &'static str {
+    let low = nome.to_ascii_lowercase();
+    match low.as_str() {
+        "gzip" | "gz" => "gz",
+        "bzip2" | "bz2" => "bz2",
+        "xz" => "xz",
+        "lzma" => "lzma",
+        "zstd" | "zst" => "zst",
+        "brotli" | "br" => "br",
+        "lz4" => "lz4",
+        "lzfse" => "lzfse",
+        "z" | "compress" | "lzwz" => "Z",
+        "zpaq" => "zpaq",
+        "lzh" | "lha" => "lzh",
+        _ => "bin",
+    }
+}
+
+fn resolver_container_compress(core: &Core, formato: &str, saida: &str) -> Result<(i32, String), String> {
+    let nome = if formato == "auto" {
+        formato_por_extensao(saida).ok_or_else(||
+            "com --formato auto informe -o/--saida com extensao conhecida (ou use --formato gzip|bz2|xz|lzma|zst|br|lz4|lzfse|z|zpaq|lzh)".to_string())?
+    } else {
+        formato
+    };
+    if nome == "tar" {
+        return Err("formato tar pertence ao comando tar/untar (nao ao container)".to_string());
+    }
+    let id = core.container_id_por_nome(nome);
+    if id < 0 {
+        return Err(format!("formato de container desconhecido: {nome}"));
+    }
+    let canon = core.container_nome(id);
+    Ok((id, canon))
+}
+
+fn resolver_container_decompress(core: &Core, formato: &str, entrada: &str, dados: &[u8]) -> Result<(i32, String), String> {
+    if formato == "auto" {
+        let mut id = core.container_detectar(dados);
+        if id < 0 {
+            if let Some(nome) = formato_por_extensao(entrada) {
+                if nome != "tar" { id = core.container_id_por_nome(nome); }
+            }
+        }
+        if id < 0 {
+            return Err("formato nao reconhecido pelo magic/extensao (use --formato gzip|bz2|xz|lzma|zst|br|lz4|lzfse|z|zpaq|lzh)".to_string());
+        }
+        return Ok((id, core.container_nome(id)));
+    }
+    if formato == "tar" {
+        return Err("formato tar pertence ao comando tar/untar (nao ao container)".to_string());
+    }
+    let id = core.container_id_por_nome(formato);
+    if id < 0 { return Err(format!("formato de container desconhecido: {formato}")); }
+    Ok((id, core.container_nome(id)))
+}
+
+fn caminho_saida_container_decompress(entrada: &str) -> PathBuf {
+    let p = Path::new(entrada);
+    let ext = p.extension().and_then(|e| e.to_str()).map(|s| s.to_ascii_lowercase());
+    if let Some(e) = ext {
+        if matches!(e.as_str(), "gz" | "gzip" | "bz2" | "bzip2" | "xz" | "lzma" | "zst" |
+                                 "zstd" | "br" | "brotli" | "lz4" | "lzfse" | "z" | "zpaq" |
+                                 "lzh" | "lha" | "tgz" | "tbz2" | "tbz" | "txz" | "tzst") {
+            return p.with_extension("");
+        }
+    }
+    PathBuf::from(format!("{entrada}.out"))
+}
+
+fn mini_payload_codec(id: i32, orig: usize, corpo: &[u8]) -> Vec<u8> {
+    let mut p = Vec::with_capacity(16 + corpo.len());
+    p.extend_from_slice(&[1u8, id as u8, 0, 0, 0, 0, 0, 0]);
+    p.extend_from_slice(&(orig as u64).to_le_bytes());
+    p.extend_from_slice(corpo);
+    p
+}
+
+fn decodificar_zip_metodo_extra(core: &Core, method: u16, comp: &[u8],
+                                usize_: usize) -> Result<Vec<u8>, String> {
+    match method {
+        12 => {
+            let p = mini_payload_codec(21, usize_, comp);
+            core.codec_descomprimir(21, &p, usize_ as u64, false)
+        }
+        93 => {
+            let p = mini_payload_codec(17, usize_, comp);
+            core.codec_descomprimir(17, &p, usize_ as u64, false)
+        }
+        14 => {
+            if comp.len() < 9 { return Err("entrada ZIP LZMA truncada".to_string()); }
+            let psz = u16::from_le_bytes([comp[2], comp[3]]) as usize;
+            if psz != 5 || 4 + psz >= comp.len() {
+                return Err("propriedades LZMA do ZIP invalidas".to_string());
+            }
+            let mut alone = Vec::with_capacity(13 + comp.len() - 4 - psz);
+            alone.extend_from_slice(&comp[4..4 + psz]);
+            alone.extend_from_slice(&[0xFFu8; 8]);
+            alone.extend_from_slice(&comp[4 + psz..]);
+            let p = mini_payload_codec(19, usize_, &alone);
+            core.codec_descomprimir(19, &p, usize_ as u64, false)
+        }
+        _ => Err(format!("metodo ZIP nao suportado ({method})")),
+    }
+}
+
+fn put_octal_tar(dst: &mut [u8], val: u64) -> Result<(), String> {
+    if dst.is_empty() { return Err("campo tar vazio".to_string()); }
+    let w = dst.len() - 1;
+    let s = format!("{:0width$o}", val, width = w);
+    if s.len() > w { return Err("valor grande demais para campo octal do tar".to_string()); }
+    dst[..s.len()].copy_from_slice(s.as_bytes());
+    dst[dst.len() - 1] = 0;
+    Ok(())
+}
+
+fn escrever_tar(entradas: &[String]) -> Result<(Vec<u8>, Vec<String>, u64), String> {
+    let mut buf: Vec<u8> = Vec::new();
+    let mut nomes: Vec<String> = Vec::new();
+    let mut total_orig: u64 = 0;
+    for ent in entradas {
+        let p = Path::new(ent);
+        let meta = fs::metadata(p).map_err(|e| format!("erro lendo metadados de {ent}: {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("tar: apenas arquivos regulares sao suportados (sem pastas/symlinks): {ent}"));
+        }
+        let nome = p.file_name().and_then(|n| n.to_str())
+            .ok_or_else(|| format!("nome invalido: {ent}"))?.to_string();
+        let nb = nome.as_bytes();
+        if nb.is_empty() || nb.len() > 100 { return Err(format!("nome grande demais para tar ustar: {nome}")); }
+        if nomes.contains(&nome) { return Err(format!("nome duplicado no tar: {nome}")); }
+        let dados = fs::read(p).map_err(|e| format!("erro lendo {ent}: {e}"))?;
+        if dados.len() as u64 >= (1u64 << 33) {
+            return Err(format!("arquivo grande demais para tar: {ent}"));
+        }
+        let mtime = meta.modified().ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs()).unwrap_or(0);
+        let mut hdr = [0u8; 512];
+        hdr[..nb.len()].copy_from_slice(nb);
+        put_octal_tar(&mut hdr[100..108], 0o644)?;
+        put_octal_tar(&mut hdr[108..116], 0)?;
+        put_octal_tar(&mut hdr[116..124], 0)?;
+        put_octal_tar(&mut hdr[124..136], dados.len() as u64)?;
+        put_octal_tar(&mut hdr[136..148], mtime)?;
+        hdr[156] = b'0';
+        hdr[257..263].copy_from_slice(b"ustar\0");
+        hdr[263..265].copy_from_slice(b"00");
+        for b in &mut hdr[148..156] { *b = b' '; }
+        let soma: u64 = hdr.iter().map(|&b| b as u64).sum();
+        let cs = format!("{:06o}\0 ", soma);
+        if cs.len() != 8 { return Err("checksum tar invalido".to_string()); }
+        hdr[148..156].copy_from_slice(cs.as_bytes());
+        buf.extend_from_slice(&hdr);
+        buf.extend_from_slice(&dados);
+        let pad = (512 - (dados.len() % 512)) % 512;
+        buf.resize(buf.len() + pad, 0);
+        total_orig += dados.len() as u64;
+        nomes.push(nome);
+    }
+    buf.resize(buf.len() + 1024, 0);
+    Ok((buf, nomes, total_orig))
+}
+
+fn parse_octal_tar(campo: &[u8]) -> Result<u64, String> {
+    let mut ini = 0usize;
+    let mut fim = campo.len();
+    while ini < fim && (campo[ini] == 0 || campo[ini] == b' ') { ini += 1; }
+    while fim > ini && (campo[fim - 1] == 0 || campo[fim - 1] == b' ') { fim -= 1; }
+    if ini == fim { return Ok(0); }
+    let s = std::str::from_utf8(&campo[ini..fim]).map_err(|_| "campo octal tar invalido".to_string())?;
+    u64::from_str_radix(s, 8).map_err(|_| format!("campo octal tar invalido: {s:?}"))
+}
+
+fn campo_cstr_tar(campo: &[u8]) -> String {
+    let fim = campo.iter().position(|&b| b == 0).unwrap_or(campo.len());
+    String::from_utf8_lossy(&campo[..fim]).to_string()
+}
+
+fn normalizar_caminho_tar(nome: &str) -> Result<String, String> {
+    if nome.contains('\\') || nome.contains(':') || nome.starts_with('/') {
+        return Err(format!("caminho inseguro no tar: {nome:?}"));
+    }
+    let mut s = nome;
+    while let Some(rest) = s.strip_prefix("./") { s = rest; }
+    while s.ends_with('/') { s = &s[..s.len() - 1]; }
+    if s.is_empty() || s == "." { return Ok(String::new()); }
+    let mut partes: Vec<&str> = Vec::new();
+    for seg in s.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err(format!("caminho inseguro no tar: {nome:?}"));
+        }
+        partes.push(seg);
+    }
+    Ok(partes.join("/"))
+}
+
+fn extrair_tar(tar: &[u8], out_dir: &Path, limite_bytes: u64) -> Result<(Vec<String>, u64), String> {
+    if tar.len() < 1024 || tar.len() % 512 != 0 {
+        return Err("tar invalido/truncado (tamanho nao multiplo de 512 ou sem blocos finais)".to_string());
+    }
+    fs::create_dir_all(out_dir).map_err(|e| format!("erro criando {}: {e}", out_dir.display()))?;
+    let mut arquivos: Vec<String> = Vec::new();
+    let mut total: u64 = 0;
+    let mut pos = 0usize;
+    let mut fim = false;
+    while pos + 512 <= tar.len() {
+        let hdr = &tar[pos..pos + 512];
+        if hdr.iter().all(|&b| b == 0) {
+            if pos + 1024 > tar.len() {
+                return Err("tar truncado (segundo bloco zero ausente)".to_string());
+            }
+            if tar[pos..].iter().any(|&b| b != 0) {
+                return Err("tar: dados nao-zero apos bloco final".to_string());
+            }
+            fim = true;
+            break;
+        }
+        let esperado = parse_octal_tar(&hdr[148..156])?;
+        let mut soma: u64 = 256;
+        for (i, &b) in hdr.iter().enumerate() {
+            if !(148..156).contains(&i) { soma += b as u64; }
+        }
+        if soma != esperado {
+            return Err(format!("tar: checksum invalido em offset {pos} (esperado {:o}, calculado {:o})", esperado, soma));
+        }
+        let size = parse_octal_tar(&hdr[124..136])?;
+        if size > usize::MAX as u64 { return Err("tar: tamanho grande demais".to_string()); }
+        let size = size as usize;
+        let nome = campo_cstr_tar(&hdr[0..100]);
+        let prefixo = campo_cstr_tar(&hdr[345..500]);
+        let completo = if prefixo.is_empty() { nome } else { format!("{prefixo}/{nome}") };
+        let rel = normalizar_caminho_tar(&completo)?;
+        let tipo = hdr[156];
+        let data_pos = pos + 512;
+        let data_fim = data_pos.checked_add(size).ok_or_else(|| "tar: size overflow".to_string())?;
+        if data_fim > tar.len() { return Err(format!("tar: entrada truncada: {completo:?}")); }
+        let pad = (512 - (size % 512)) % 512;
+        let prox = data_fim.checked_add(pad).ok_or_else(|| "tar: padding overflow".to_string())?;
+        if prox > tar.len() { return Err(format!("tar: padding truncado em {completo:?}")); }
+        if tipo == b'5' {
+            if size != 0 { return Err(format!("tar: diretorio com tamanho != 0: {completo:?}")); }
+            if !rel.is_empty() {
+                let mut destino = out_dir.to_path_buf();
+                for seg in rel.split('/') { destino.push(seg); }
+                fs::create_dir_all(&destino).map_err(|e| format!("erro criando pasta {}: {e}", destino.display()))?;
+            }
+        } else if tipo == 0 || tipo == b'0' {
+            if rel.is_empty() { return Err(format!("tar: arquivo com nome vazio/invalido: {completo:?}")); }
+            total = total.checked_add(size as u64).ok_or_else(|| "tar: total overflow".to_string())?;
+            if total > limite_bytes {
+                return Err(format!("limite de extração excedido (tar bomb?): limite {} MiB", limite_bytes / (1024 * 1024)));
+            }
+            let mut destino = out_dir.to_path_buf();
+            for seg in rel.split('/') { destino.push(seg); }
+            if let Some(par) = destino.parent() {
+                if !par.as_os_str().is_empty() {
+                    fs::create_dir_all(par).map_err(|e| format!("erro criando pasta {}: {e}", par.display()))?;
+                }
+            }
+            fs::write(&destino, &tar[data_pos..data_fim])
+                .map_err(|e| format!("erro escrevendo {}: {e}", destino.display()))?;
+            arquivos.push(rel);
+        } else {
+            return Err(format!("tar: tipo de entrada nao suportado (0x{tipo:02x}) em {completo:?}"));
+        }
+        pos = prox;
+    }
+    if !fim { return Err("tar: blocos finais ausentes/truncado".to_string()); }
+    Ok((arquivos, total))
+}
+
+fn pasta_untar_padrao(entrada: &str) -> PathBuf {
+    let base = Path::new(entrada).file_name().and_then(|s| s.to_str()).unwrap_or("extraido");
+    let low = base.to_ascii_lowercase();
+    for suf in [".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tar.br", ".tar.lz4",
+                ".tar.lzfse", ".tar.lzma", ".tar.z", ".tar", ".tgz", ".tbz2", ".tbz",
+                ".txz", ".tzst"] {
+        if low.ends_with(suf) {
+            let stem = &base[..base.len() - suf.len()];
+            return PathBuf::from(if stem.is_empty() { "extraido" } else { stem });
+        }
+    }
+    let stem = Path::new(base).file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    PathBuf::from(if stem.is_empty() { "extraido" } else { stem })
 }
 
 fn rodar(args: &Args, core: &Core) -> Result<(), String> {
@@ -1161,6 +1574,147 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             }
             Ok(())
         }
+        "container" => {
+            let acao = args.entradas[0].as_str();
+            let entrada = &args.entradas[1];
+            let dados = fs::read(entrada).map_err(|e| format!("erro lendo {entrada}: {e}"))?;
+            let eh_compress = acao == "compress";
+            let t0 = Instant::now();
+            let (id, nome, out, out_path) = if eh_compress {
+                let out_path = match &args.saida {
+                    Some(s) => PathBuf::from(s),
+                    None => {
+                        if args.formato == "auto" {
+                            return Err("com --formato auto informe -o/--saida com extensao conhecida (ou use --formato)".to_string());
+                        }
+                        PathBuf::from(format!("{}.{}", entrada, extensao_do_formato(&args.formato)))
+                    }
+                };
+                let (id, nome) = resolver_container_compress(core, &args.formato,
+                                                             &out_path.to_string_lossy())?;
+                let out = core.container_comprimir(id, &dados, args.nivel, args.progresso)?;
+                (id, nome, out, out_path)
+            } else {
+                let (id, nome) = resolver_container_decompress(core, &args.formato, entrada, &dados)?;
+                let out = core.container_descomprimir(id, &dados, limite_bytes, args.progresso)?;
+                let out_path = match &args.saida {
+                    Some(s) => PathBuf::from(s),
+                    None => caminho_saida_container_decompress(entrada),
+                };
+                (id, nome, out, out_path)
+            };
+            fs::write(&out_path, &out).map_err(|e| format!("erro escrevendo {}: {e}", out_path.display()))?;
+            let dt = t0.elapsed().as_secs_f64();
+            let tempo_ms = dt * 1000.0;
+            let in_len = dados.len() as f64;
+            let out_len = out.len() as f64;
+            let (razao, mib_s) = if eh_compress {
+                (if out_len > 0.0 { in_len / out_len } else { 0.0 },
+                 if dt > 0.0 { in_len / (1 << 20) as f64 / dt } else { 0.0 })
+            } else {
+                (if in_len > 0.0 { out_len / in_len } else { 0.0 },
+                 if dt > 0.0 { out_len / (1 << 20) as f64 / dt } else { 0.0 })
+            };
+            if args.json {
+                println!(
+                    "{{\"ok\": true, \"comando\": \"container\", \"acao\": \"{}\", \"formato\": \"{}\", \"formato_id\": {}, \"saida\": \"{}\", \"entrada_bytes\": {}, \"saida_bytes\": {}, \"razao\": {:.4}, \"tempo_ms\": {:.2}, \"mib_s\": {:.2}, \"nivel\": {}, \"motor\": \"nativo_cpu\"}}",
+                    acao, json_esc(&nome), id, json_esc(&out_path.to_string_lossy()),
+                    dados.len(), out.len(), razao, tempo_ms, mib_s, args.nivel
+                );
+            } else {
+                println!(
+                    "{} ({}) -> {}: {} -> {} bytes (razao {:.2}x, {:.1} MiB/s, {:.1} ms, nativo CPU)",
+                    entrada, nome, out_path.display(), dados.len(), out.len(), razao, mib_s, tempo_ms
+                );
+            }
+            Ok(())
+        }
+        "tar" => {
+            let out_path = match &args.saida {
+                Some(s) => PathBuf::from(s),
+                None => PathBuf::from(format!("{}.tar", args.entradas[0])),
+            };
+            let out_str = out_path.to_string_lossy().to_string();
+            let formato_pedido = if args.formato == "auto" {
+                formato_por_extensao(&out_str).ok_or_else(||
+                    "formato auto: extensao desconhecida na saida (use -o arq.tar[.gz|.bz2|.xz|.zst|.br|.lz4|.lzfse|.lzma] ou --formato)".to_string())?.to_string()
+            } else {
+                args.formato.clone()
+            };
+            let (tar_bytes, nomes, total_orig) = escrever_tar(&args.entradas)?;
+            let tar_len = tar_bytes.len();
+            let (out, formato_nome): (Vec<u8>, String) = if formato_pedido == "tar" {
+                (tar_bytes, "tar".to_string())
+            } else {
+                let id = core.container_id_por_nome(&formato_pedido);
+                if id < 0 { return Err(format!("formato de compressao desconhecido para tar: {formato_pedido}")); }
+                let canon = core.container_nome(id);
+                let comp = core.container_comprimir(id, &tar_bytes, args.nivel, args.progresso)?;
+                (comp, canon)
+            };
+            fs::write(&out_path, &out).map_err(|e| format!("erro escrevendo {}: {e}", out_path.display()))?;
+            let nomes_json: Vec<String> = nomes.iter().map(|n| format!("\"{}\"", json_esc(n))).collect();
+            if args.json {
+                println!(
+                    "{{\"ok\": true, \"comando\": \"tar\", \"formato\": \"{}\", \"saida\": \"{}\", \"entrada_bytes\": {}, \"tar_bytes\": {}, \"saida_bytes\": {}, \"n_arquivos\": {}, \"arquivos\": [{}], \"nivel\": {}, \"motor\": \"nativo_cpu\"}}",
+                    json_esc(&formato_nome), json_esc(&out_str), total_orig, tar_len, out.len(),
+                    nomes.len(), nomes_json.join(", "), args.nivel
+                );
+            } else {
+                println!("{} arquivo(s) -> {} ({}): {} bytes de dados, tar {} bytes, saida {} bytes",
+                         nomes.len(), out_path.display(), formato_nome, total_orig, tar_len, out.len());
+            }
+            Ok(())
+        }
+        "untar" => {
+            let entrada = &args.entradas[0];
+            let blob = fs::read(entrada).map_err(|e| format!("erro lendo {entrada}: {e}"))?;
+            let mut descomp: Option<Vec<u8>> = None;
+            let mut formato_nome = "tar".to_string();
+            if args.formato != "tar" {
+                let (id_opt, nome_opt) = if args.formato == "auto" {
+                    let id = core.container_detectar(&blob);
+                    if id >= 0 {
+                        (id, core.container_nome(id))
+                    } else {
+                        match formato_por_extensao(entrada) {
+                            Some("tar") | None => (-1, "tar".to_string()),
+                            Some(f) => {
+                                let id = core.container_id_por_nome(f);
+                                if id < 0 { return Err(format!("formato nao reconhecido: {f}")); }
+                                (id, core.container_nome(id))
+                            }
+                        }
+                    }
+                } else {
+                    let id = core.container_id_por_nome(&args.formato);
+                    if id < 0 { return Err(format!("formato de container desconhecido: {}", args.formato)); }
+                    (id, core.container_nome(id))
+                };
+                if id_opt >= 0 {
+                    descomp = Some(core.container_descomprimir(id_opt, &blob, limite_bytes, args.progresso)?);
+                    formato_nome = nome_opt;
+                }
+            }
+            let tar_slice: &[u8] = descomp.as_deref().unwrap_or(&blob);
+            let out_dir = match &args.saida {
+                Some(s) => PathBuf::from(s),
+                None => pasta_untar_padrao(entrada),
+            };
+            let (arquivos, total) = extrair_tar(tar_slice, &out_dir, limite_bytes)?;
+            let arqs_json: Vec<String> = arquivos.iter().map(|n| format!("\"{}\"", json_esc(n))).collect();
+            if args.json {
+                println!(
+                    "{{\"ok\": true, \"comando\": \"untar\", \"formato\": \"{}\", \"saida\": \"{}\", \"entrada_bytes\": {}, \"saida_bytes\": {}, \"n_arquivos\": {}, \"arquivos\": [{}], \"motor\": \"nativo_cpu\"}}",
+                    json_esc(&formato_nome), json_esc(&out_dir.to_string_lossy()), blob.len(), total,
+                    arquivos.len(), arqs_json.join(", ")
+                );
+            } else {
+                println!("{} -> {}/: {} arquivo(s), {} bytes extraidos (formato {})",
+                         entrada, out_dir.display(), arquivos.len(), total, formato_nome);
+            }
+            Ok(())
+        }
         "zip" => {
             let mut buf: Vec<u8> = Vec::new();
             let mut central: Vec<u8> = Vec::new();
@@ -1334,6 +1888,7 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 if q + 46 > cd_off + cd_size || &blob[q..q + 4] != b"PK\x01\x02" {
                     return Err("entrada central inválida".to_string());
                 }
+                let flags = u16at(q + 8);
                 let method = u16at(q + 10);
                 let crc = u32at(q + 16);
                 let csize = u32at(q + 20) as usize;
@@ -1365,8 +1920,11 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 let lelen = u16at(ho + 28) as usize;
                 let data_off = ho + 30 + lnlen + lelen;
                 if data_off + csize > lenb { return Err("dados fora do ZIP".to_string()); }
-                if method != 0 && method != 8 {
-                    return Err(format!("método ZIP não suportado ({method}) em {nome:?}"));
+                if flags & 0x0001 != 0 {
+                    return Err(format!("entrada ZIP criptografada nao suportada: {nome:?}"));
+                }
+                if !matches!(method, 0 | 8 | 12 | 14 | 93) {
+                    return Err(format!("metodo ZIP nao suportado ({method}) em {nome:?}"));
                 }
                 if method == 0 && csize != usize_ {
                     return Err(format!("entrada {nome:?} armazenada com tamanho divergente"));
@@ -1404,6 +1962,23 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 }
                 if core.crc32(dados) != e.crc { return Err(format!("CRC32 não confere em {:?}", e.nome)); }
                 escrever(e, dados)?;
+                arquivos.push(e.nome.clone());
+                total_escrito += dados.len() as u64;
+                if args.progresso {
+                    emitir_progresso_json("unzip", total_escrito, total_declarado);
+                }
+            }
+            // metodos extras (leitura): 12 bzip2, 14 LZMA, 93 Zstandard
+            for e in entradas.iter().filter(|e| matches!(e.method, 12 | 14 | 93)) {
+                let comp = &blob[e.data_off..e.data_off + e.csize];
+                let dados = decodificar_zip_metodo_extra(&core, e.method, comp, e.usize_)?;
+                if dados.len() != e.usize_ {
+                    return Err(format!("entrada {:?} decodificou {} != {}", e.nome, dados.len(), e.usize_));
+                }
+                if core.crc32(&dados) != e.crc {
+                    return Err(format!("CRC32 nao confere em {:?}", e.nome));
+                }
+                escrever(e, &dados)?;
                 arquivos.push(e.nome.clone());
                 total_escrito += dados.len() as u64;
                 if args.progresso {

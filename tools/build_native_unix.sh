@@ -104,12 +104,31 @@ VENDOR_SRCS=(
     "third_party/lzma/Sha256.c"
     "third_party/lzma/Sha256Opt.c"
     "third_party/lzma/Bra.c" "third_party/lzma/Bra86.c" "third_party/lzma/Delta.c"
+    "third_party/lhasa/lib/crc16.c"
+    "third_party/lhasa/lib/ext_header.c"
+    "third_party/lhasa/lib/lha_decoder.c"
+    "third_party/lhasa/lib/lha_file_header.c"
+    "third_party/lhasa/lib/lha_input_stream.c"
+    "third_party/lhasa/lib/lha_basic_reader.c"
+    "third_party/lhasa/lib/lha_endian.c"
+    "third_party/lhasa/lib/lh1_decoder.c"
+    "third_party/lhasa/lib/lh5_decoder.c"
+    "third_party/lhasa/lib/lh6_decoder.c"
+    "third_party/lhasa/lib/lh7_decoder.c"
+    "third_party/lhasa/lib/lhx_decoder.c"
+    "third_party/lhasa/lib/lk7_decoder.c"
+    "third_party/lhasa/lib/lz5_decoder.c"
+    "third_party/lhasa/lib/lzs_decoder.c"
+    "third_party/lhasa/lib/null_decoder.c"
+    "third_party/lhasa/lib/pm1_decoder.c"
+    "third_party/lhasa/lib/pm2_decoder.c"
+    "third_party/lhasa/lib/lha_arch_unix.c"
 )
 VENDOR_OBJS=()
 vi=0
 for src in "${VENDOR_SRCS[@]}"; do
     obj="$BUILD_TMP/v$vi.o"; vi=$((vi + 1))
-    "$CC" $CFLAGS -DZ7_ST "-I$RAIZ/native/third_party/brotli/include" -c "$RAIZ/native/$src" -o "$obj"
+    "$CC" $CFLAGS -DZ7_ST "-I$RAIZ/native/third_party/brotli/include" "-I$RAIZ/native/third_party/lhasa/lib" "-I$RAIZ/native/third_party/lhasa/lib/public" -c "$RAIZ/native/$src" -o "$obj"
     VENDOR_OBJS+=("$obj")
 done
 # Fontes C++ vendorizados do LZHAM (dominio publico; build ANSI sem threads internos).
@@ -149,7 +168,7 @@ for src in "${LZHAM_SRCS[@]}"; do
 done
 echo "[gpurar_core] $CXX -> native/gpurar_core.$EXT"
 # lz77_cpu.cpp junto: parsing="otimo" (DP) disponivel dentro do core.
-$CXX $CXXFLAGS "$RAIZ/native/gpurar_core.cpp" "$RAIZ/native/lz77_cpu.cpp" "${VENDOR_OBJS[@]}" "${LZHAM_OBJS[@]}" -lm -o "$RAIZ/native/gpurar_core.$EXT"
+$CXX $CXXFLAGS "-I$RAIZ/native/third_party/lhasa/lib" "-I$RAIZ/native/third_party/lhasa/lib/public" "$RAIZ/native/gpurar_core.cpp" "$RAIZ/native/lz77_cpu.cpp" "${VENDOR_OBJS[@]}" "${LZHAM_OBJS[@]}" -lm -o "$RAIZ/native/gpurar_core.$EXT"
 echo "[lz77_cpu] $CXX -> native/lz77_cpu.$EXT"
 $CXX $CXXFLAGS "$RAIZ/native/lz77_cpu.cpp" -o "$RAIZ/native/lz77_cpu.$EXT"
 
@@ -173,7 +192,7 @@ CRT_INC="${CRT_INC:-$CUDA_HOME/include/crt}"
 CCCL_INC="${CCCL_INC:-$CUDA_HOME/include/cccl}"
 ARCH="${ARCH:-sm_86}"
 
-NVFLAGS=(-arch="$ARCH" -O3 -shared -std=c++17 "-I$CUDART_INC")
+NVFLAGS=(-arch="$ARCH" -O3 -shared -std=c++17 "-I$CUDART_INC" "-I$RAIZ/native/third_party/lhasa/lib" "-I$RAIZ/native/third_party/lhasa/lib/public")
 if [ -d "$CRT_INC" ]; then
     NVFLAGS+=("-I$CRT_INC")
 fi

@@ -2,7 +2,10 @@
 
 - ``escrever_zip(entradas, ...)`` gera um ZIP padrão (método 8 = Deflate, do
   nosso ``gpurar.deflate``; método 0 = STORED quando comprimir não compensa).
-- ``ler_zip(blob)`` usa o ``zipfile`` (referência CPU/zlib).
+- ``ler_zip(blob)`` lê o diretório central direto (com fallback ``zipfile``) e
+  aceita os métodos 0 (STORED), 8 (Deflate), 12 (bzip2), 14 (LZMA) e 93
+  (Zstandard, via stdlib ``compression.zstd``, pacote ``zstandard`` ou o codec
+  nativo 17 do núcleo), validando tamanho e CRC32 de cada entrada.
 - ``ler_zip_gpu(blob)`` decodifica as entradas Deflate com o inflate CUDA
   nativo (``gpurar.inflate``, uma thread por entrada -> entradas em paralelo);
   o diretório central ZIP é lido direto em Python (sem ``zipfile``), com
@@ -11,12 +14,17 @@
 
 from __future__ import annotations
 
+import bz2
+import ctypes
 import io
+import lzma
+import os
 import struct
 import zipfile
 import zlib
 
 from . import deflate, inflate
+from ._libpath import caminho_nativo
 
 __all__ = ["escrever_zip", "ler_zip", "ler_zip_gpu"]
 
@@ -85,20 +93,135 @@ def escrever_zip(
     return blob
 
 
+# ---------------------------------------------------------------------------
+# Núcleo nativo (fallback para Zstandard em Python sem compression.zstd)
+# ---------------------------------------------------------------------------
+_CORE_ZSTD = None
+_CORE_ZSTD_ERRO: str | None = None
+
+
+def _carregar_core_zstd():
+    global _CORE_ZSTD, _CORE_ZSTD_ERRO
+    if _CORE_ZSTD is not None:
+        return _CORE_ZSTD
+    if _CORE_ZSTD_ERRO is not None:
+        return None
+    try:
+        lib = ctypes.CDLL(str(caminho_nativo("gpurar_core")))
+    except Exception as e:  # noqa: BLE001
+        _CORE_ZSTD_ERRO = f"núcleo nativo indisponível para Zstd no ZIP: {e}"
+        return None
+    lib.gpurar_core_free.argtypes = [ctypes.c_void_p]
+    lib.gpurar_core_ultimo_erro.restype = ctypes.c_char_p
+    lib.gpurar_core_codec_descomprimir.argtypes = [
+        ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.gpurar_core_codec_descomprimir.restype = ctypes.c_int
+    _CORE_ZSTD = lib
+    return lib
+
+
+def _zstd_nativo(comp: bytes, usize: int) -> bytes:
+    lib = _carregar_core_zstd()
+    if lib is None:
+        raise ValueError(_CORE_ZSTD_ERRO or "Zstd indisponível")
+    # mini-header (16 B): versao=1, codec=17 (zstd), nivel=0, filtro=0, orig
+    payload = bytes([1, 17, 0, 0, 0, 0, 0, 0]) + struct.pack("<Q", usize) + comp
+    p = ctypes.c_void_p()
+    n = ctypes.c_uint64(0)
+    rc = lib.gpurar_core_codec_descomprimir(
+        17, payload, len(payload), usize, None, None, ctypes.byref(p), ctypes.byref(n)
+    )
+    if rc != 0:
+        ep = lib.gpurar_core_ultimo_erro()
+        raise ValueError(ep.decode("utf-8", "replace") if ep else "Zstd falhou")
+    dados = ctypes.string_at(p, n.value)
+    lib.gpurar_core_free(p)
+    return dados
+
+
+def _zstd_descomprimir(comp: bytes, usize: int) -> bytes:
+    try:
+        import compression.zstd as _cz  # type: ignore
+        return _cz.decompress(comp)
+    except ImportError:
+        pass
+    try:
+        import zstandard as _zs  # type: ignore
+    except ImportError:
+        _zs = None
+    if _zs is not None:
+        d = _zs.ZstdDecompressor()
+        return d.decompress(comp, max_output_size=max(usize, 1))
+    return _zstd_nativo(comp, usize)
+
+
+def _decodificar_metodo(meth: int, comp: bytes, usize: int) -> bytes:
+    if meth == 0:
+        return comp
+    if meth == 8:
+        return zlib.decompress(comp, -15)
+    if meth == 12:
+        return bz2.decompress(comp)
+    if meth == 14:
+        if len(comp) < 9:
+            raise ValueError("entrada ZIP LZMA truncada")
+        props_size = struct.unpack_from("<H", comp, 2)[0]
+        if props_size < 5 or 4 + props_size > len(comp):
+            raise ValueError("propriedades LZMA do ZIP inválidas")
+        props = comp[4 : 4 + props_size]
+        raw = comp[4 + props_size :]
+        # O stream LZMA do ZIP não tem header LZMA-alone; montamos um header
+        # com tamanho desconhecido para o decodificador stdlib.
+        alone = props + b"\xff" * 8 + raw
+        return lzma.decompress(alone, format=lzma.FORMAT_ALONE)
+    if meth == 93:
+        return _zstd_descomprimir(comp, usize)
+    raise ValueError(f"método ZIP não suportado ({meth})")
+
+
+def _ler_zip_direto(blob: bytes) -> dict[str, bytes]:
+    saida: dict[str, bytes] = {}
+    for nome, meth, off, csize, usize, flags, crc in _entradas_zip_info(blob):
+        if flags & 0x0001:
+            raise ValueError(f"entrada ZIP criptografada não suportada: {nome!r}")
+        comp = blob[off : off + csize]
+        if len(comp) != csize:
+            raise ValueError(f"entrada {nome!r} truncada")
+        dados = _decodificar_metodo(meth, comp, usize)
+        if len(dados) != usize:
+            raise ValueError(f"entrada {nome!r} decodificou {len(dados)} != {usize}")
+        if (zlib.crc32(dados) & 0xFFFFFFFF) != crc:
+            raise ValueError(f"CRC32 não confere em {nome!r}")
+        saida[nome] = dados
+    return saida
+
+
 def ler_zip(fonte) -> dict[str, bytes]:
-    """Lê todas as entradas com o ``zipfile``/zlib da CPU (referência)."""
-    bio = io.BytesIO(fonte) if isinstance(fonte, (bytes, bytearray)) else fonte
-    out: dict[str, bytes] = {}
-    with zipfile.ZipFile(bio) as zf:
-        for info in zf.infolist():
-            if info.is_dir():
-                continue
-            out[info.filename] = zf.read(info.filename)
-    return out
+    """Lê todas as entradas ZIP (métodos 0/8/12/14/93) validando CRC/tamanho."""
+    if isinstance(fonte, (bytes, bytearray, memoryview)):
+        blob = bytes(fonte)
+    elif isinstance(fonte, (str, os.PathLike)):
+        blob = open(fonte, "rb").read()
+    elif hasattr(fonte, "read"):
+        blob = fonte.read()
+    else:
+        raise TypeError("fonte ZIP inválida")
+    return _ler_zip_direto(blob)
 
 
-def _entradas_zip_zipfile(blob: bytes):
-    """Implementação de referência via ``zipfile`` (fallback e testes)."""
+# ---------------------------------------------------------------------------
+# Diretório central (parser direto + fallback zipfile)
+# ---------------------------------------------------------------------------
+_STRUCT_CENTRAL = struct.Struct("<IHHHHHHIIIHHHHHII")
+_UNPACK_HH = struct.Struct("<HH")
+_EOCD_MIN = 22
+
+
+def _entradas_zip_info_zipfile(blob: bytes):
+    """Implementação de referência via ``zipfile`` (fallback)."""
     entradas = []
     with zipfile.ZipFile(io.BytesIO(blob)) as zf:
         for info in zf.infolist():
@@ -110,24 +233,19 @@ def _entradas_zip_zipfile(blob: bytes):
             nlen, elen = struct.unpack_from("<HH", blob, ho + 26)
             data_off = ho + 30 + nlen + elen
             entradas.append((info.filename, info.compress_type, data_off,
-                             info.compress_size, info.file_size))
+                             info.compress_size, info.file_size,
+                             info.flag_bits, info.CRC))
     return entradas
 
 
-_STRUCT_CENTRAL = struct.Struct("<IHHHHHHIIIHHHHHII")
-_UNPACK_HH = struct.Struct("<HH")
-_EOCD_MIN = 22
-
-
-def _entradas_zip_rapido(blob: bytes):
-    """Lê o diretório central direto (sem ``zipfile``); fallback em ZIP exótico."""
+def _entradas_zip_info_rapido(blob: bytes):
+    """Lê o diretório central direto (sem ``zipfile``)."""
     nbytes = len(blob)
     if nbytes < _EOCD_MIN:
         raise ValueError("ZIP curto")
     ini = max(0, nbytes - _EOCD_MIN - 0xFFFF)
     fim_busca = nbytes
     pos = -1
-    clen = 0
     while True:
         pos = blob.rfind(b"PK\x05\x06", ini, fim_busca)
         if pos < 0:
@@ -138,7 +256,7 @@ def _entradas_zip_rapido(blob: bytes):
                 break
         fim_busca = pos
     (_sig, disk, cd_disk, n_disk, n_total, cd_size, cd_off,
-     _clen) = struct.unpack_from("<IHHHHIIH", blob, pos)
+     _clen) = struct.unpack_from("<IHHHHHIIH", blob, pos)
     if disk != 0 or cd_disk != 0 or n_disk != n_total:
         raise ValueError("ZIP multi-disco")
     if n_total == 0xFFFF or cd_size == 0xFFFFFFFF or cd_off == 0xFFFFFFFF:
@@ -154,7 +272,7 @@ def _entradas_zip_rapido(blob: bytes):
     for _ in range(n_total):
         if p + 46 > pos:
             raise ValueError("entrada central truncada")
-        (sig, _vm, _vn, flags, meth, _t, _d, _crc, csize, usize,
+        (sig, _vm, _vn, flags, meth, _t, _d, crc, csize, usize,
          nlen, elen, clen, _disk, _iattr, _eattr,
          ho) = unpack_c(blob, p)
         if sig != _SIG_CENTRAL:
@@ -178,10 +296,25 @@ def _entradas_zip_rapido(blob: bytes):
         data_off = ho + 30 + lnlen + lelen
         if data_off + csize > nbytes:
             raise ValueError("dados fora do arquivo")
-        entradas.append((nome, meth, data_off, csize, usize))
+        entradas.append((nome, meth, data_off, csize, usize, flags, crc))
     if p != pos:
         raise ValueError("sobra no diretório central")
     return entradas
+
+
+def _entradas_zip_info(blob: bytes):
+    try:
+        return _entradas_zip_info_rapido(blob)
+    except (ValueError, struct.error, IndexError):
+        return _entradas_zip_info_zipfile(blob)
+
+
+def _entradas_zip_rapido(blob: bytes):
+    return [e[:5] for e in _entradas_zip_info_rapido(blob)]
+
+
+def _entradas_zip_zipfile(blob: bytes):
+    return [e[:5] for e in _entradas_zip_info_zipfile(blob)]
 
 
 def _entradas_zip(blob: bytes):
@@ -193,32 +326,42 @@ def _entradas_zip(blob: bytes):
 
 
 def ler_zip_gpu(blob: bytes) -> dict[str, bytes]:
-    """Decodifica o ZIP com o inflate CUDA (todas as entradas Deflate em paralelo).
+    """Decodifica o ZIP com o inflate CUDA (Deflate em paralelo) + extras.
 
-    As streams Deflate são passadas ao DLL com offsets dentro do próprio ZIP
-    (sem fatiar/concatenar os dados comprimidos em Python).
+    Métodos 12/14/93 são decodificados pelos codecs Python/nativos e também
+    validam tamanho e CRC32.
     """
-    entradas = _entradas_zip(blob)
+    infos = _entradas_zip_info(blob)
     saida: dict[str, bytes] = {}
     idx_def: list[int] = []
     offs: list[int] = []
     lens: list[int] = []
     caps: list[int] = []
-    for i, (nome, meth, off, csize, usize) in enumerate(entradas):
+    for i, (nome, meth, off, csize, usize, flags, crc) in enumerate(infos):
+        if flags & 0x0001:
+            raise ValueError(f"entrada ZIP criptografada não suportada: {nome!r}")
         if meth == 8:
             idx_def.append(i)
             offs.append(off)
             lens.append(csize)
             caps.append(usize)
-        elif meth == 0:
-            saida[nome] = blob[off : off + csize]
+        elif meth in (0, 12, 14, 93):
+            comp = blob[off : off + csize]
+            dados = _decodificar_metodo(meth, comp, usize)
+            if len(dados) != usize:
+                raise ValueError(f"entrada {nome!r} decodificou {len(dados)} != {usize}")
+            if (zlib.crc32(dados) & 0xFFFFFFFF) != crc:
+                raise ValueError(f"CRC32 não confere em {nome!r}")
+            saida[nome] = dados
         else:
             raise ValueError(f"método ZIP não suportado ({meth}) em {nome!r}")
     if offs:
         decod = inflate.inflate_batch_blob(blob, offs, lens, caps)
         for i, dados in zip(idx_def, decod):
-            nome, _meth, _off, _cs, usize = entradas[i]
+            nome, _meth, _off, _cs, usize, _flags, crc = infos[i]
             if len(dados) != usize:
                 raise ValueError(f"entrada {nome!r} decodificou {len(dados)} != {usize}")
+            if (zlib.crc32(dados) & 0xFFFFFFFF) != crc:
+                raise ValueError(f"CRC32 não confere em {nome!r}")
             saida[nome] = dados
     return saida

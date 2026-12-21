@@ -141,6 +141,25 @@ $vendor = @(
     "third_party\lzma\Sha256.c"
     "third_party\lzma\Sha256Opt.c", "third_party\lzma\Bra.c",
     "third_party\lzma\Bra86.c", "third_party\lzma\Delta.c"
+    "third_party\lhasa\lib\crc16.c",
+    "third_party\lhasa\lib\ext_header.c",
+    "third_party\lhasa\lib\lha_decoder.c",
+    "third_party\lhasa\lib\lha_file_header.c",
+    "third_party\lhasa\lib\lha_input_stream.c",
+    "third_party\lhasa\lib\lha_basic_reader.c",
+    "third_party\lhasa\lib\lha_endian.c",
+    "third_party\lhasa\lib\lh1_decoder.c",
+    "third_party\lhasa\lib\lh5_decoder.c",
+    "third_party\lhasa\lib\lh6_decoder.c",
+    "third_party\lhasa\lib\lh7_decoder.c",
+    "third_party\lhasa\lib\lhx_decoder.c",
+    "third_party\lhasa\lib\lk7_decoder.c",
+    "third_party\lhasa\lib\lz5_decoder.c",
+    "third_party\lhasa\lib\lzs_decoder.c",
+    "third_party\lhasa\lib\null_decoder.c",
+    "third_party\lhasa\lib\pm1_decoder.c",
+    "third_party\lhasa\lib\pm2_decoder.c",
+    "third_party\lhasa\lib\lha_arch_win32.c"
 )
 $lzham = @(
     "third_party\lzham\lzhamdecomp\lzham_assert.cpp",
@@ -165,7 +184,7 @@ $lzham = @(
     "third_party\zpaq\libzpaq.cpp"
 )
 $fontes = @("gpurar_cuda.cu", "lz77_native.cu", "deflate_pack.cu", "inflate_native.cu", "lz77_cpu.cpp") + $vendor + $lzham
-$incs += @("$nat\third_party\lzham\include", "$nat\third_party\lzham\lzhamdecomp", "$nat\third_party\lzham\lzhamcomp", "$nat\third_party\brotli\include")
+$incs += @("$nat\third_party\lzham\include", "$nat\third_party\lzham\lzhamdecomp", "$nat\third_party\lzham\lzhamcomp", "$nat\third_party\brotli\include", "$nat\third_party\lhasa\lib", "$nat\third_party\lhasa\lib\public")
 $incArgs = $incs | ForEach-Object { "-I$_" }
 Push-Location $nat
 try {

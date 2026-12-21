@@ -23,7 +23,8 @@ std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t ch
                                           int parsing, int podar, int iteracoes, int workers,
                                           gpurar_cb_progresso cb, void* user);
 std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n, uint64_t max_out,
-                                            gpurar_cb_progresso cb, void* user);
+                                            gpurar_cb_progresso cb, void* user,
+                                            size_t* consumido);
 
 // ---------------------------------------------------------------------------
 // Utilitarios de bits (MSB-first) e leitura LE
@@ -79,6 +80,9 @@ inline void codec_put_le32(uint8_t* p, uint32_t v) {
 
 // Codecs de alto razao da Onda 3 (Brotli, LZMA, LZMA2/xz, bzip2, PPMd, ZPAQ).
 #include "gpurar_codecs_alto_impl.h"
+
+// Formatos legados e conteineres standalone da Onda 4 (LZH, .Z, gzip etc.).
+#include "gpurar_codecs_onda4_impl.h"
 
 // ---------------------------------------------------------------------------
 // Mini-header do payload (16 bytes) - layout em gpurar_codec_api.h
@@ -1001,7 +1005,7 @@ const CodecDef kCodecs[] = {
     {25, "lzvn", "LZVN (Apple, vendorizado; stream raw padrao) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {26, "lzham", "LZHAM v1.0.1 (dominio publico, vendorizado; niveis 1..5, 0=3) - Onda 2", "dominio publico (vendorizado)", 'A', 1, 0, 1, 5, CODEC_FILTROS_TODOS},
     {27, "density", "Density 0.14.2 (Chameleon/Cheetah/Lion; niveis 1..3, 0=Cheetah) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 1, 3, CODEC_FILTROS_TODOS},
-    {28, "lzh", "LZH/LHA (-lh0..-lh7) - Onda 4", "formato livre", 'A', 0, 0, 0, 0, 0},
+    {28, "lzh", "LZH/LHA (lhasa ISC: lh0..lh7/lhx/lk7/lz5/lzs/pm1/pm2; encoder LH5/LH0) - Onda 4", "formato livre (lhasa ISC)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {29, "huffman", "Huffman canonico estatico por bytes - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {30, "deflate", "Deflate RFC 1951 (dinamico/fixo/stored, inflate proprio) - Onda 0", "proprio (RFC livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
 };
@@ -1067,6 +1071,8 @@ std::vector<uint8_t> codec_encode_body(int id, const uint8_t* in, size_t n, int 
             return codec_ppmd_enc(in, n, nivel);
         case GPURAR_CODEC_ZPAQ:
             return codec_zpaq_enc(in, n, nivel);
+        case GPURAR_CODEC_LZH:
+            return codec_lzh_enc(in, n, nivel);
         case GPURAR_CODEC_RLE:
             return codec_rle_enc(in, n);
         case GPURAR_CODEC_LZSS:
@@ -1127,6 +1133,8 @@ std::vector<uint8_t> codec_decode_body(int id, const uint8_t* p, size_t len, uin
             return codec_ppmd_dec(p, len, expected);
         case GPURAR_CODEC_ZPAQ:
             return codec_zpaq_dec(p, len, expected);
+        case GPURAR_CODEC_LZH:
+            return codec_lzh_dec(p, len, expected);
         case GPURAR_CODEC_RLE:
             return codec_rle_dec(p, len, expected);
         case GPURAR_CODEC_LZSS:
@@ -1140,7 +1148,7 @@ std::vector<uint8_t> codec_decode_body(int id, const uint8_t* p, size_t len, uin
         case GPURAR_CODEC_HUFFMAN:
             return codec_huff_dec(p, len, expected);
         case GPURAR_CODEC_DEFLATE: {
-            std::vector<uint8_t> r = deflate_decompress_cpp(p, len, expected, nullptr, nullptr);
+            std::vector<uint8_t> r = deflate_decompress_cpp(p, len, expected, nullptr, nullptr, nullptr);
             if (r.size() != (size_t)expected)
                 throw std::runtime_error("Deflate tamanho nao confere");
             return r;

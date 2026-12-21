@@ -864,7 +864,7 @@ def main() -> int:
         nomes[inf.id] = campo(inf.nome)
         if inf.implementado:
             implementados.append(inf.id)
-    checa(implementados == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 29, 30],
+    checa(implementados == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
           f"implementados nesta build: {implementados}")
     checa(lib.gpurar_core_codec_id_por_nome(b"rle") == 12, "id_por_nome('rle') == 12")
     checa(lib.gpurar_core_codec_id_por_nome(b"alg2") == 2, "id_por_nome('alg2') == 2")
@@ -878,12 +878,14 @@ def main() -> int:
     checa(inf.implementado == 1 and campo(inf.nome) == "lz4" and inf.nivel_max == 12 and
           inf.filtros == 0xF, "lz4: implementado (Onda 1), niveis 0..12, filtros 0xF")
     inf = info_id(28)
-    checa(inf.implementado == 0 and campo(inf.nome) == "lzh", "lzh: planejado (Onda 4)")
+    checa(inf.implementado == 1 and campo(inf.nome) == "lzh" and inf.faixa == ord("A") and
+          inf.nivel_max == 0 and inf.filtros == 0xF,
+          "lzh: implementado (Onda 4), faixa A, sem niveis, filtros 0xF")
     try:
-        comp_codec(28, b"abc", 0, 0)
-        checa(False, "codec nao implementado deveria falhar")
+        comp_codec(28, b"abc", 1, 0)
+        checa(False, "nivel invalido do lzh deveria falhar")
     except RuntimeError as e:
-        checa("implementado" in str(e) or "implement" in str(e), f"lzh rejeitado: {e}")
+        checa("nivel" in str(e), f"lzh --nivel 1 rejeitado: {e}")
     try:
         comp_codec(12, b"abc", 1, 0)
         checa(False, "nivel invalido deveria falhar")
@@ -1023,9 +1025,9 @@ def main() -> int:
     por_nome = {c["nome"]: c for c in jc.get("codecs", [])}
     checa(por_nome.get("rle", {}).get("implementado") is True and
           por_nome.get("lz4", {}).get("estado") == "implementado" and
-          por_nome.get("lzh", {}).get("estado") == "planejado" and
+          por_nome.get("lzh", {}).get("estado") == "implementado" and
           por_nome.get("lzo", {}).get("estado") == "fora-escopo",
-          "codecs --json estados (rle/lz4 implementados, lzh planejado, lzo fora-escopo)")
+          "codecs --json estados (rle/lz4/lzh implementados, lzo fora-escopo)")
     rc, out, err = rodar(["codecs"])
     checa(rc == 0 and "rle" in out and "implementado" in out and "lz4" in out,
           "codecs (texto) lista catalogo")
@@ -1088,7 +1090,7 @@ def main() -> int:
         checa(rc2 == 0 and o.read_bytes() == entrada.read_bytes(), "CLI progresso: roundtrip ok")
         # erros esperados
         for argv, trecho in (
-            (["compress", str(entrada), "-o", str(d / "x.gpurar"), "--algoritmo", "lzh", "--json"], "implementado"),
+            (["compress", str(entrada), "-o", str(d / "x.gpurar"), "--algoritmo", "lzh", "--nivel", "1", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x.gpurar"), "--algoritmo", "rle", "--nivel", "1", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x.gpurar"), "--algoritmo", "alg2", "--filtro", "delta", "--json"], "alg1/alg2"),
             (["compress", str(entrada), "-o", str(d / "x.gpurar"), "--algoritmo", "nao_existe", "--json"], "desconhecido"),

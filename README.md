@@ -47,6 +47,8 @@ native/
   gpurar_codecs_lz_impl.h # codecs/frames da Onda 1 (LZ4, Snappy, LZF, FastLZ, LZAV, LZJB, LZFX, Lizard 10..19)
   gpurar_codecs_modern_impl.h # codecs da Onda 2 (Zstd, LZFSE, LZVN, Density, LZHAM) e wrappers/validacoes
   gpurar_codecs_alto_impl.h # codecs da Onda 3 (Brotli, LZMA, LZMA2/xz, bzip2, PPMd, ZPAQ) + container xz proprio
+  gpurar_container_api.h # API C dos formatos standalone (Onda 4: gzip/bz2/xz/lzma/zstd/br/lz4/lzfse/.Z/zpaq/lzh)
+  gpurar_codecs_onda4_impl.h # LZH/LHA (lhasa + encoder LH5/LH0), .Z, gzip e contêineres standalone
   third_party/lzav.h # LZAV v7.2 vendorizado (MIT) usado pelo codec LZAV
   third_party/zstd/  # Zstd v1.5.7 vendorizado (BSD-3-Clause + PATENTS)
   third_party/lzfse/ # LZFSE/LZVN Apple vendorizados (BSD-3-Clause) + wrapper lzvn_decode_buffer
@@ -57,6 +59,7 @@ native/
   third_party/bzip2/  # bzip2 1.0.8 vendorizado (BSD-like; huffman.c -> bz_huffman.c)
   third_party/lzma/   # LZMA SDK/7-Zip 24.09 vendorizado (dominio publico; LZMA/LZMA2/Ppmd8/CRC/SHA256)
   third_party/zpaq/   # libzpaq 7.15/ZPAQ vendorizado (Unlicense/dominio publico; NOJIT)
+  third_party/lhasa/  # lhasa 0.4.0/LZH-LHA vendorizado (ISC; decoder de arquivos historicos)
   gpurar_core.cpp    # núcleo .gpurar alg1/alg2 + Deflate/ZIP em C++ puro (sem Python/torch)
   gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch), fallback CPU
   cli_rust/          # CLI nativa em Rust (Cargo, sem deps) sobre gpurar_core/CUDA dlls
@@ -148,6 +151,7 @@ python tests/test_codecs.py      # Fase 6/Onda 0: registry, RLE/LZSS/LZW/LZRW/LZ
 python tests/test_codecs_lz.py   # Fase 6/Onda 1: LZ4/Snappy/LZF/FastLZ/LZAV/LZJB/LZFX/Lizard, frames LZ4/Snappy, CLI codec/--frame
 python tests/test_codecs_modern.py # Fase 6/Onda 2: Zstd, LZFSE, LZVN, Density, LZHAM e Lizard 20..49 (niveis, filtros, truncamentos, CLI)
 python tests/test_codecs_alto.py   # Fase 6/Onda 3: Brotli, LZMA, LZMA2/xz, bzip2, PPMd, ZPAQ (refs stdlib/brotli, checks xz, CLI)
+python tests/test_formatos.py      # Fase 6/Onda 4: LZH (lhasa+LH5), .Z, gzip, containers standalone, tar/untar, ZIP bzip2/LZMA/Zstd
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CUDA + CLI Rust)
@@ -512,7 +516,7 @@ release compila sem CUDA (sem toolkit redist no runner); para incluir
   `README.md`, `docs/evolucao.md` (seção Fase 5) e `docs/resultados.md`
   atualizados; 11 suítes Python + testes Rust do desktop continuam verdes.
 
-**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1, 2 e 3
+**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1, 2, 3 e 4
 concluídas)**: plano completo em `docs/codecs-livres.md`, resumido em
 `docs/evolucao.md` (seção Fase 6). Decisões de 2026-12-20: Onda 0 primeiro,
 estratégia híbrida (próprio nos simples/GPU + referência permissiva vendorizada
@@ -649,6 +653,40 @@ encode emite 1 bloco LZMA2 puro por chunk (sem filtros internos do xz no
 encode; decoder le Delta/BCJ x86); PPMd usa var.I com header proprio; ZPAQ em
 interpretador `NOJIT`; Python CLI/daemon/GUI ainda nao expoem os codecs novos
 (Onda 5); release local nao regenerada.
+
+**Onda 4 - formatos legados e contêineres (concluida em 2026-12-21: LZH/LHA,
+.Z, gzip, containers standalone, tar/untar e leitura ZIP bzip2/LZMA/Zstd)**:
+`native/third_party/lhasa/` (lhasa 0.4.0, ISC) + `native/gpurar_codecs_onda4_impl.h`
++ `native/gpurar_container_api.h`. Codec **28 lzh**: decoder lhasa para
+`-lh0-..-lh7-`, `-lhx-`, `-lk7-`, `-lz4-`, `-lz5-`, `-lzs-`, `-pm0-..-pm2-` e
+encoder proprio `-lh5-` (LZ77 16 KiB + Huffman por bloco) com fallback
+`-lh0-` em arquivo LHA level 0 de um arquivo (`dados`, CRC16, terminador NUL);
+decoder exige arquivo regular unico, valida CRC16/tamanho e rejeita extras
+nao-padding. API C de conteineres standalone (IDs 1..11): gzip, bzip2, xz,
+lzma, zstd, brotli, lz4 frame, lzfse, .Z (compress/LZW proprio), zpaq e lzh,
+com `container_detectar` por magic, `container_comprimir/descomprimir`,
+limites `max_out` e rejeicao de extras/truncamentos/corrupcoes detectaveis;
+gzip aceita FEXTRA/FNAME/FCOMMENT/FHCRC e membros concatenados; `.Z` validado
+por encoder Python de referencia e `gzip -dc`. ZIP leitura: `gpurar/zipmod.py`
+(`ler_zip`/`ler_zip_gpu`) e CLI Rust `unzip` leem metodos 12 (bzip2), 14 (LZMA)
+e 93 (Zstd, com fallback nativo em Python 3.12), validando CRC32/tamanho e
+rejeitando criptografia/metodo desconhecido/caminho inseguro. CLI Rust ganhou
+`container <compress|decompress>` (`--formato auto|nome`, JSON/niveis) e
+`tar`/`untar` ustar com gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse (extracao
+segura: rejeita `..`, absolutos, symlink/hardlink/dispositivo/PAX/GNU
+longname, checksum invalido e lixo apos blocos finais; aplica `--limite-mib`).
+`tests/test_formatos.py` (16a suite) valida registro/API, LZH roundtrip/
+fixtures historicas/truncamentos, `.Z`, os 11 conteineres contra referencias
+Python opcionais (gzip/bz2/lzma/xz/zstandard/brotli/lz4), gzip flags/membros,
+ZIP 12/14/93 no Python e Rust, tar/untar + seguranca/limites e CLI JSON/erros;
+**16 suites Python verdes**, `cargo test --release` 3 ok e fuzz/ASan ampliado
+para 27 codecs + 11 conteineres. Limitacoes: CPU-only; `.Z` sem checksum;
+encoder LZH so LH5/LH0 de arquivo unico; xz standalone um stream (multi-bloco;
+encode 1 bloco LZMA2/chunk CRC64); LZFSE/Zstd sem checksum externo podem nao
+detectar alteracoes que permanecam streams validos; tar nao preserva
+uid/gid/permissoes/mtime na extracao; CAB/7z nao entregues (LZX/MS-XCA Faixa B
+fora; 7z adiado); Python CLI/daemon/GUI ainda nao expoem os codecs/conteineres
+novos (Onda 5); release local nao regenerada.
 
 ## Etapas implementadas
 

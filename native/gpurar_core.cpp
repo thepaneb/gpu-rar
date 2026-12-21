@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "gpurar_codec_api.h"
+#include "gpurar_container_api.h"
 #include "third_party/lzav.h"
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -53,6 +54,10 @@
 #include "third_party/lzma/Delta.h"
 #include "third_party/lzma/Bra.h"
 #include "third_party/zpaq/libzpaq.h"
+extern "C" {
+#include "third_party/lhasa/lib/lha_basic_reader.h"
+#include "third_party/lhasa/lib/crc16.h"
+}
 
 namespace libzpaq {
 void error(const char* msg) {
@@ -1571,9 +1576,11 @@ std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t ch
 }
 
 std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n, uint64_t max_out,
-                                            gpurar_cb_progresso cb = nullptr, void* user = nullptr) {
+                                            gpurar_cb_progresso cb = nullptr, void* user = nullptr,
+                                            size_t* consumido = nullptr) {
     BitReader br{in, n, 0, 0};
     std::vector<uint8_t> out;
+    if (consumido) *consumido = 0;
     if (max_out > GPURAR_MAX_SAIDA_ABS) max_out = GPURAR_MAX_SAIDA_ABS;
     bool final = false;
     while (!final) {
@@ -1675,6 +1682,7 @@ std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n, uint64_
         }
         if (cb) cb((uint64_t)out.size(), 0, user);
     }
+    if (consumido) *consumido = br.pos + (br.bit ? 1 : 0);
     return out;
 }
 
@@ -2099,6 +2107,70 @@ GPURAR_EXPORT int GPURAR_API(gpurar_compress_ex_progresso)(
 
 GPURAR_EXPORT uint32_t GPURAR_API(crc32)(const uint8_t* in, uint64_t n) {
     return crc32_buf(in, (size_t)n);
+}
+
+// ---------------------------------------------------------------------------
+// API C dos formatos/contêineres standalone (Onda 4) - gpurar_container_api.h
+// ---------------------------------------------------------------------------
+GPURAR_EXPORT int GPURAR_API(container_total)() { return (int)kContainersTotal; }
+
+GPURAR_EXPORT const char* GPURAR_API(container_nome)(int id) {
+    const GpurarContainerDef* d = container_por_id(id);
+    return d ? d->nome : nullptr;
+}
+
+GPURAR_EXPORT int GPURAR_API(container_id_por_nome)(const char* nome) {
+    const GpurarContainerDef* d = container_por_nome(nome);
+    return d ? d->id : -1;
+}
+
+GPURAR_EXPORT int GPURAR_API(container_detectar)(const uint8_t* in, uint64_t n) {
+    if (n > 0 && !in) return -1;
+    return container_detectar_impl(in, (size_t)n);
+}
+
+GPURAR_EXPORT int GPURAR_API(container_comprimir)(
+    int id, const uint8_t* in, uint64_t n, int32_t nivel, gpurar_cb_progresso cb,
+    void* user, uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (cb && n > 0) cb(0, n, user);
+        std::vector<uint8_t> res = container_compress_interno(id, in, (size_t)n, (int)nivel);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        if (cb) cb(n, n, user);
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int GPURAR_API(container_descomprimir)(
+    int id, const uint8_t* in, uint64_t n, uint64_t max_out, gpurar_cb_progresso cb,
+    void* user, uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (max_out > GPURAR_MAX_SAIDA_ABS) max_out = GPURAR_MAX_SAIDA_ABS;
+        if (cb && n > 0) cb(0, n, user);
+        std::vector<uint8_t> res = container_decompress_interno(
+            id, in, (size_t)n, max_out, cb, user);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        if (cb) cb(n, n, user);
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
 }
 
 GPURAR_EXPORT void GPURAR_API(free)(void* p) { std::free(p); }

@@ -97,6 +97,25 @@ try {
         "third_party\lzma\Sha256.c"
         "third_party\lzma\Sha256Opt.c", "third_party\lzma\Bra.c",
         "third_party\lzma\Bra86.c", "third_party\lzma\Delta.c"
+        "third_party\lhasa\lib\crc16.c",
+        "third_party\lhasa\lib\ext_header.c",
+        "third_party\lhasa\lib\lha_decoder.c",
+        "third_party\lhasa\lib\lha_file_header.c",
+        "third_party\lhasa\lib\lha_input_stream.c",
+        "third_party\lhasa\lib\lha_basic_reader.c",
+        "third_party\lhasa\lib\lha_endian.c",
+        "third_party\lhasa\lib\lh1_decoder.c",
+        "third_party\lhasa\lib\lh5_decoder.c",
+        "third_party\lhasa\lib\lh6_decoder.c",
+        "third_party\lhasa\lib\lh7_decoder.c",
+        "third_party\lhasa\lib\lhx_decoder.c",
+        "third_party\lhasa\lib\lk7_decoder.c",
+        "third_party\lhasa\lib\lz5_decoder.c",
+        "third_party\lhasa\lib\lzs_decoder.c",
+        "third_party\lhasa\lib\null_decoder.c",
+        "third_party\lhasa\lib\pm1_decoder.c",
+        "third_party\lhasa\lib\pm2_decoder.c",
+        "third_party\lhasa\lib\lha_arch_win32.c"
     )
     $lzham = @(
         "third_party\lzham\lzhamdecomp\lzham_assert.cpp",
@@ -122,7 +141,7 @@ try {
     )
     & cl.exe /nologo /O1 /EHsc /std:c++17 /MD /Zi /fsanitize=address /DGPURAR_FUZZ_STANDALONE /DLZHAM_ANSI_CPLUSPLUS=1 /DZ7_ST /DNOJIT `
         "/Ithird_party\lzham\include" "/Ithird_party\lzham\lzhamdecomp" "/Ithird_party\lzham\lzhamcomp" `
-        "/Ithird_party\brotli\include" `
+        "/Ithird_party\brotli\include" "/Ithird_party\lhasa\lib" "/Ithird_party\lhasa\lib\public" `
         "/Fe:fuzz_asan.exe" "fuzz_target.cpp" "lz77_cpu.cpp" @vendor @lzham advapi32.lib
     if ($LASTEXITCODE -ne 0) { throw "cl /fsanitize=address falhou ($LASTEXITCODE)" }
     if (-not $SoCompilar) {

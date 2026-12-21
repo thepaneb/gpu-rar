@@ -1773,3 +1773,129 @@ em ~115-148 MiB/s e a de bzip2 em ~79-90 MiB/s.
   nível 2 em interpretador `NOJIT`; Brotli default é nível 6; Python
   CLI/daemon/GUI ainda não expõem os codecs novos (Onda 5); release local
   `dist/release/v0.2.0/` não regenerada nesta onda.
+
+## Fase 6 - Onda 4 (formatos legados e contêineres: LZH/LHA, .Z, gzip, standalone, tar/untar e ZIP extras)
+
+Data: **2026-12-21**. Escopo entregue (sem novos kernels CUDA; CPU-only como as
+Ondas 2 e 3):
+
+- **LZH/LHA (codec 28)** em `native/gpurar_codecs_onda4_impl.h`: decoder
+  vendorizado **lhasa 0.4.0** (`native/third_party/lhasa/`, ISC) para
+  `-lh0-..-lh7-`, `-lhx-`, `-lk7-`, `-lz4-`, `-lz5-`, `-lzs-` e
+  `-pm0-..-pm2-`; encoder próprio `-lh5-` (LZ77 janela 16 KiB + Huffman por
+  bloco) com fallback `-lh0-`, arquivo LHA level 0 de um único arquivo
+  (`dados`, CRC16, terminador NUL). O decoder valida cabeçalho/CRC16/tamanho,
+  exige arquivo regular único e rejeita múltiplos arquivos ou bytes extras
+  não-padding (aceita terminador NUL e padding 0x1A do PMarc). Sem níveis;
+  filtros delta/bcj/shuffle do mini-header preservados.
+- **Contêineres standalone** (`native/gpurar_container_api.h` + implementação em
+  `native/gpurar_codecs_onda4_impl.h`), exportados no core e no CUDA com
+  prefixos `gpurar_core_`/`gpurar_cuda_`: IDs 1 gzip, 2 bzip2, 3 xz, 4 lzma,
+  5 zstd, 6 brotli, 7 lz4 frame, 8 lzfse, 9 z (`.Z`), 10 zpaq e 11 lzh;
+  `container_total`, `container_nome`, `container_id_por_nome`,
+  `container_detectar` (magic), `container_comprimir` e
+  `container_descomprimir` com `max_out`, callbacks e erros textuais.
+- **`.Z` (Unix compress/LZW)**: encoder/decoder próprios (9..16 bits, block
+  mode; decoder também aceita non-block); sem checksum nativo; validado por
+  encoder Python de referência (9/12/16 bits block/non-block) e pelo
+  `gzip -dc` no encoder. **gzip (RFC 1952)**: wrapper próprio sobre o Deflate
+  do core (header 10 B sem FNAME, CRC32+ISIZE; decoder aceita FEXTRA/FNAME/
+  FCOMMENT/FHCRC e membros concatenados). bzip2 e Zstd aceitam membros/frames
+  concatenados; xz aceita multi-bloco no stream (um stream por arquivo);
+  LZMA-alone com tamanho desconhecido decodifica em streaming pelo marcador
+  de fim; Brotli não tem magic (auto pela extensão `.br`).
+- **ZIP leitura extra**: `gpurar/zipmod.py` (`ler_zip`/`ler_zip_gpu`) e a CLI
+  Rust `unzip` leem métodos 12 (bzip2), 14 (LZMA) e 93 (Zstandard, com
+  fallback ctypes do codec nativo 17 em Python sem `compression.zstd`), além
+  de 0/8; validam CRC32/tamanho e rejeitam criptografia, método desconhecido e
+  caminho inseguro. Escrita ZIP continua stored/Deflate.
+- **CLI Rust**: `container <compress|decompress> ... --formato auto|nome`
+  (extensão na compressão, magic/extensão na descompressão), níveis e JSON;
+  `tar`/`untar` ustar (criação de arquivos regulares, nomes <=100 B, com
+  gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse por extensão `.tar.*` ou
+  `--formato`; extração segura contra `..`/absolutos/backslash/symlink/
+  hardlink/dispositivo/PAX/GNU longname, valida checksum, exige blocos finais
+  zero e aplica `--limite-mib`).
+
+### Benchmark (mesmo dataset 4 MiB misto das Ondas 2/3, CLI `gpurar-native`, CPU, mediana de 7)
+
+`container` sem chunk (arquivo único; `gzip`/`bzip2`/`xz`/`lzma`/`zstd`/
+`brotli`/`lz4`/`lzfse`/`zpaq`/`lzh` níveis default) e `lzh-codec` via
+`.gpurar --algoritmo lzh` (chunk 1 MiB). Os tempos incluem startup da CLI
+(~6 ms), I/O e CRC32; dados do JSON bruto em `bench_onda4.py` (temporário):
+
+| formato | bytes | razão | compressão MiB/s | descompressão MiB/s |
+|---|---:|---:|---:|---:|
+| gzip (Deflate do core) | 325620 | 12,88× | 87,8 | 131,7 |
+| bzip2 (nv default 9) | 314279 | 13,35× | 6,5 | 94,4 |
+| xz (nv default 6) | 308932 | 13,58× | 33,4 | 229,7 |
+| lzma (nv default 6) | 312426 | 13,42× | 31,9 | 158,8 |
+| zstd (nv default 3) | 308004 | 13,62× | 316,6 | 243,5 |
+| brotli (nv default 6) | 310450 | 13,51× | 160,2 | 195,4 |
+| lz4 frame (nv default 0) | 335033 | 12,52× | 211,8 | 183,3 |
+| lzfse | 313130 | 13,39× | 129,4 | 230,7 |
+| .Z (maxbits 16, block) | 529433 | 7,92× | 86,2 | 133,7 |
+| zpaq (nv default 3) | 309170 | 13,57× | 15,0 | 11,8 |
+| lzh container (lh5) | 327628 | 12,80× | 96,9 | 121,2 |
+| lzh via `.gpurar` (chunk 1 MiB) | 327421 | 12,81× | 80,4 | 93,1 |
+
+O `.Z` fica atrás por ser LZW clássico (sem janela de 16 KiB/32 KiB com
+matches longos), enquanto os formatos modernos reutilizam os codecs das Ondas
+2/3 e mantêm throughput de descompressão alto (xz/LZMA2 229,7 MiB/s; Zstd
+243,5; Brotli 195,4; LZFSE 230,7). ZPAQ continua lento por modelagem/context
+mixing (`NOJIT`); LZH/LHA equilibra razão (~12,8×) e velocidade (97/121 MiB/s).
+
+### Validação e testes
+
+- `tests/test_formatos.py` (16ª suíte): **tudo certo** — registro/API C
+  (LZH 28 implementado, faixa A, gpu=0, sem níveis, filtros 0xF; 11 contêineres
+  e aliases), LZH roundtrip/formato/níveis(0)/filtros/`max_out`/12 truncamentos/
+  corrupções/byte extra não-zero rejeitado + 8 fixtures históricas do lhasa
+  (`lh0`, `lh1`, `lh5`, `lh6`, `lh7`, `lz5`, `pm2`, `lfn`, com CRC32/tamanho),
+  `.Z` contra encoder Python (9/12/16 bits, block/non-block) e `gzip -dc`,
+  contêineres roundtrip/detecção por magic/`max_out`/níveis inválidos/byte
+  extra rejeitado (exceto `.Z`, sem checksum/framing) e referências Python
+  `gzip`/`bz2`/`lzma`/xz (checks None/CRC32/CRC64/SHA256)/`zstandard`/
+  `brotli`/`lz4.frame` (opcionais), gzip com FEXTRA+FNAME+FCOMMENT+FHCRC e
+  membros concatenados, ZIP stored/deflate/bzip2/LZMA/Zstd no `zipmod` (Python
+  3.14 com `compression.zstd` e fallback `_zstd_nativo`) e `zipmod` rejeitando
+  CRC/criptografia/método desconhecido, CLI `container` (auto compress/
+  decompress, JSON, nível, erros), CLI `unzip` (métodos 12/14/93, criptografia,
+  `../`), CLI `tar`/`untar` (tar/bzip2/xz/lzma/zstd/brotli/lz4/lzfse +
+  tarfile Python + diretório/arquivo vazio + casos maliciosos traversal/
+  symlink + checksum/truncado/lixo pós-bloco + `--limite-mib 1` + erros) e
+  `.gpurar`/`codec` com `--algoritmo lzh` (filtros delta/shuffle).
+- **16 suítes Python verdes** (`test_roundtrip`, `test_arquivo`,
+  `test_mtf_par`, `test_native`, `test_zip_deflate`, `test_cli`, `test_daemon`,
+  `test_core_nativo`, `test_cuda_deflate`, `test_progresso_workers`,
+  `test_fuzz_nativo`, `test_codecs`, `test_codecs_lz`, `test_codecs_modern`,
+  `test_codecs_alto`, `test_formatos`); `cargo test --release` do desktop:
+  3 ok; `actionlint` e PyYAML ok nos 4 workflows + `.github/actionlint.yaml`.
+- **Fuzz/ASan**: `native/fuzz_target.cpp` agora exercita 27 codecs (Ondas
+  0+1+2+3+4, incluindo 28 LZH) e os 11 decoders de contêiner (`container_
+  detectar`/`container_decompress_interno` com teto 4096); fontes lhasa
+  adicionados a `tools/build_fuzz_asan.ps1`/`.sh` (C/C++ vendorizados e
+  `lha_arch_win32/unix`). `tools/build_fuzz_asan.ps1` compilou os fontes
+  vendorizados (incluindo lhasa) com MSVC `/fsanitize=address`; seed 42 com
+  400 iterações + sementes válidas/mutadas/truncadas: `fuzz standalone ok`
+  (`fuzz ASan ok`).
+- **Builds afetados**: `gpurar_core.dll` (2.283.008 B), `gpurar_cuda.dll`
+  (3.609.088 B; compila também lhasa/contêineres vendorizados via nvcc) e
+  `gpurar-native.exe` (310.784 B; novos comandos container/tar/untar e unzip
+  extras); scripts Windows/Unix (`build_gpurar_core.ps1`,
+  `build_gpurar_cuda.ps1`, `build_fuzz_asan.ps1`, `build_native_unix.sh`,
+  `build_fuzz_asan.sh` via gerador) atualizados com fontes/include paths do
+  lhasa; `ci.yml` e `cuda.yml` executam `tests/test_formatos.py`;
+  `fuzz.yml` regenerado com o build ASan/libFuzzer incluindo lhasa.
+- **Limitações assumidas na Onda 4**: CPU-only; `.Z` sem checksum (truncamento
+  pode gerar prefixo válido; `max_out` limita); gzip aceita nível 0..9 mas o
+  Deflate do core é guloso (nível não altera o parser); encoder LZH só
+  LH5/LH0 de arquivo único (`dados`), decoder não aceita múltiplos arquivos/
+  diretórios; xz standalone lê multi-bloco de um stream (sem streams
+  concatenados) e codifica 1 bloco LZMA2 puro/chunk com CRC64; LZFSE sem
+  checksum (valida magic/EOS/limites) e Zstd sem checksum externo podem não
+  detectar corrupções que ainda formem stream válido; `tar` não preserva
+  uid/gid/permissões/mtime na extração nem lê PAX/GNU longname/links; CAB e
+  7z não entregues (LZX/MS-XCA são Faixa B fora do escopo atual; 7z adiado);
+  Python CLI/daemon/GUI ainda não expõem os codecs/contêineres novos (Onda 5);
+  release local `dist/release/v0.2.0/` não regenerada nesta onda.

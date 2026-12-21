@@ -554,7 +554,7 @@ em ordem recomendada:
   `empacotar_windows.ps1` + `compilar_instalador.ps1 -Tipo portatil` (a release
   automática inclui o `-SemDeps` de 34,97 MB).
 
-**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1, 2 e 3
+**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1, 2, 3 e 4
 concluídas; plano completo em `docs/codecs-livres.md`)**
 - **Onda 0 (concluída em 2026-12-20; `tests/test_codecs.py`, 12ª suíte)**:
   `native/gpurar_codec_api.h` com IDs 0–31, struct `gpurar_codec_info` e
@@ -700,6 +700,38 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   projeto vêm do core); PPMd var.I com header próprio; ZPAQ em interpretador
   `NOJIT`; Python CLI/daemon/GUI ainda não expõem os codecs novos (Onda 5);
   release local não regenerada.
+- **Onda 4 (concluída em 2026-12-21: formatos legados e contêineres;
+  `tests/test_formatos.py`, 16ª suíte)**: vendorizado `lhasa 0.4.0`
+  (`native/third_party/lhasa/`, ISC) para o decoder do codec **28 lzh**
+  (`-lh0-..-lh7-`, `-lhx-`, `-lk7-`, `-lz4-`, `-lz5-`, `-lzs-`,
+  `-pm0-..-pm2-`); encoder próprio `-lh5-` (LZ77 16 KiB + Huffman por bloco)
+  com fallback `-lh0-`, arquivo LHA level 0 de um arquivo (`dados`, CRC16,
+  terminador NUL). Novo `native/gpurar_container_api.h` + implementação em
+  `native/gpurar_codecs_onda4_impl.h`: contêineres standalone IDs 1..11 (gzip,
+  bzip2, xz, lzma, zstd, brotli, lz4 frame, lzfse, .Z, zpaq, lzh) com
+  detecção por magic, `container_comprimir/descomprimir` e `max_out`;
+  `.Z`/LZW compress próprio (9..16 bits, block/non-block no decode), wrapper
+  gzip RFC 1952 (CRC32/ISIZE/FHCRC, flags e membros concatenados), bzip2/gzip/
+  Zstd com streams concatenados e xz multi-bloco (um stream). LZH valida
+  cabeçalho/CRC16/tamanho, exige arquivo regular único e rejeita extras
+  não-padding (aceita NUL/0x1A do PMarc). ZIP leitura métodos 12 (bzip2), 14
+  (LZMA) e 93 (Zstd) em `gpurar/zipmod.py` (`ler_zip`/`ler_zip_gpu`, com
+  fallback nativo do codec 17) e na CLI Rust `unzip`. CLI Rust ganhou
+  `container <compress|decompress>` (`--formato auto|nome`), `tar`/`untar`
+  ustar com codecs e extração segura (sem traversal/symlink/PAX/GNU longname;
+  valida checksum/blocos finais e `--limite-mib`). Testes: LZH contra 8
+  fixtures históricas do lhasa (CRC32/tamanho), `.Z` contra encoder Python de
+  referência e `gzip -dc`, contêineres contra gzip/bz2/lzma/xz/zstandard/
+  brotli/lz4 Python (opcionais), ZIP 12/14/93 no Python e Rust, tar/untar +
+  tarfile Python + casos maliciosos/limites, CLI JSON/erros e `.gpurar`/
+  `codec` lzh. `fuzz_target.cpp` ampliado para 27 codecs + 11 contêineres.
+  Limitações: CPU-only; `.Z` sem checksum; encoder LZH só LH5/LH0 de arquivo
+  único; xz standalone um stream (multi-bloco; encode 1 bloco LZMA2/chunk
+  CRC64); LZFSE/Zstd sem checksum externo podem não detectar alterações que
+  formem stream válido; tar não preserva uid/gid/permissões/mtime na extração;
+  CAB/7z não entregues (LZX/MS-XCA Faixa B fora; 7z adiado); Python
+  CLI/daemon/GUI ainda não expõem os codecs/contêineres novos (Onda 5);
+  release local não regenerada.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
@@ -760,12 +792,16 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   `native/third_party/bzip2/` (bzip2 1.0.8 BSD-like vendorizado),
   `native/third_party/lzma/` (LZMA SDK/7-Zip 24.09 domínio público vendorizado),
   `native/third_party/zpaq/` (libzpaq 7.15 Unlicense/domínio público vendorizado),
+  `native/gpurar_container_api.h` e `native/gpurar_codecs_onda4_impl.h`
+  (Onda 4: contêineres standalone, .Z, gzip e LZH/LHA), `native/third_party/lhasa/`
+  (lhasa 0.4.0 ISC vendorizado),
   `native/gpurar_cuda.cu` (alg2 + Deflate/ZIP CUDA + DP paralelo),
   `native/lz77_native.cu`, `native/deflate_pack.cu`, `native/inflate_native.cu`,
   `native/lz77_cpu.cpp`, `native/fuzz_target.cpp` (alvo libFuzzer/ASan); CLI
   Rust: `native/cli_rust/src/main.rs` (`codecs`, `--algoritmo nome|id`,
   `--nivel`, `--filtro`, `--motor`, `--progresso`, `--limite-mib`,
-  `--parsing/--podar/--iteracoes/--workers`).
+  `--parsing/--podar/--iteracoes/--workers`, `container`, `tar`, `untar`,
+  `--formato`, leitura ZIP 12/14/93).
 - Desktop Tauri v2: `desktop/` (`desktop/README.md`, `desktop/ui/`,
   `desktop/src-tauri/src/main.rs`, `jobs.rs`, `tauri.conf.json`, `icons/`).
 - Build e distribuição: `tools/build_gpurar_core.ps1`,
@@ -778,11 +814,12 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   `tools/build_fuzz_asan.ps1`, `tools/build_fuzz_asan.sh`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
 - CI/workflows: `.github/workflows/ci.yml`, `release.yml`, `cuda.yml`,
   `fuzz.yml` (fuzz Python, ASan/libFuzzer e lint), `.github/actionlint.yaml`.
-- Testes (15 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
+- Testes (16 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
   `test_mtf_par.py`, `test_native.py`, `test_zip_deflate.py`, `test_cli.py`,
   `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,
   `test_progresso_workers.py`, `test_fuzz_nativo.py`, `test_codecs.py`,
-  `test_codecs_lz.py`, `test_codecs_modern.py`, `test_codecs_alto.py`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
+  `test_codecs_lz.py`, `test_codecs_modern.py`, `test_codecs_alto.py`,
+  `test_formatos.py`; fixtures LZH históricas em `tests/fixtures/lhasa/`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
 - Catálogo/plano de codecs livres e de patentes expiradas (Fase 6):
   `docs/codecs-livres.md`; avisos de licenças: `THIRD_PARTY_NOTICES.md`.
 - Resultados que embasam os números: `docs/resultados.md`,

@@ -267,8 +267,83 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   Python CLI/daemon/GUI ainda não expõem os codecs novos (Onda 5); release
   local `dist/release/v0.2.0/` não regenerada.
 
+
+**Onda 4 - concluída em 2026-12-21 (formatos legados e contêineres)**
+(`tests/test_formatos.py`, 16ª suíte):
+
+- Vendorizado **lhasa 0.4.0** (`native/third_party/lhasa/`, ISC) e adicionado
+  o codec **28 lzh** (`native/gpurar_codecs_onda4_impl.h`): o decoder lhasa lê
+  arquivos LHA/LZH (`-lh0-..-lh7-`, `-lhx-`, `-lk7-`, `-lz4-`, `-lz5-`,
+  `-lzs-`, `-pm0-..-pm2-`); o encoder próprio gera `-lh5-` (LZ77 janela 16 KiB
+  + Huffman por bloco) ou `-lh0-` (stored) em arquivo LHA level 0 de um único
+  arquivo (`dados`) com CRC16 e terminador NUL. O decoder exige um arquivo
+  regular, valida cabeçalho/CRC16/tamanho e rejeita múltiplos arquivos ou bytes
+  extras não-padding (aceita terminador NUL e padding 0x1A de PMarc). Sem
+  níveis (0); filtros delta/bcj/shuffle do mini-header preservados.
+- Novo header e API C de contêineres standalone (`native/gpurar_container_api.h`,
+  implementação em `native/gpurar_codecs_onda4_impl.h`): IDs 1 **gzip**, 2
+  **bzip2**, 3 **xz**, 4 **lzma**, 5 **zstd**, 6 **brotli**, 7 **lz4 frame**,
+  8 **lzfse**, 9 **z** (`.Z`/compress LZW), 10 **zpaq** e 11 **lzh**;
+  exportados no core e no CUDA (`container_total`, `container_nome`,
+  `container_id_por_nome`, `container_detectar`, `container_comprimir`,
+  `container_descomprimir`).
+- **`.Z` (Unix compress/LZW)**: encoder/decoder próprios (9..16 bits, block
+  mode; o decoder aceita também stream non-block), sem checksum nativo;
+  validado por encoder de referência Python (9/12/16 bits block/non-block) e
+  pelo `gzip -dc` (referência independente) no encoder; rejeita magic/flags/
+  maxbits inválidos e respeita `max_out`.
+- **gzip (RFC 1952)**: wrapper próprio sobre o Deflate do core (header de
+  10 B sem FNAME, CRC32+ISIZE; decoder aceita FEXTRA/FNAME/FCOMMENT/FHCRC,
+  membros concatenados e valida CRC32/ISIZE). **bzip2/xz/LZMA/Zstd/Brotli/LZ4
+  frame/LZFSE/ZPAQ** reutilizam os codecs vendorizados da Onda 2/3 em
+  streaming quando o tamanho não é conhecido; bzip2 e gzip aceitam membros
+  concatenados; Zstd aceita frames concatenados; xz aceita multi-bloco no
+  stream (um stream `.xz` por vez); Brotli não tem magic (auto pela extensão
+  `.br` na CLI); entradas com bytes extras/truncamento/corrupção detectável
+  são rejeitadas e `max_out` limita a expansão em todos.
+- **ZIP leitura extra**: `gpurar/zipmod.py` (`ler_zip`/`ler_zip_gpu`) e a CLI
+  Rust `unzip` leem os métodos 12 (bzip2), 14 (LZMA, header ZIP + stream raw
+  convertido para LZMA-alone) e 93 (Zstandard; em Python 3.12 sem
+  `compression.zstd` cai no codec nativo 17 via ctypes), além de 0/8;
+  validam tamanho/CRC32, rejeitam entrada criptografada, método desconhecido e
+  caminho inseguro. Escrita ZIP continua só stored/Deflate.
+- **CLI Rust**: novo comando `container <compress|decompress>` com
+  `--formato auto|<nome>` (extensão na compressão, magic/extensão na
+  descompressão), níveis e JSON; novos `tar`/`untar` (ustar; criação só de
+  arquivos regulares, nomes <=100 B, com gzip/bzip2/xz/lzma/zstd/brotli/lz4/
+  lzfse por extensão `.tar.*` ou `--formato`; extração segura que rejeita
+  `..`/absolutos/backslash/symlink/hardlink/dispositivo/tipos PAX/GNU
+  longname, valida checksum, exige blocos finais zero e aplica
+  `--limite-mib`; pastas são criadas/aceitas na extração).
+- **Testes** (`tests/test_formatos.py`): registro/API C, LZH roundtrip/
+  formato/filtros/níveis/truncamentos/bytes extras + 8 fixtures históricas do
+  lhasa (lh0..lh7/lz5/pm2/lfn com CRC32 e tamanho), `.Z` contra encoder Python
+  e `gzip` (quando presente), contêineres roundtrip/detecção/`max_out`/níveis
+  inválidos/bytes extras/referências Python (gzip, bz2, lzma/xz, zstandard,
+  brotli, lz4.frame; `lz4`/`zstandard`/`brotli` opcionais), gzip com todos os
+  flags do header e membros concatenados, ZIP 12/14/93 no Python e Rust,
+  tar/untar + tarfile Python + segurança/limites, CLI JSON/erros e
+  `.gpurar`/`codec` com `--algoritmo lzh`. **16 suítes Python verdes** e
+  `cargo test --release` 3 ok; fuzz/ASan ampliado para 27 codecs (inclui 28) e
+  os 11 decoders de contêiner.
+- **Limitações assumidas da Onda 4**: CPU-only (sem kernels CUDA novos);
+  `.Z` não tem checksum (um truncamento pode produzir prefixo válido; o teto
+  `max_out` continua valendo); gzip aceita nível 0..9 mas o Deflate do core é
+  guloso (nível não altera o parser); encoder LZH só gera `-lh5-`/`-lh0-` de
+  arquivo único `dados` (sem pastas/múltiplos arquivos; decoder também não
+  aceita múltiplos arquivos); xz standalone lê um stream (multi-bloco no
+  stream, sem streams concatenados) e codifica 1 bloco LZMA2 puro por chunk
+  com CRC64; LZMA-alone com tamanho desconhecido é decodificado em streaming
+  pelo marcador de fim; LZFSE não tem checksum e valida magic/EOS/limites;
+  Zstd/LZFSE sem checksum externo podem não detectar alterações que ainda
+  formem stream válido; `tar` não preserva uid/gid/permissões/mtime na
+  extração nem lê PAX/GNU longname/links; CAB e 7z não foram entregues nesta
+  rodada (LZX/MS-XCA são Faixa B fora do escopo atual; 7z fica para avaliação
+  futura); Python CLI/daemon/GUI ainda não expõem os codecs/contêineres novos
+  (Onda 5); release local `dist/release/v0.2.0/` não regenerada.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
-`docs/resultados.md`. Ondas 4-5 permanecem planejadas.
+`docs/resultados.md`. Onda 5 (produto/hardening) permanece planejada.
 
 ## 1. Escopo
 
@@ -539,7 +614,7 @@ benchmarks em `docs/resultados.md` e commit próprio.
 | **1 - LZ rápidos (concluída em CPU/frames + GPU em lote funcional)** | throughput e compatibilidade de frame | LZ4 block/frame + HC (legacy fora), Snappy raw/framing, LZF, FastLZ 1/2, LZAV (vendorizado), LZJB, LZFX (alias LZF), Lizard 10..19 (codewords LZ4); LZO/Faixa B fora; Lizard 20..49 e Density ficam para a Onda 2 | GPU em lote implementada para LZ4/Snappy/LZF/LZFX (funcional; mais lenta que CPU; auto=CPU, --motor cuda força) | 2-4 semanas (feito) |
 | **2 — Modernos + entropia (concluída)** | FSE/tANS, frames e razão média | Zstd 1.5.7 vendorizado (frame RFC 8878, níveis 1..19/0=3), LZFSE/LZVN vendorizados (EOS validado), Density 0.14.2 vendorizado (Chameleon/Cheetah/Lion, 0=Cheetah; verificação de roundtrip + fallback), LZHAM 1.0.1 (domínio público, níveis 1..5/0=3, dicionário 1 MiB, build ANSI single-thread) e Lizard 2.2.0 níveis 20..49 (LIZv1/Huffman vendorizados; 10..19 próprios) | CPU-only nesta rodada (FSE/Zstd/LZFSE em GPU adiados) | 4-8 semanas (feito) |
 | **3 - Alto razão (concluída)** | formatos de referência e modelagem | Brotli 1.1.0 (RFC 7932, níveis 1..11/0=6), LZMA SDK 24.09 em LZMA-alone (1..9/0=6), LZMA2 + container `.xz` próprio (1..9/0=6; CRC64/CRC32/SHA256 na leitura, multi-bloco e filtros Delta/BCJ x86 internos no decoder), bzip2 1.0.8 (1..9/0=9), PPMd var.I/Ppmd8 (1..5/0=3; header interno de 3 B) e libzpaq 7.15/ZPAQ nível 2 (1..5/0=3; interpretador NOJIT; blocos concatenados, rejeita lixo/bytes extras); todos vendorizados em `native/third_party/` (domínio público/MIT/BSD/Unlicense) | CPU-only nesta rodada | 6-12 semanas (feito) |
-| **4 — Legado e contêineres** | interoperabilidade histórica | `.Z` (LZW), LZH/LHA, `tar` + codecs, gzip/bzip2/xz/zst/br/lz4/lzfse/lzma standalone, `--formato auto`; leitura opcional de ZIP bzip2/LZMA/Zstd, CAB (MSZIP; LZX se aprovado), MS-XCA (XPRESS/LZNT1/LZX read-only), 7z (LZMA/LZMA2/BCJ/Delta); LZX/MS-XCA só após revisão legal | filtros e descompressão em lote quando simples | 4–8 semanas |
+| **4 - Legado e contêineres (concluída em 2026-12-21, escopo Faixa A)** | interoperabilidade histórica | lhasa 0.4.0 (ISC) + codec 28 LZH/LHA (decoder -lh0..-lh7/lhx/lk7/lz4/lz5/lzs/pm0..pm2; encoder próprio LH5/LH0); `.Z`/LZW próprio; contêineres standalone próprios/APIs C para gzip, bzip2, xz, LZMA, Zstd, Brotli, LZ4 frame, LZFSE, .Z, ZPAQ e LZH (detecção por magic/`--formato auto`); CLI `container`/`tar`/`untar` (ustar + codecs, extração segura); leitura ZIP métodos 12/14/93 em Python e Rust | CPU-only (sem kernels novos) | 4-8 semanas (feito; CAB/7z opcionais fora desta rodada) |
 | **5 — Produto e hardening** | exposição e garantia de qualidade | CLI Rust/Python/daemon/GUI com seletor de codec e perfis “rápido/equilibrado/máximo”, progresso/cancelamento/limites em todos, benchmarks comparativos com referências, fuzz/ASan por decoder, avisos de licença, empacotamento wheel/portátil/release, CI (CPU + CUDA self-hosted) | política `--motor auto` por codec | 3–5 semanas (contínua) |
 
 ### 5.1 Marcos de decisão (gates)
@@ -577,7 +652,7 @@ LZMA2/bzip2/Brotli), legado e modelagem por último.
 
 ## 7. Decisões tomadas e próximas
 
-Decisões de **2026-12-20/21**: Onda 0 concluída primeiro; estratégia **híbrida** (próprio nos codecs simples/GPU + referência permissiva vendorizada nos complexos - usada em `lzav.h` MIT na Onda 1, Zstd/LZFSE/LZVN/Density/Lizard/LZHAM na Onda 2 e Brotli/LZMA SDK/bzip2/libzpaq na Onda 3); escopo **somente Faixa A** por enquanto (LZO clean-room e decoders LZX/MS-XCA ficam fora; contêineres legados só serão reavaliados na Onda 4). **Onda 1** concluída em CPU/frames em 2026-12-21 (GPU em lote de LZ4/Snappy/LZF/LZFX funcional, ainda mais lenta que o CPU; `--motor cuda` força e `auto` mantém CPU). **Onda 2** concluída em 2026-12-21 para **Zstd (17), LZFSE (24), LZVN (25), Density (27), LZHAM (26) e Lizard (10, níveis 20..49)**. **Onda 3** concluída em 2026-12-21 para **Brotli (18), LZMA (19), LZMA2/xz (20), bzip2 (21), PPMd (22) e ZPAQ (23)** (vendorizados em `native/third_party/`, CPU-only, testes/formato/CLI/fuzz/ASan ok). Próxima decisão: avançar para a **Onda 4** (legado e contêineres: `.Z`/LZH, tar+codecs, detecção por magic, ZIP bzip2/LZMA/Zstd, CAB/7z opcionais) ou revisar/encerrar.
+Decisões de **2026-12-20/21**: Onda 0 concluída primeiro; estratégia **híbrida** (próprio nos codecs simples/GPU + referência permissiva vendorizada nos complexos - usada em `lzav.h` MIT na Onda 1, Zstd/LZFSE/LZVN/Density/Lizard/LZHAM na Onda 2 e Brotli/LZMA SDK/bzip2/libzpaq na Onda 3); escopo **somente Faixa A** por enquanto (LZO clean-room e decoders LZX/MS-XCA ficam fora; contêineres legados só serão reavaliados na Onda 4). **Onda 1** concluída em CPU/frames em 2026-12-21 (GPU em lote de LZ4/Snappy/LZF/LZFX funcional, ainda mais lenta que o CPU; `--motor cuda` força e `auto` mantém CPU). **Onda 2** concluída em 2026-12-21 para **Zstd (17), LZFSE (24), LZVN (25), Density (27), LZHAM (26) e Lizard (10, níveis 20..49)**. **Onda 3** concluída em 2026-12-21 para **Brotli (18), LZMA (19), LZMA2/xz (20), bzip2 (21), PPMd (22) e ZPAQ (23)** (vendorizados em `native/third_party/`, CPU-only, testes/formato/CLI/fuzz/ASan ok). **Onda 4** concluída em 2026-12-21 para **LZH/LHA (28, lhasa ISC + encoder LH5/LH0 próprio), `.Z`, gzip, contêineres standalone (gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse/.Z/zpaq/lzh), CLI container/tar/untar e leitura ZIP bzip2/LZMA/Zstd**; CAB/7z ficaram fora (LZX/MS-XCA Faixa B; 7z opcional adiado). Próxima decisão: **Onda 5** (produto/hardening) ou revisar/encerrar.
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 
 - Unisys/LZW: patente US 4,558,302 expirada em 20/06/2003; homólogas

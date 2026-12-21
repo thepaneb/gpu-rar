@@ -30,7 +30,7 @@
 #include "gpurar_core.cpp"
 
 static const int GPURAR_FUZZ_CODECS[] = {3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16,
-                                         17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 29, 30};
+                                         17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30};
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (!data) return 0;
@@ -89,6 +89,18 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     try {
         (void)codec_snappy_frame_dec(data, size, 4096);
     } catch (...) {
+    }
+    // Contêineres standalone da Onda 4 (gzip/bzip2/xz/lzma/zstd/brotli/lz4/
+    // lzfse/.Z/zpaq/lzh) com teto pequeno de saída; também cobre o parser .Z.
+    try {
+        (void)container_detectar_impl(data, size);
+    } catch (...) {
+    }
+    for (int cid = 1; cid <= GPURAR_CONTAINER_MAX; ++cid) {
+        try {
+            (void)container_decompress_interno(cid, data, size, 4096, nullptr, nullptr);
+        } catch (...) {
+        }
     }
     return 0;
 }

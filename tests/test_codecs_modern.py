@@ -154,11 +154,11 @@ def main() -> int:
     checa(inf_liz.implementado == 1 and campo(inf_liz.nome) == "lizard" and
           inf_liz.nivel_min == 10 and inf_liz.nivel_max == 49 and inf_liz.gpu == 0,
           "codec 10 lizard: implementado, niveis 10..49 (10..19 proprios; 20..49 vendorizados)")
-    for cid, nome in ((28, "lzh"),):
-        inf = CodecInfo()
-        lib.gpurar_core_codec_info_por_id(cid, ctypes.byref(inf))
-        checa(inf.implementado == 0 and campo(inf.nome) == nome,
-              f"{nome} ({cid}): ainda planejado/pendente")
+    inf = CodecInfo()
+    lib.gpurar_core_codec_info_por_id(28, ctypes.byref(inf))
+    checa(inf.implementado == 1 and campo(inf.nome) == "lzh" and inf.faixa == ord("A") and
+          inf.gpu == 0 and inf.nivel_min == 0 and inf.nivel_max == 0 and inf.filtros == 0xF,
+          "lzh (28): implementado na Onda 4 (faixa A, gpu=0, sem niveis, filtros 0xF)")
 
     rng = random.Random(20261222)
     texto = (b"gpu-rar Fase 6 Onda 2: Zstd LZFSE LZVN Density FSE/ANS! " * 45 +
@@ -359,9 +359,8 @@ def main() -> int:
         jc = {}
     por_nome = {c["nome"]: c for c in jc.get("codecs", [])}
     checa(rc == 0 and all(por_nome.get(n, {}).get("implementado") is True
-                          for n in ("zstd", "lzfse", "lzvn", "lzham", "density", "lizard")) and
-          por_nome.get("lzh", {}).get("estado") == "planejado",
-          "codecs --json: Onda 2 (zstd/lzfse/lzvn/lzham/density/lizard) implementada; lzh pendente")
+                          for n in ("zstd", "lzfse", "lzvn", "lzham", "density", "lizard", "lzh")),
+          "codecs --json: Onda 2 + lzh (Onda 4) implementados")
 
     with tempfile.TemporaryDirectory(prefix="gpurar_modern_") as td:
         d = Path(td)
@@ -442,7 +441,7 @@ def main() -> int:
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "density", "--nivel", "4", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzfse", "--nivel", "1", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzham", "--nivel", "6", "--json"], "aceita n"),
-            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzh", "--json"], "implementado"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzh", "--nivel", "1", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lizard", "--nivel", "50", "--json"], "aceita n"),
             (["codec", "compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "zstd", "--frame", "--json"], "frame"),
         ):

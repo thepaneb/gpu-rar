@@ -82,6 +82,25 @@ VENDOR_SRCS=(
     "third_party/lzma/Sha256.c"
     "third_party/lzma/Sha256Opt.c"
     "third_party/lzma/Bra.c" "third_party/lzma/Bra86.c" "third_party/lzma/Delta.c"
+    "third_party/lhasa/lib/crc16.c"
+    "third_party/lhasa/lib/ext_header.c"
+    "third_party/lhasa/lib/lha_decoder.c"
+    "third_party/lhasa/lib/lha_file_header.c"
+    "third_party/lhasa/lib/lha_input_stream.c"
+    "third_party/lhasa/lib/lha_basic_reader.c"
+    "third_party/lhasa/lib/lha_endian.c"
+    "third_party/lhasa/lib/lh1_decoder.c"
+    "third_party/lhasa/lib/lh5_decoder.c"
+    "third_party/lhasa/lib/lh6_decoder.c"
+    "third_party/lhasa/lib/lh7_decoder.c"
+    "third_party/lhasa/lib/lhx_decoder.c"
+    "third_party/lhasa/lib/lk7_decoder.c"
+    "third_party/lhasa/lib/lz5_decoder.c"
+    "third_party/lhasa/lib/lzs_decoder.c"
+    "third_party/lhasa/lib/null_decoder.c"
+    "third_party/lhasa/lib/pm1_decoder.c"
+    "third_party/lhasa/lib/pm2_decoder.c"
+    "third_party/lhasa/lib/lha_arch_unix.c"
 )
 CXX_SRCS=(
 "third_party/lzham/lzhamdecomp/lzham_assert.cpp"
@@ -105,8 +124,8 @@ CXX_SRCS=(
     "third_party/lzham/lzhamlib/lzham_lib.cpp"
     "third_party/zpaq/libzpaq.cpp"
 )
-CFLAGS_COMMON=(-O1 -g -fsanitize=address -fno-omit-frame-pointer -DZ7_ST "-I$RAIZ/native/third_party/brotli/include")
-CXXFLAGS_COMMON=(-O1 -g -fsanitize=address -fno-omit-frame-pointer -std=c++17 -DNOJIT -Dunix -DLZHAM_ANSI_CPLUSPLUS=1 "-I$RAIZ/native" -I"$RAIZ/native/third_party/lzham/include" -I"$RAIZ/native/third_party/lzham/lzhamdecomp" -I"$RAIZ/native/third_party/lzham/lzhamcomp")
+CFLAGS_COMMON=(-O1 -g -fsanitize=address -fno-omit-frame-pointer -DZ7_ST "-I$RAIZ/native/third_party/brotli/include" "-I$RAIZ/native/third_party/lhasa/lib" "-I$RAIZ/native/third_party/lhasa/lib/public")
+CXXFLAGS_COMMON=(-O1 -g -fsanitize=address -fno-omit-frame-pointer -std=c++17 -DNOJIT -Dunix -DLZHAM_ANSI_CPLUSPLUS=1 "-I$RAIZ/native" -I"$RAIZ/native/third_party/lhasa/lib" -I"$RAIZ/native/third_party/lhasa/lib/public" -I"$RAIZ/native/third_party/lzham/include" -I"$RAIZ/native/third_party/lzham/lzhamdecomp" -I"$RAIZ/native/third_party/lzham/lzhamcomp")
 OBJS=()
 ci=0
 for src in "${VENDOR_SRCS[@]}"; do
@@ -120,9 +139,9 @@ for src in "${CXX_SRCS[@]}"; do
     "$CXX" "${CXXFLAGS_COMMON[@]}" -c "$RAIZ/native/$src" -o "$obj"
     OBJS+=("$obj")
 done
-"$CXX" -O1 -g -fsanitize=address -fno-omit-frame-pointer -std=c++17 -DGPURAR_FUZZ_STANDALONE "-I$RAIZ/native" -c "$RAIZ/native/fuzz_target.cpp" -o "$OBJ/fuzz_standalone.o"
+"$CXX" -O1 -g -fsanitize=address -fno-omit-frame-pointer -std=c++17 -DGPURAR_FUZZ_STANDALONE "-I$RAIZ/native" -I"$RAIZ/native/third_party/lhasa/lib" -I"$RAIZ/native/third_party/lhasa/lib/public" -c "$RAIZ/native/fuzz_target.cpp" -o "$OBJ/fuzz_standalone.o"
 "$CXX" -O1 -g -fsanitize=address -fno-omit-frame-pointer -std=c++17 "-I$RAIZ/native" -c "$RAIZ/native/lz77_cpu.cpp" -o "$OBJ/lz77_cpu.o"
 "$CXX" -O1 -g -fsanitize=address -fno-omit-frame-pointer "$OBJ/fuzz_standalone.o" "$OBJ/lz77_cpu.o" "${OBJS[@]}" -pthread -o "$RAIZ/dist/fuzz_asan"
-"$CXX" -O1 -g -fsanitize=fuzzer,address -fno-omit-frame-pointer -std=c++17 "-I$RAIZ/native" -c "$RAIZ/native/fuzz_target.cpp" -o "$OBJ/fuzz_libfuzzer.o"
+"$CXX" -O1 -g -fsanitize=fuzzer,address -fno-omit-frame-pointer -std=c++17 "-I$RAIZ/native" -I"$RAIZ/native/third_party/lhasa/lib" -I"$RAIZ/native/third_party/lhasa/lib/public" -c "$RAIZ/native/fuzz_target.cpp" -o "$OBJ/fuzz_libfuzzer.o"
 "$CXX" -O1 -g -fsanitize=fuzzer,address -fno-omit-frame-pointer "$OBJ/fuzz_libfuzzer.o" "$OBJ/lz77_cpu.o" "${OBJS[@]}" -pthread -o "$RAIZ/dist/fuzz_libfuzzer"
 echo "gerado: dist/fuzz_asan e dist/fuzz_libfuzzer"
