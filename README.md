@@ -53,6 +53,7 @@ tests/
   test_cli.py
   test_daemon.py
   test_core_nativo.py
+  test_fuzz_nativo.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   resultados.md       # análise dos resultados do benchmark
@@ -107,6 +108,7 @@ python tests/test_zip_deflate.py # Deflate/ZIP: zlib valida o encoder; inflate C
 python tests/test_cli.py         # CLI completa (deflate/inflate/zip/unzip/.gpurar/JSON)
 python tests/test_daemon.py      # daemon local JSON-RPC (TCP/stdio, progresso, cancelar)
 python tests/test_core_nativo.py # núcleo C++ puro, CUDA alg2 e CLI nativa Rust (sem torch; pula CUDA sem DLL/GPU)
+python tests/test_fuzz_nativo.py # fuzz determinístico + hardening (mutações/truncados/zip bombs/limites)
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CUDA + CLI Rust)
@@ -338,8 +340,16 @@ No motor `auto`, `.gpurar` usa CUDA para entrada ≥ 1 MiB comprimindo e
 Medido em 4 MiB (parede, inclui startup; mediana de 7): `.gpurar` alg2 CPU
 7,0–9,5 MiB/s comprimindo e 7,1–10,6 MiB/s descomprimindo; Deflate nativo
 9,4–47,2 MiB/s comprimindo (0,2–5,5% abaixo do zlib6 em razão) e inflate
-128–255 MiB/s; ZIP praticamente igual ao Deflate (+5–10 ms). Ainda faltam na
-Fase 3: fuzz de zip bombs/inflate, build CUDA em CI (exige toolkit/driver) e
+128–255 MiB/s; ZIP praticamente igual ao Deflate (+5–10 ms). **Hardening/fuzz**
+(`tests/test_fuzz_nativo.py`, 9ª suíte): os decoders nativos rejeitam streams
+truncados/mutados/lixo sem travar (pior caso ~4 ms em 140 mutações de
+`.gpurar`), o núcleo limita chunk a **16 MiB** e saída total a **1 GiB** por
+padrão (4 GiB teto absoluto), com APIs `*_limit` (`gpurar_decompress_limit`,
+`deflate_decompress_limit`) usadas pela CLI Rust; `decompress`/`inflate`/
+`unzip` aceitam `--limite-mib N` (default 1024) e o `unzip` valida o limite
+por entrada e total, além de inflar limitado ao `usize` declarado (bomba
+subdeclarada de 4 MiB → ~4 KB abortada em ~9 ms). `--chunk-mib` vai até 16.
+Ainda faltam na Fase 3: build CUDA em CI (exige toolkit/driver) e
 empacotamento automatizado de wheel/portátil para Linux/macOS (hoje o CI
 publica os `.so`/`.dylib` + `gpurar-native` como artefatos).
 

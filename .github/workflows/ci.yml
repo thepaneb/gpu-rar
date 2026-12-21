@@ -54,6 +54,7 @@ jobs:
           python tests/test_cli.py
           python tests/test_daemon.py
           python tests/test_core_nativo.py
+          python tests/test_fuzz_nativo.py
       - name: Smoke CLI/GUI
         shell: bash
         run: |

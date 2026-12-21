@@ -279,10 +279,15 @@ decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6), inflate
 `gpurar-native.exe` em `gpurar/native/`, e `dist/gpurar-portatil/` leva
 `gpurar-native.exe` na raiz e em `native/` (testado com CUDA e com
 `-SemDeps` ~237 MB); `cargo check` para Linux x86_64 e macOS aarch64 passa)*
-- Falta (opcional): fuzz de zip bombs/inflate e limites de expansão, build
-  CUDA em CI (exige toolkit/driver), empacotamento automatizado de
-  wheel/portátil para Linux/macOS (CI publica `.so`/`.dylib` + `gpurar-native`
-  como artefatos).
+- Hardening/fuzz entregue (`tests/test_fuzz_nativo.py`, 9ª suíte): mutações/
+  truncamentos/lixo em `.gpurar`, Deflate, CUDA (CPU×CUDA concordam) e CLI
+  Rust; bombas de expansão rejeitadas (zip bomb declarada e subdeclarada,
+  limite total, `.gpurar`/inflate `--limite-mib`); núcleo com limite de chunk
+  de 16 MiB, saída padrão 1 GiB (tetos/APIs `*_limit`) e checagem do total RLE
+  antes de alocar; CLI `--limite-mib` (default 1024) e `--chunk-mib <= 16`.
+- Falta (opcional): build CUDA em CI (exige toolkit/driver) e empacotamento
+  automatizado de wheel/portátil para Linux/macOS (CI publica `.so`/`.dylib` +
+  `gpurar-native` como artefatos).
 
 ## 6. Arquivos relacionados
 

@@ -881,3 +881,57 @@ bytes idênticos):
   DLL/GPU ausentes).
 
 
+
+## Fase 3 — fuzz determinístico e hardening dos decoders nativos
+
+Nova 9ª suíte `tests/test_fuzz_nativo.py` (seed fixa `0xC0FFEE`, roda em
+Windows/Linux/macOS; CUDA/CLI são pulados se ausentes). Cobre:
+
+- **`.gpurar` CPU**: 4 blobs válidos (texto, zeros, aleatório, alg1/alg2,
+  multi-chunk) → todo prefixo próprio amostrado (17–18 cortes cada) é
+  rejeitado; 140 mutações (truncar, flip de bits, sobrescrever trechos, lixo
+  no fim, cabeçalho com bytes extremos) retornam 0/1 com erro não vazio, pior
+  tempo 4,1 ms; 11 entradas de lixo/cabeçalho inválido rejeitadas; chunk
+  declarando 17 MiB em payload de 1 byte rejeitado em <0,1 ms sem alocar;
+  chunk raw com `comp != clen` rejeitado; `gpurar_decompress_limit` com
+  `max_out = n-1`/`n`/`0` rejeita/aceita/rejeita conforme esperado.
+- **Deflate CPU**: streams dinâmico/fixo/stored → todos os truncamentos
+  (95/40/504 cortes) rejeitados pelo `BitReader` endurecido; 129 mutações/lixo
+  sem travar; bomba de 4 MiB de zeros (4.080 B comprimidos) rejeitada com
+  limite 1 MiB em 2,2 ms, aceita com limite exato 4 MiB, rejeitada com
+  limite 0.
+- **CUDA**: 44 entradas mutadas/lixo produzem o mesmo `rc` e os mesmos bytes
+  do CPU (inclui fallback CPU interno); blob válido decodifica; `*_limit` no
+  CUDA rejeita acima do limite.
+- **CLI Rust**: `unzip` rejeita zip bomb declarada (4 MiB > `--limite-mib 1`)
+  indicando entrada/limite e sem criar arquivo; aceita a mesma entrada com
+  limite 8 MiB; ZIP com `usize` central subdeclarado (100 B para stream que
+  expande 4 MiB) aborta em ~9 ms via inflate limitado ao `usize`; duas
+  entradas de 700 KiB excedem limite total de 1 MiB; `inflate --limite-mib 1`
+  rejeita bomba de 4 MiB (JSON `ok:false`, sem arquivo); `decompress
+  --limite-mib 1` rejeita `.gpurar` > 1 MiB e o limite default (1024 MiB)
+  decodifica; `--chunk-mib 17` rejeitado; `.gpurar`/Deflate/ZIP mutados e
+  lixo tratados sem crash.
+
+Mudanças de código correspondentes:
+
+- **Core C++** (`gpurar_core.cpp`): `decode_payload` valida `Σ uniq[inv[i]]
+  == clen + 1` (o +1 é o sentinela da BWT) **antes** de alocar as estruturas
+  do chunk; `decode_huff` exige `n_bits <= n_words*32`, símbolos ≤ 2^20 e
+  saída ≤ 2^25; `bwt_decode` aceita símbolos ≤ 256; `.gpurar` rejeita chunks
+  > 16 MiB, saída total acima de `max_out`, `comp != clen` em chunk raw e
+  dados extras no fim (após o último chunk); limites `GPURAR_MAX_CHUNK =
+  16 MiB`, saída padrão 1 GiB, teto 4 GiB; compressão também valida
+  `chunk_size <= 16 MiB`; novos exports `gpurar_decompress_limit` e
+  `deflate_decompress_limit` (prefixados também no CUDA DLL); inflate checa
+  o limite antes de literal/match/stored (inclui `max_out = 0` = sem saída
+  não vazia).
+- **CLI Rust**: resolve os símbolos `*_limit` no core e no CUDA; `--limite-mib
+  N` (default 1024, `N >= 1`) para `decompress`/`inflate`/`unzip`; `unzip`
+  checa `usize` por entrada e total antes de inflar e passa `usize` como
+  limite ao inflate (bloqueia bombas declaradas e subdeclaradas); `--chunk-mib
+  <= 16`; `--limite-mib` documentado no `--help`.
+- **CI**: `test_fuzz_nativo.py` adicionado à lista de testes (roda em
+  Windows/Linux/macOS; sem CUDA/GPU as seções CUDA são puladas).
+
+

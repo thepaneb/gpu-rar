@@ -306,9 +306,11 @@ std::vector<int64_t> decode_huff(Reader& r) {
     for (uint64_t i = 0; i < n_words; ++i) (void)r.u8();  // gap (nao usado aqui)
     if (n_bits == 0) return {};
     if (n_syms == 0) throw std::runtime_error("stream Huffman vazio");
+    // n_bits coerente com o numero de palavras (encoder: ceil(n_bits/32)+2)
+    if (n_bits > n_words * 32) throw std::runtime_error("bitstream Huffman inconsistente");
     int maxs = 0;
     for (int64_t s : syms) {
-        if (s < 0 || s > (1 << 24)) throw std::runtime_error("simbolo Huffman invalido");
+        if (s < 0 || s > (1 << 20)) throw std::runtime_error("simbolo Huffman invalido");
         if ((int)s > maxs) maxs = (int)s;
     }
     std::vector<int> lens((size_t)maxs + 1, 0);
@@ -351,7 +353,7 @@ std::vector<int64_t> decode_huff(Reader& r) {
         if (l == 0) throw std::runtime_error("codigo Huffman invalido");
         out.push_back(tsym[v]);
         bit += l;
-        if (out.size() > (1ull << 32)) throw std::runtime_error("saida Huffman grande demais");
+        if (out.size() > (1ull << 25)) throw std::runtime_error("saida Huffman grande demais");
     }
     if (bit != n_bits) throw std::runtime_error("bitstream Huffman inconsistente");
     return out;
@@ -443,7 +445,7 @@ void bwt_decode_cpp(const std::vector<int64_t>& bwt, uint64_t primary, int64_t o
     if (primary >= m) throw std::runtime_error("BWT primary invalido");
     int maxsym = 0;
     for (int64_t v : bwt) {
-        if (v < 0 || v > (1 << 20)) throw std::runtime_error("simbolo BWT invalido");
+        if (v < 0 || v > 256) throw std::runtime_error("simbolo BWT invalido");
         if ((int)v > maxsym) maxsym = (int)v;
     }
     std::vector<uint64_t> counts((size_t)maxsym + 1, 0);
@@ -587,6 +589,13 @@ void rle_decode_cpp(const std::vector<int64_t>& vals, const std::vector<int64_t>
 // ---------------------------------------------------------------------------
 const uint8_t MAGIC[6] = {'G', 'P', 'U', 'R', 'A', 'R'};
 const int MTF_BLOCK = 8192;
+// Limites de seguranca do nucleo nativo (anti zip bomb/expansao absurda):
+// 16 MiB por chunk (o encoder Python default usa 1 MiB; CUDA ate 8 MiB) e
+// 1 GiB de saida total nas APIs sem limite explicito. As APIs *_limit
+// permitem escolher um limite menor (CLI) ate o teto absoluto de 4 GiB.
+const uint64_t GPURAR_MAX_CHUNK = 16ull << 20;
+const uint64_t GPURAR_MAX_SAIDA_PADRAO = 1ull << 30;
+const uint64_t GPURAR_MAX_SAIDA_ABS = 1ull << 32;
 
 std::vector<uint8_t> encode_payload(const uint8_t* ch, size_t n, int alg) {
 #ifdef GPURAR_CUDA_BUILD
@@ -623,11 +632,14 @@ std::vector<uint8_t> encode_payload(const uint8_t* ch, size_t n, int alg) {
     return out.b;
 }
 
-std::vector<uint8_t> decode_payload(const uint8_t* p, size_t len, int alg) {
+std::vector<uint8_t> decode_payload(const uint8_t* p, size_t len, int alg, uint64_t expected_len) {
+    if (expected_len > GPURAR_MAX_CHUNK)
+        throw std::runtime_error("chunk grande demais (limite 16 MiB)");
 #ifdef GPURAR_CUDA_BUILD
     {
         std::vector<uint8_t> saida;
-        if (gpurar_gpu::decode_payload_gpu(p, len, alg, saida)) return saida;
+        if (gpurar_gpu::decode_payload_gpu(p, len, alg, saida) && saida.size() == expected_len)
+            return saida;
     }
 #endif
     Reader r{p, len, 0};
@@ -636,18 +648,27 @@ std::vector<uint8_t> decode_payload(const uint8_t* p, size_t len, int alg) {
     std::vector<int64_t> vals = decode_huff(r);
     std::vector<int64_t> inv = decode_huff(r);
     uint64_t k = r.u64();
-    if (k > (1ull << 30)) throw std::runtime_error("tabela de comprimentos grande demais");
+    if (k > (1ull << 20)) throw std::runtime_error("tabela de comprimentos grande demais");
     if (k * 8 > r.rest()) throw std::runtime_error("tabela de comprimentos truncada");
     std::vector<int64_t> uniq((size_t)k);
     for (uint64_t i = 0; i < k; ++i) uniq[(size_t)i] = r.i64();
     if (r.off != r.len) throw std::runtime_error("payload inconsistente");
     if (vals.size() != inv.size()) throw std::runtime_error("chunk corrompido (streams inconsistentes)");
+    // valida comprimentos e o total ANTES de alocar as estruturas do chunk:
+    // a sequencia RLE expande para m = n + 1 (inclui o sentinela da BWT)
+    uint64_t alvo = expected_len + 1;
     std::vector<int64_t> lens(vals.size());
+    uint64_t total = 0;
     for (size_t i = 0; i < inv.size(); ++i) {
         int64_t idx = inv[i];
         if (idx < 0 || (uint64_t)idx >= k) throw std::runtime_error("indice de comprimento invalido");
-        lens[i] = uniq[(size_t)idx];
+        int64_t u = uniq[(size_t)idx];
+        if (u <= 0) throw std::runtime_error("comprimento de run invalido");
+        if ((uint64_t)u > alvo - total) throw std::runtime_error("chunk corrompido (tamanho)");
+        total += (uint64_t)u;
+        lens[i] = u;
     }
+    if (total != alvo) throw std::runtime_error("chunk corrompido (tamanho)");
     std::vector<int64_t> bwt;
     rle_decode_cpp(vals, lens, bwt);
     std::vector<int64_t> seq;
@@ -655,12 +676,15 @@ std::vector<uint8_t> decode_payload(const uint8_t* p, size_t len, int alg) {
     else seq.swap(bwt);
     std::vector<uint8_t> out;
     bwt_decode_cpp(seq, primary, offset, out);
+    if (out.size() != expected_len) throw std::runtime_error("chunk corrompido (tamanho)");
     return out;
 }
 
 std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chunk_size, int alg) {
     if (alg != 1 && alg != 2) throw std::runtime_error("algoritmo invalido (use 1 ou 2)");
     if (chunk_size == 0) chunk_size = 1 << 20;
+    if ((uint64_t)chunk_size > GPURAR_MAX_CHUNK)
+        throw std::runtime_error("chunk_size invalido (maximo 16 MiB no nucleo nativo)");
     Vec out;
     out.raw(MAGIC, 6);
     out.u8(2);  // VERSAO
@@ -689,7 +713,7 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
     return out.b;
 }
 
-std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n) {
+std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t max_out) {
     Reader r{in, n, 0};
     const uint8_t* magia = r.bytes(6);
     if (std::memcmp(magia, MAGIC, 6) != 0) throw std::runtime_error("nao e um arquivo .gpurar (magic invalido)");
@@ -701,19 +725,24 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n) {
     if (nchunks > (1ull << 24)) throw std::runtime_error("numero de chunks invalido");
     (void)total;
     Vec out;
+    if (max_out > GPURAR_MAX_SAIDA_ABS) max_out = GPURAR_MAX_SAIDA_ABS;
     for (uint64_t ci = 0; ci < nchunks; ++ci) {
         uint64_t clen = r.u64();
         uint32_t crc = r.u32();
         uint64_t comp = r.u64();
         uint8_t alg_chunk = alg_hdr;
         if (versao == 2) alg_chunk = r.u8();
-        if (clen > (1ull << 31) || comp > (1ull << 31)) throw std::runtime_error("tamanho de chunk invalido");
+        if (clen > GPURAR_MAX_CHUNK) throw std::runtime_error("chunk grande demais (limite 16 MiB)");
+        if (comp > (1ull << 31)) throw std::runtime_error("tamanho de chunk invalido");
+        if ((uint64_t)clen > max_out - (uint64_t)out.b.size())
+            throw std::runtime_error("saida .gpurar excede o limite (zip bomb?)");
         const uint8_t* payload = r.bytes((size_t)comp);
         std::vector<uint8_t> dec;
         if (alg_chunk == 0) {
+            if (comp != clen) throw std::runtime_error("chunk corrompido (tamanho)");
             dec.assign(payload, payload + (size_t)comp);
         } else if (alg_chunk == 1 || alg_chunk == 2) {
-            dec = decode_payload(payload, (size_t)comp, (int)alg_chunk);
+            dec = decode_payload(payload, (size_t)comp, (int)alg_chunk, clen);
         } else {
             throw std::runtime_error("algoritmo de chunk nao suportado");
         }
@@ -721,6 +750,7 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n) {
         if (crc32_buf(dec.data(), dec.size()) != crc) throw std::runtime_error("chunk corrompido (CRC32 nao confere)");
         out.b.insert(out.b.end(), dec.begin(), dec.end());
     }
+    if (r.off != r.len) throw std::runtime_error("dados extras no final do arquivo .gpurar");
     return out.b;
 }
 
@@ -1185,9 +1215,10 @@ std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t ch
     return w.out;
 }
 
-std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n) {
+std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n, uint64_t max_out) {
     BitReader br{in, n, 0, 0};
     std::vector<uint8_t> out;
+    if (max_out > GPURAR_MAX_SAIDA_ABS) max_out = GPURAR_MAX_SAIDA_ABS;
     bool final = false;
     while (!final) {
         final = br.bits(1) != 0;
@@ -1200,6 +1231,8 @@ std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n) {
             br.pos += 4;
             if ((uint16_t)(len ^ 0xFFFF) != nlen) throw std::runtime_error("LEN/NLEN invalido");
             if (br.pos + len > br.len) throw std::runtime_error("bloco stored truncado");
+            if ((uint64_t)len > max_out - (uint64_t)out.size())
+                throw std::runtime_error("saida Deflate excede o limite");
             out.insert(out.end(), br.p + br.pos, br.p + br.pos + len);
             br.pos += len;
             continue;
@@ -1257,6 +1290,8 @@ std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n) {
         for (;;) {
             int sym = deflate_decode_sym(br, llt);
             if (sym < 256) {
+                if ((uint64_t)out.size() >= max_out)
+                    throw std::runtime_error("saida Deflate excede o limite");
                 out.push_back((uint8_t)sym);
             } else if (sym == 256) {
                 break;
@@ -1271,8 +1306,8 @@ std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n) {
                 if (DL_DIST_EXTRA[ds]) dist += (int)br.bits(DL_DIST_EXTRA[ds]);
                 if (dist <= 0 || dist > 32768 || (size_t)dist > out.size())
                     throw std::runtime_error("distancia Deflate invalida");
-                if (out.size() + (size_t)len > (1ull << 32))
-                    throw std::runtime_error("saida Deflate grande demais");
+                if ((uint64_t)len > max_out - (uint64_t)out.size())
+                    throw std::runtime_error("saida Deflate excede o limite");
                 for (int k = 0; k < len; ++k) {
                     uint8_t b = out[out.size() - (size_t)dist];
                     out.push_back(b);
@@ -1325,7 +1360,28 @@ GPURAR_EXPORT int GPURAR_API(gpurar_decompress)(const uint8_t* in, uint64_t n,
     if (out_len) *out_len = 0;
     try {
         if (n > 0 && !in) throw std::runtime_error("entrada nula");
-        std::vector<uint8_t> res = gpurar_decompress_cpp(in, (size_t)n);
+        std::vector<uint8_t> res = gpurar_decompress_cpp(in, (size_t)n, GPURAR_MAX_SAIDA_PADRAO);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+// Como gpurar_decompress, mas recusa saidas acima de max_out bytes
+// (max_out == 0 recusa qualquer saida nao vazia; teto absoluto 4 GiB).
+GPURAR_EXPORT int GPURAR_API(gpurar_decompress_limit)(const uint8_t* in, uint64_t n,
+                                                      uint64_t max_out, uint8_t** out,
+                                                      uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        std::vector<uint8_t> res = gpurar_decompress_cpp(in, (size_t)n, max_out);
         if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
         return 0;
     } catch (const std::exception& e) {
@@ -1362,7 +1418,29 @@ GPURAR_EXPORT int GPURAR_API(deflate_decompress)(const uint8_t* in, uint64_t n,
     if (out_len) *out_len = 0;
     try {
         if (n > 0 && !in) throw std::runtime_error("entrada nula");
-        std::vector<uint8_t> res = deflate_decompress_cpp(in, (size_t)n);
+        std::vector<uint8_t> res =
+            deflate_decompress_cpp(in, (size_t)n, GPURAR_MAX_SAIDA_PADRAO);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+// Inflate com limite de saida explicito em bytes
+// (max_out == 0 recusa qualquer saida nao vazia; teto absoluto 4 GiB).
+GPURAR_EXPORT int GPURAR_API(deflate_decompress_limit)(const uint8_t* in, uint64_t n,
+                                                       uint64_t max_out, uint8_t** out,
+                                                       uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        std::vector<uint8_t> res = deflate_decompress_cpp(in, (size_t)n, max_out);
         if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
         return 0;
     } catch (const std::exception& e) {

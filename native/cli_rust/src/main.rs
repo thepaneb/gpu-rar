@@ -65,9 +65,9 @@ unsafe fn abrir_biblioteca(caminho: &str) -> *mut c_void {
 }
 
 type FnComp = unsafe extern "C" fn(*const u8, u64, u64, i32, *mut *mut u8, *mut u64) -> i32;
-type FnDecomp = unsafe extern "C" fn(*const u8, u64, *mut *mut u8, *mut u64) -> i32;
+type FnDecompLimit = unsafe extern "C" fn(*const u8, u64, u64, *mut *mut u8, *mut u64) -> i32;
 type FnDefComp = unsafe extern "C" fn(*const u8, u64, u64, *mut *mut u8, *mut u64) -> i32;
-type FnDefDecomp = unsafe extern "C" fn(*const u8, u64, *mut *mut u8, *mut u64) -> i32;
+type FnDefDecompLimit = unsafe extern "C" fn(*const u8, u64, u64, *mut *mut u8, *mut u64) -> i32;
 type FnCrc = unsafe extern "C" fn(*const u8, u64) -> u32;
 type FnFree = unsafe extern "C" fn(*mut u8);
 type FnErro = unsafe extern "C" fn() -> *const c_char;
@@ -75,9 +75,9 @@ type FnVer = unsafe extern "C" fn() -> *const c_char;
 
 struct Core {
     comp: FnComp,
-    decomp: FnDecomp,
+    decomp: FnDecompLimit,
     def_comp: FnDefComp,
-    def_decomp: FnDefDecomp,
+    def_decomp: FnDefDecompLimit,
     crc: FnCrc,
     free: FnFree,
     erro: FnErro,
@@ -141,7 +141,7 @@ type FnDisponivel = unsafe extern "C" fn() -> i32;
 /// Motor CUDA opcional (gpurar_cuda.dll): acelera .gpurar alg1/alg2.
 struct CudaMotor {
     comp: FnComp,
-    decomp: FnDecomp,
+    decomp: FnDecompLimit,
     free: FnFree,
     erro: FnErro,
     ver: FnVer,
@@ -163,8 +163,11 @@ impl CudaMotor {
                     let dll = arq.as_str();
                     let comp: FnComp =
                         std::mem::transmute(resolve(m, "gpurar_cuda_gpurar_compress", dll)?);
-                    let decomp: FnDecomp =
-                        std::mem::transmute(resolve(m, "gpurar_cuda_gpurar_decompress", dll)?);
+                    let decomp: FnDecompLimit = std::mem::transmute(resolve(
+                        m,
+                        "gpurar_cuda_gpurar_decompress_limit",
+                        dll,
+                    )?);
                     let free: FnFree = std::mem::transmute(resolve(m, "gpurar_cuda_free", dll)?);
                     let erro: FnErro =
                         std::mem::transmute(resolve(m, "gpurar_cuda_ultimo_erro", dll)?);
@@ -212,10 +215,12 @@ impl CudaMotor {
         Ok(self.pegar(ptr, len))
     }
 
-    fn descomprimir(&self, dados: &[u8]) -> Result<Vec<u8>, String> {
+    fn descomprimir(&self, dados: &[u8], limite: u64) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
-        let rc = unsafe { (self.decomp)(dados.as_ptr(), dados.len() as u64, &mut ptr, &mut len) };
+        let rc = unsafe {
+            (self.decomp)(dados.as_ptr(), dados.len() as u64, limite, &mut ptr, &mut len)
+        };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
@@ -242,12 +247,18 @@ impl Core {
         unsafe {
             let dll = arq.as_str();
             let comp: FnComp = std::mem::transmute(resolve(modulo, "gpurar_core_gpurar_compress", dll)?);
-            let decomp: FnDecomp =
-                std::mem::transmute(resolve(modulo, "gpurar_core_gpurar_decompress", dll)?);
+            let decomp: FnDecompLimit = std::mem::transmute(resolve(
+                modulo,
+                "gpurar_core_gpurar_decompress_limit",
+                dll,
+            )?);
             let def_comp: FnDefComp =
                 std::mem::transmute(resolve(modulo, "gpurar_core_deflate_compress", dll)?);
-            let def_decomp: FnDefDecomp =
-                std::mem::transmute(resolve(modulo, "gpurar_core_deflate_decompress", dll)?);
+            let def_decomp: FnDefDecompLimit = std::mem::transmute(resolve(
+                modulo,
+                "gpurar_core_deflate_decompress_limit",
+                dll,
+            )?);
             let crc: FnCrc = std::mem::transmute(resolve(modulo, "gpurar_core_crc32", dll)?);
             let free: FnFree = std::mem::transmute(resolve(modulo, "gpurar_core_free", dll)?);
             let erro: FnErro = std::mem::transmute(resolve(modulo, "gpurar_core_ultimo_erro", dll)?);
@@ -284,10 +295,12 @@ impl Core {
         Ok(self.pegar(ptr, len))
     }
 
-    fn descomprimir(&self, dados: &[u8]) -> Result<Vec<u8>, String> {
+    fn descomprimir(&self, dados: &[u8], limite: u64) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
-        let rc = unsafe { (self.decomp)(dados.as_ptr(), dados.len() as u64, &mut ptr, &mut len) };
+        let rc = unsafe {
+            (self.decomp)(dados.as_ptr(), dados.len() as u64, limite, &mut ptr, &mut len)
+        };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
@@ -300,10 +313,12 @@ impl Core {
         Ok(self.pegar(ptr, len))
     }
 
-    fn deflate_decompress(&self, dados: &[u8]) -> Result<Vec<u8>, String> {
+    fn deflate_decompress(&self, dados: &[u8], limite: u64) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
-        let rc = unsafe { (self.def_decomp)(dados.as_ptr(), dados.len() as u64, &mut ptr, &mut len) };
+        let rc = unsafe {
+            (self.def_decomp)(dados.as_ptr(), dados.len() as u64, limite, &mut ptr, &mut len)
+        };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
@@ -353,6 +368,8 @@ Opções:
   --metodo <auto|deflate|stored>  método do zip (default auto)
   --motor <auto|cpu|cuda>  motor do .gpurar (default auto: CUDA em arquivos
                            >= 1 MiB comprimindo / >= 256 KiB descomprimindo)
+  --limite-mib <N>       limite de expansão em MiB para decompress/inflate/
+                           unzip (default 1024; protege contra zip bombs)
   --json                 imprime uma linha JSON com o resultado
   GPURAR_CORE_DLL        caminho alternativo para a biblioteca do núcleo
   GPURAR_CUDA_DLL        caminho alternativo para a biblioteca CUDA
@@ -367,6 +384,7 @@ struct Args {
     algoritmo: i32,
     metodo: String,
     motor: String,
+    limite_mib: u64,
     json: bool,
 }
 
@@ -390,6 +408,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut algoritmo = 2i32;
     let mut metodo = "auto".to_string();
     let mut motor = "auto".to_string();
+    let mut limite_mib: u64 = 1024;
     let mut json = false;
     let mut i = 1;
     while i < argv.len() {
@@ -425,6 +444,12 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                     return Err("motor deve ser auto, cpu ou cuda".to_string());
                 }
             }
+            "--limite-mib" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --limite-mib".to_string()); }
+                limite_mib = argv[i].parse().map_err(|_| "limite-mib inválido".to_string())?;
+                if limite_mib == 0 { return Err("limite-mib deve ser >= 1".to_string()); }
+            }
             "--json" => json = true,
             a if a.starts_with('-') => return Err(format!("opção desconhecida: {a}")),
             a => pos.push(a.to_string()),
@@ -438,7 +463,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     }
     if algoritmo != 1 && algoritmo != 2 { return Err("algoritmo deve ser 1 ou 2".to_string()); }
     if !(chunk_mib > 0.0) { return Err("chunk-mib deve ser > 0".to_string()); }
-    Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, metodo, motor, json })
+    if chunk_mib > 16.0 { return Err("chunk-mib deve ser <= 16 (limite do núcleo nativo)".to_string()); }
+    Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, metodo, motor, limite_mib, json })
 }
 
 fn emitir_final(
@@ -461,6 +487,7 @@ fn emitir_final(
 
 fn rodar(args: &Args, core: &Core) -> Result<(), String> {
     let chunk = ((args.chunk_mib * (1024.0 * 1024.0)) as u64).max(1);
+    let limite_bytes = args.limite_mib.saturating_mul(1024 * 1024);
     let t0 = Instant::now();
     match args.comando.as_str() {
         "compress" | "decompress" | "deflate" | "inflate" => {
@@ -501,11 +528,11 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                     None => core.comprimir(&dados, chunk, args.algoritmo)?,
                 },
                 "decompress" => match &cuda {
-                    Some(g) => g.descomprimir(&dados)?,
-                    None => core.descomprimir(&dados)?,
+                    Some(g) => g.descomprimir(&dados, limite_bytes)?,
+                    None => core.descomprimir(&dados, limite_bytes)?,
                 },
                 "deflate" => core.deflate_compress(&dados, chunk)?,
-                _ => core.deflate_decompress(&dados)?,
+                _ => core.deflate_decompress(&dados, limite_bytes)?,
             };
             let (motor_txt, versao_core) = match &cuda {
                 Some(g) => ("nativo CUDA", g.versao()),
@@ -730,6 +757,15 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 if csize == 0xFFFFFFFF || usize_ == 0xFFFFFFFF || ho == 0xFFFFFFFF {
                     return Err("ZIP64 não suportado".to_string());
                 }
+                // limite de expansão (anti zip bomb): declarado por entrada e total
+                if (usize_ as u64) > limite_bytes
+                    || (total_out as u64).saturating_add(usize_ as u64) > limite_bytes
+                {
+                    return Err(format!(
+                        "limite de extração excedido (zip bomb?): {nome:?} ({} bytes; limite {} MiB)",
+                        usize_, args.limite_mib
+                    ));
+                }
                 let lnlen = u16at(ho + 26) as usize;
                 let lelen = u16at(ho + 28) as usize;
                 let data_off = ho + 30 + lnlen + lelen;
@@ -737,7 +773,9 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 let comp = &blob[data_off..data_off + csize];
                 let dados: Vec<u8> = match method {
                     0 => comp.to_vec(),
-                    8 => core.deflate_decompress(comp)?,
+                    // inflate limitado ao tamanho declarado da entrada: se o
+                    // stream expandir alem disso, aborta sem alocar o excesso
+                    8 => core.deflate_decompress(comp, usize_ as u64)?,
                     _ => return Err(format!("método ZIP não suportado ({method}) em {nome:?}")),
                 };
                 if dados.len() != usize_ { return Err(format!("entrada {nome:?} decodificou {} != {}", dados.len(), usize_)); }
