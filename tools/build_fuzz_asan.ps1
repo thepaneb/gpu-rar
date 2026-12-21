@@ -23,8 +23,24 @@ if ($LASTEXITCODE -ne 0) { throw "vcvars64 falhou" }
 foreach ($line in $envs) { if ($line -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] } }
 Push-Location $nat
 try {
+    $vendor = @(
+        "third_party\lzfse\lzfse_decode.c", "third_party\lzfse\lzfse_decode_base.c",
+        "third_party\lzfse\lzfse_encode.c", "third_party\lzfse\lzfse_encode_base.c",
+        "third_party\lzfse\lzfse_fse.c", "third_party\lzfse\lzvn_decode_base.c",
+        "third_party\lzfse\gpurar_lzvn_decode.c", "third_party\lzfse\lzvn_encode_base.c",
+        "third_party\density\globals.c", "third_party\density\algorithms\algorithms.c",
+        "third_party\density\algorithms\dictionaries.c",
+        "third_party\density\algorithms\chameleon\core\chameleon_decode.c",
+        "third_party\density\algorithms\chameleon\core\chameleon_encode.c",
+        "third_party\density\algorithms\cheetah\core\cheetah_decode.c",
+        "third_party\density\algorithms\cheetah\core\cheetah_encode.c",
+        "third_party\density\algorithms\lion\core\lion_decode.c",
+        "third_party\density\algorithms\lion\core\lion_encode.c",
+        "third_party\density\algorithms\lion\forms\lion_form_model.c",
+        "third_party\density\buffers\buffer.c", "third_party\density\structure\header.c"
+    )
     & cl.exe /nologo /O1 /EHsc /std:c++17 /MD /Zi /fsanitize=address /DGPURAR_FUZZ_STANDALONE `
-        "/Fe:fuzz_asan.exe" "fuzz_target.cpp" "lz77_cpu.cpp"
+        "/Fe:fuzz_asan.exe" "fuzz_target.cpp" "lz77_cpu.cpp" @vendor
     if ($LASTEXITCODE -ne 0) { throw "cl /fsanitize=address falhou ($LASTEXITCODE)" }
     if (-not $SoCompilar) {
         & $exe $Seed $Iteracoes
@@ -35,5 +51,6 @@ try {
     Remove-Item (Join-Path $nat "fuzz_target.obj"), (Join-Path $nat "lz77_cpu.obj"),
                (Join-Path $nat "fuzz_asan.pdb"), (Join-Path $nat "fuzz_asan.ilk"),
                (Join-Path $nat "fuzz_asan.lib"), (Join-Path $nat "fuzz_asan.exp") -Force -ErrorAction SilentlyContinue
+    Get-ChildItem $nat -Filter "*.obj" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 Write-Host ("fuzz ASan ok: {0}" -f $exe)

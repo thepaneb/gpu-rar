@@ -24,9 +24,37 @@ esac
 
 CXX="${CXX:-c++}"
 CXXFLAGS="${CXXFLAGS:--O2 -std=c++17 -shared -fPIC}"
+CC="${CC:-cc}"
+CFLAGS="${CFLAGS:--O2 -fPIC}"
+BUILD_TMP="$(mktemp -d)"
+trap 'rm -rf "$BUILD_TMP"' EXIT
+# Fontes C vendorizados da Onda 2 (lzfse/lzvn e density; compilados como C).
+VENDOR_SRCS=(
+    "third_party/lzfse/lzfse_decode.c" "third_party/lzfse/lzfse_decode_base.c"
+    "third_party/lzfse/lzfse_encode.c" "third_party/lzfse/lzfse_encode_base.c"
+    "third_party/lzfse/lzfse_fse.c" "third_party/lzfse/lzvn_decode_base.c"
+    "third_party/lzfse/gpurar_lzvn_decode.c" "third_party/lzfse/lzvn_encode_base.c"
+    "third_party/density/globals.c" "third_party/density/algorithms/algorithms.c"
+    "third_party/density/algorithms/dictionaries.c"
+    "third_party/density/algorithms/chameleon/core/chameleon_decode.c"
+    "third_party/density/algorithms/chameleon/core/chameleon_encode.c"
+    "third_party/density/algorithms/cheetah/core/cheetah_decode.c"
+    "third_party/density/algorithms/cheetah/core/cheetah_encode.c"
+    "third_party/density/algorithms/lion/core/lion_decode.c"
+    "third_party/density/algorithms/lion/core/lion_encode.c"
+    "third_party/density/algorithms/lion/forms/lion_form_model.c"
+    "third_party/density/buffers/buffer.c" "third_party/density/structure/header.c"
+)
+VENDOR_OBJS=()
+vi=0
+for src in "${VENDOR_SRCS[@]}"; do
+    obj="$BUILD_TMP/v$vi.o"; vi=$((vi + 1))
+    "$CC" $CFLAGS -c "$RAIZ/native/$src" -o "$obj"
+    VENDOR_OBJS+=("$obj")
+done
 echo "[gpurar_core] $CXX -> native/gpurar_core.$EXT"
 # lz77_cpu.cpp junto: parsing="otimo" (DP) disponivel dentro do core.
-$CXX $CXXFLAGS "$RAIZ/native/gpurar_core.cpp" "$RAIZ/native/lz77_cpu.cpp" -o "$RAIZ/native/gpurar_core.$EXT"
+$CXX $CXXFLAGS "$RAIZ/native/gpurar_core.cpp" "$RAIZ/native/lz77_cpu.cpp" "${VENDOR_OBJS[@]}" -o "$RAIZ/native/gpurar_core.$EXT"
 echo "[lz77_cpu] $CXX -> native/lz77_cpu.$EXT"
 $CXX $CXXFLAGS "$RAIZ/native/lz77_cpu.cpp" -o "$RAIZ/native/lz77_cpu.$EXT"
 
@@ -67,6 +95,6 @@ CUBFLAGS=("${NVFLAGS[@]}" "-I$CCCL_INC" "-I$(dirname "$CCCL_INC")")
 echo "[lz77/pack/gpurar_cuda] $NVCC -> native/*.cu (CUB: $CCCL_INC)"
 "$NVCC" "${CUBFLAGS[@]}" "$RAIZ/native/lz77_native.cu" -o "$RAIZ/native/lz77_native.$EXT"
 "$NVCC" "${CUBFLAGS[@]}" "$RAIZ/native/deflate_pack.cu" -o "$RAIZ/native/deflate_pack.$EXT"
-"$NVCC" "${CUBFLAGS[@]}" -Xcompiler -fPIC "$RAIZ/native/gpurar_cuda.cu" -o "$RAIZ/native/gpurar_cuda.$EXT"
+"$NVCC" "${CUBFLAGS[@]}" -Xcompiler -fPIC "$RAIZ/native/gpurar_cuda.cu" "${VENDOR_OBJS[@]}" -o "$RAIZ/native/gpurar_cuda.$EXT"
 
 echo "ok: native/*.$EXT gerados em $RAIZ/native"

@@ -74,6 +74,9 @@ inline void codec_put_le32(uint8_t* p, uint32_t v) {
 // Codecs LZ rapidos da Onda 1 + frames LZ4/Snappy.
 #include "gpurar_codecs_lz_impl.h"
 
+// Codecs modernos/entropia da Onda 2 (Zstd, LZFSE, LZVN, Density).
+#include "gpurar_codecs_modern_impl.h"
+
 // ---------------------------------------------------------------------------
 // Mini-header do payload (16 bytes) - layout em gpurar_codec_api.h
 // ---------------------------------------------------------------------------
@@ -984,17 +987,17 @@ const CodecDef kCodecs[] = {
     {14, "lzw", "LZW 9..16 bits MSB-first, clear=256/end=257 (formato proprio; .Z na Onda 4) - Onda 0", "proprio (patente expirada)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {15, "lzrw", "LZRW1-like janela 4 KiB, controle 16 bits (formato proprio) - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {16, "lzp", "LZP contexto 4 bytes, hash 64K, min match 8 (formato proprio) - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
-    {17, "zstd", "Zstandard (RFC 8878) - Onda 2", "BSD-3-Clause + PATENTS", 'A', 0, 0, 0, 0, 0},
+    {17, "zstd", "Zstandard v1.5.7 (frame padrao; niveis 1..19, 0=3) - Onda 2", "BSD-3-Clause + PATENTS (vendorizado)", 'A', 1, 0, 1, 19, CODEC_FILTROS_TODOS},
     {18, "brotli", "Brotli (RFC 7932) - Onda 3", "MIT", 'A', 0, 0, 0, 0, 0},
     {19, "lzma", "LZMA - Onda 3", "dominio publico (LZMA SDK)", 'A', 0, 0, 0, 0, 0},
     {20, "lzma2", "LZMA2 / container xz - Onda 3", "dominio publico / xz livre", 'A', 0, 0, 0, 0, 0},
     {21, "bzip2", "bzip2 (BWT+MTF+RLE+Huffman) - Onda 3", "BSD-like", 'A', 0, 0, 0, 0, 0},
     {22, "ppmd", "PPMd var.H/I - Onda 3", "dominio publico", 'A', 0, 0, 0, 0, 0},
     {23, "zpaq", "ZPAQ/PAQ (context mixing) - Onda 3", "dominio publico", 'A', 0, 0, 0, 0, 0},
-    {24, "lzfse", "LZFSE - Onda 2", "BSD-3-Clause", 'A', 0, 0, 0, 0, 0},
-    {25, "lzvn", "LZVN - Onda 2", "BSD-3-Clause", 'A', 0, 0, 0, 0, 0},
-    {26, "lzham", "LZHAM - Onda 2", "dominio publico", 'A', 0, 0, 0, 0, 0},
-    {27, "density", "Density - Onda 2", "BSD-3-Clause", 'A', 0, 0, 0, 0, 0},
+    {24, "lzfse", "LZFSE (Apple, vendorizado; formato padrao) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
+    {25, "lzvn", "LZVN (Apple, vendorizado; stream raw padrao) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
+    {26, "lzham", "LZHAM - Onda 2 (pendente de vendorizacao/build)", "dominio publico", 'A', 0, 0, 0, 0, 0},
+    {27, "density", "Density 0.14.2 (Chameleon/Cheetah/Lion; niveis 1..3, 0=Cheetah) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 1, 3, CODEC_FILTROS_TODOS},
     {28, "lzh", "LZH/LHA (-lh0..-lh7) - Onda 4", "formato livre", 'A', 0, 0, 0, 0, 0},
     {29, "huffman", "Huffman canonico estatico por bytes - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {30, "deflate", "Deflate RFC 1951 (dinamico/fixo/stored, inflate proprio) - Onda 0", "proprio (RFC livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
@@ -1039,6 +1042,14 @@ std::vector<uint8_t> codec_encode_body(int id, const uint8_t* in, size_t n, int 
             return codec_lzjb_enc(in, n, nivel);
         case GPURAR_CODEC_LIZARD:
             return codec_lizard_enc(in, n, nivel);
+        case GPURAR_CODEC_ZSTD:
+            return codec_zstd_enc(in, n, nivel);
+        case GPURAR_CODEC_LZFSE:
+            return codec_lzfse_enc(in, n, nivel);
+        case GPURAR_CODEC_LZVN:
+            return codec_lzvn_enc(in, n, nivel);
+        case GPURAR_CODEC_DENSITY:
+            return codec_density_enc(in, n, nivel);
         case GPURAR_CODEC_RLE:
             return codec_rle_enc(in, n);
         case GPURAR_CODEC_LZSS:
@@ -1077,6 +1088,14 @@ std::vector<uint8_t> codec_decode_body(int id, const uint8_t* p, size_t len, uin
             return codec_lzjb_dec(p, len, expected);
         case GPURAR_CODEC_LIZARD:
             return codec_lizard_dec(p, len, expected);
+        case GPURAR_CODEC_ZSTD:
+            return codec_zstd_dec(p, len, expected);
+        case GPURAR_CODEC_LZFSE:
+            return codec_lzfse_dec(p, len, expected);
+        case GPURAR_CODEC_LZVN:
+            return codec_lzvn_dec(p, len, expected);
+        case GPURAR_CODEC_DENSITY:
+            return codec_density_dec(p, len, expected);
         case GPURAR_CODEC_RLE:
             return codec_rle_dec(p, len, expected);
         case GPURAR_CODEC_LZSS:

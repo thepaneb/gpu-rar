@@ -1299,8 +1299,8 @@ def main() -> int:
     por_nome = {c["nome"]: c for c in jc.get("codecs", [])}
     checa(rc == 0 and all(por_nome.get(n, {}).get("implementado") is True
                           for n in ("lz4", "snappy", "lzf", "fastlz", "lzav", "lzjb", "lzfx", "lizard")) and
-          por_nome.get("zstd", {}).get("estado") == "planejado",
-          "codecs --json: Onda 1 implementada, zstd planejado")
+          por_nome.get("brotli", {}).get("estado") == "planejado",
+          "codecs --json: Onda 1 implementada, brotli planejado")
 
     with tempfile.TemporaryDirectory(prefix="gpurar_lz_") as td:
         d = Path(td)
@@ -1401,7 +1401,7 @@ def main() -> int:
                   f"CLI codec --frame {nome}: le frame da referencia Python")
         # erros esperados
         for argv, trecho in (
-            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "zstd", "--json"], "implementado"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "brotli", "--json"], "implementado"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lz4", "--nivel", "13", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "fastlz", "--nivel", "3", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lizard", "--nivel", "20", "--json"], "aceita n"),

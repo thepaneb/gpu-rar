@@ -1,0 +1,391 @@
+"""Testes da Fase 6/Onda 2: codecs modernos/entropia (Zstd, LZFSE, LZVN, Density).
+
+Valida:
+- registry/API C: IDs 17 (zstd), 24 (lzfse), 25 (lzvn), 27 (density)
+  implementados, niveis, filtros, mini-header e limites;
+- roundtrip em vazio/1 B/pequenos/repetitivo/texto/estruturado/aleatorio/BCJ,
+  niveis (Zstd 1/3/19, Density Chameleon/Cheetah/Lion), filtros
+  delta/bcj/shuffle, truncamentos e max_out;
+- formatos: Zstd frame magic 0xFD2FB528 (e interoperabilidade optional com o
+  pacote Python `zstandard` se instalado), LZFSE EOS 0x24787662, LZVN EOS
+  0x06, Density header/algoritmo;
+- CLI Rust: codecs --json, .gpurar com --algoritmo/--nivel/--filtro, JSON,
+  progresso e erros esperados.
+
+Uso: .venv\\Scripts\\python.exe tests\\test_codecs_modern.py
+"""
+
+from __future__ import annotations
+
+import ctypes
+import json
+import random
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_codecs import filtro_dec, filtro_enc, mini  # noqa: E402
+
+try:
+    import zstandard as _zstd  # type: ignore
+except Exception:  # pragma: no cover - opcional
+    _zstd = None
+
+
+class CodecInfo(ctypes.Structure):
+    _fields_ = [
+        ("id", ctypes.c_int32),
+        ("nome", ctypes.c_char * 24),
+        ("descricao", ctypes.c_char * 96),
+        ("licenca", ctypes.c_char * 32),
+        ("faixa", ctypes.c_int32),
+        ("implementado", ctypes.c_int32),
+        ("gpu", ctypes.c_int32),
+        ("nivel_min", ctypes.c_int32),
+        ("nivel_max", ctypes.c_int32),
+        ("filtros", ctypes.c_int32),
+    ]
+
+
+def campo(b: bytes) -> str:
+    return b.split(b"\x00", 1)[0].decode("utf-8", "replace")
+
+
+def main() -> int:
+    falhas = 0
+
+    def checa(cond: bool, msg: str) -> None:
+        nonlocal falhas
+        if not cond:
+            falhas += 1
+        print(f"  {'OK ' if cond else 'FALHOU'} {msg}")
+
+    suf = ".dll" if sys.platform == "win32" else (".dylib" if sys.platform == "darwin" else ".so")
+    core_path = RAIZ / "native" / f"gpurar_core{suf}"
+    cli = RAIZ / "native" / ("gpurar-native.exe" if sys.platform == "win32" else "gpurar-native")
+    if not core_path.exists():
+        print(f"PULADO: {core_path} ausente")
+        return 0
+    if not cli.exists():
+        print(f"PULADO: {cli} ausente")
+        return 0
+
+    lib = ctypes.CDLL(str(core_path))
+    lib.gpurar_core_free.argtypes = [ctypes.c_void_p]
+    lib.gpurar_core_ultimo_erro.restype = ctypes.c_char_p
+    lib.gpurar_core_codec_info_por_id.argtypes = [ctypes.c_int, ctypes.POINTER(CodecInfo)]
+    lib.gpurar_core_codec_info_por_id.restype = ctypes.c_int
+    lib.gpurar_core_codec_id_por_nome.argtypes = [ctypes.c_char_p]
+    lib.gpurar_core_codec_id_por_nome.restype = ctypes.c_int
+    lib.gpurar_core_codec_comprimir.argtypes = [
+        ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_int32, ctypes.c_int32,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.gpurar_core_codec_comprimir.restype = ctypes.c_int
+    lib.gpurar_core_codec_descomprimir.argtypes = [
+        ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_uint64),
+    ]
+    lib.gpurar_core_codec_descomprimir.restype = ctypes.c_int
+
+    def erro_core() -> str:
+        p = lib.gpurar_core_ultimo_erro()
+        return p.decode("utf-8", "replace") if p else "?"
+
+    def comp(cid: int, data: bytes, nivel: int = 0, filtro: int = 0) -> bytes:
+        p = ctypes.c_void_p()
+        n = ctypes.c_uint64(0)
+        rc = lib.gpurar_core_codec_comprimir(
+            cid, data if data else b"\x00", len(data), nivel, filtro, None, None,
+            ctypes.byref(p), ctypes.byref(n),
+        )
+        if rc != 0:
+            raise RuntimeError(f"comp({cid}, nv={nivel}): {erro_core()}")
+        out = ctypes.string_at(p, n.value)
+        lib.gpurar_core_free(p)
+        return out
+
+    def decomp(cid: int, payload: bytes, max_out: int) -> bytes:
+        p = ctypes.c_void_p()
+        n = ctypes.c_uint64(0)
+        rc = lib.gpurar_core_codec_descomprimir(
+            cid, payload if payload else b"\x00", len(payload), max_out, None, None,
+            ctypes.byref(p), ctypes.byref(n),
+        )
+        if rc != 0:
+            raise RuntimeError(f"decomp({cid}): {erro_core()}")
+        out = ctypes.string_at(p, n.value)
+        lib.gpurar_core_free(p)
+        return out
+
+    def rodar(argv: list[str]) -> tuple[int, str, str]:
+        r = subprocess.run([str(cli), *argv], capture_output=True, text=True,
+                           encoding="utf-8", errors="replace")
+        return r.returncode, r.stdout, r.stderr
+
+    def rodar_json(argv: list[str]) -> tuple[int, dict, str]:
+        rc, out, err = rodar(argv)
+        linha = out.strip().splitlines()[-1] if out.strip() else "{}"
+        try:
+            return rc, json.loads(linha), err
+        except json.JSONDecodeError:
+            return rc, {"_raw": out, "_erro": err}, err
+
+    print("[registro Onda 2]")
+    infos = {17: ("zstd", 1, 19, 1), 24: ("lzfse", 0, 0, 1),
+             25: ("lzvn", 0, 0, 1), 27: ("density", 1, 3, 1)}
+    for cid, (nome, nmin, nmax, impl) in infos.items():
+        inf = CodecInfo()
+        rc = lib.gpurar_core_codec_info_por_id(cid, ctypes.byref(inf))
+        checa(rc == 0 and inf.implementado == impl and campo(inf.nome) == nome and
+              inf.nivel_min == nmin and inf.nivel_max == nmax and
+              lib.gpurar_core_codec_id_por_nome(nome.encode()) == cid,
+              f"codec {cid} {nome}: implementado, niveis {nmin}..{nmax}, filtros 0x{inf.filtros:x}")
+    for cid, nome in ((18, "brotli"), (19, "lzma"), (20, "lzma2"), (21, "bzip2"),
+                      (22, "ppmd"), (23, "zpaq"), (26, "lzham"), (28, "lzh")):
+        inf = CodecInfo()
+        lib.gpurar_core_codec_info_por_id(cid, ctypes.byref(inf))
+        checa(inf.implementado == 0 and campo(inf.nome) == nome,
+              f"{nome} ({cid}): ainda planejado/pendente")
+
+    rng = random.Random(20261222)
+    texto = (b"gpu-rar Fase 6 Onda 2: Zstd LZFSE LZVN Density FSE/ANS! " * 45 +
+             b"0123456789abcdefghijklmnopqrstuvwxyz\n" * 15)
+    estruturado = bytes(range(256)) * 7 + b"ABCD" * 70 + b"\x00" * 220
+    dados_bcj = (b"\x90\xE8\x10\x00\x00\x00\xE9\xF0\xFF\xFF\xFF\x90" * 20 +
+                 b"\x55\x48\x89\xE5\xE8\x00\x00\x00\x00\xC3" * 15 + bytes(range(64)))
+    amostras = [
+        ("vazio", b""), ("1byte", b"a"), ("8byte", b"abcdefg" * 2),
+        ("repetitivo", b"ab" * 150 + b"c" * 200 + b"xyz" * 40),
+        ("texto", texto), ("estruturado", estruturado),
+        ("aleatorio", rng.randbytes(1500)), ("bcj", dados_bcj),
+    ]
+    nomes = {17: "zstd", 24: "lzfse", 25: "lzvn", 27: "density"}
+
+    def checar_formato(cid: int, body: bytes, data: bytes) -> bool:
+        if cid == 17:
+            if not body.startswith(b"\x28\xb5\x2f\xfd"):
+                return False
+            if _zstd is not None:
+                try:
+                    if _zstd.ZstdDecompressor().decompress(body) != data:
+                        return False
+                except Exception:  # noqa: BLE001
+                    return False
+            return True
+        if cid == 24:
+            return len(body) >= 12 and body[-4:] == b"\x62\x76\x78\x24" and \
+                body[:4] in (b"\x62\x76\x78\x2d", b"\x62\x76\x78\x6e",
+                             b"\x62\x76\x78\x31", b"\x62\x76\x78\x32")
+        if cid == 25:
+            return len(body) >= 8 and body[-8:] == b"\x06" + b"\x00" * 7
+        if cid == 27:
+            return len(body) >= 16 and body[0] == 0
+        return False
+
+    print("[codecs modernos: API C, niveis, filtros, formatos e limites]")
+    niveis_por_codec = {17: [0, 1, 3, 19], 24: [0], 25: [0], 27: [0, 1, 2, 3]}
+    for cid, nome in nomes.items():
+        for rotulo, data in amostras:
+            payload = comp(cid, data)
+            hdr = struct.unpack("<8BQ", payload[:16])
+            body = payload[16:]
+            if rotulo == "texto":
+                checa(hdr[0] == 1 and hdr[1] == cid and hdr[8] == len(data),
+                      f"{nome}: mini-header valido")
+            ok = decomp(cid, payload, len(data)) == data and checar_formato(cid, body, data)
+            checa(ok, f"{nome}/{rotulo}: roundtrip + formato ({len(data)} B -> {len(body)} B)")
+            if cid == 17 and rotulo == "texto":
+                # interop reverso com modulo zstandard (se instalado)
+                if _zstd is not None:
+                    py = _zstd.ZstdCompressor(level=3).compress(data)
+                    ok_py = decomp(17, mini(17, len(data)) + py, len(data)) == data
+                    checa(ok_py, "zstd: core le frame gerado por python-zstandard")
+                else:
+                    print("  OK  zstd: python-zstandard ausente; cross-check opcional pulado")
+            if data:
+                try:
+                    decomp(cid, payload, len(data) - 1)
+                    checa(False, f"{nome}/{rotulo}: max_out menor deveria falhar")
+                except RuntimeError:
+                    pass
+            if rotulo == "texto" and len(payload) > 17:
+                cortes = sorted({0, 1, 7, 15, 16, 17, 18, len(payload) // 2, len(payload) - 1})
+                todos = True
+                for k in cortes:
+                    p = ctypes.c_void_p()
+                    n = ctypes.c_uint64(0)
+                    rc = lib.gpurar_core_codec_descomprimir(
+                        cid, payload[:k] if k else b"\x00", k, len(data), None, None,
+                        ctypes.byref(p), ctypes.byref(n),
+                    )
+                    if rc == 0:
+                        todos = False
+                        lib.gpurar_core_free(p)
+                checa(todos, f"{nome}/texto: {len(cortes)} truncamentos rejeitados")
+
+        # niveis
+        for nv in niveis_por_codec[cid]:
+            pl = comp(cid, texto, nv)
+            checa(decomp(cid, pl, len(texto)) == texto and
+                  checar_formato(cid, pl[16:], texto),
+                  f"{nome}: nivel {nv} roundtrip")
+        if cid == 17:
+            for bad in (20, 23):
+                try:
+                    comp(17, texto, bad)
+                    checa(False, f"zstd nivel {bad} deveria falhar")
+                except RuntimeError:
+                    checa(True, f"zstd nivel {bad} rejeitado")
+        if cid == 27:
+            for bad in (4, 99):
+                try:
+                    comp(27, texto, bad)
+                    checa(False, f"density nivel {bad} deveria falhar")
+                except RuntimeError:
+                    checa(True, f"density nivel {bad} rejeitado")
+            # algoritmos devem produzir streams diferentes (em geral)
+            p1 = comp(27, texto, 1)[16:]
+            p2 = comp(27, texto, 2)[16:]
+            p3 = comp(27, texto, 3)[16:]
+            checa(len({p1, p2, p3}) >= 2 and len(p3) <= len(p1) + 64,
+                  f"density niveis 1/2/3 geram streams distintos (Lion={len(p3)}, Cheetah={len(p2)}, Cham={len(p1)})")
+            # Regressao: bloco grande/misto em que o Lion do vendor 0.14.2 nao
+            # reconstruia o proprio stream; o wrapper verifica roundtrip e cai
+            # para Cheetah (cabecalho do corpo com algoritmo 2), mantendo nivel 3
+            # no mini-header e roundtrip correto.
+            rng_lion = random.Random(20261221)
+            total_l = 4 * 1024 * 1024
+            rand_l = 300 * 1024
+            meio_l = (total_l - rand_l) // 2
+            frase_l = (b"gpu-rar Fase 6 Onda 2: codecs livres, Zstandard, LZFSE, LZVN e Density; "
+                       b"compressao sem perdas de texto, dados estruturados e binarios. ")
+            texto_l = (frase_l * (meio_l // len(frase_l) + 1))[:meio_l]
+            padrao_l = (bytes(range(256)) * (meio_l // 256 + 1))[:meio_l]
+            dados_l = (texto_l + padrao_l + rng_lion.randbytes(rand_l))[:total_l]
+            bloco_lion = dados_l[3 * 1048576:]
+            pl_l = comp(27, bloco_lion, 3)
+            checa(struct.unpack("<8BQ", pl_l[:16])[2] == 3 and pl_l[16 + 3] == 2 and
+                  decomp(27, pl_l, len(bloco_lion)) == bloco_lion,
+                  f"density/Lion fallback Cheetah em bloco misto 1 MiB ({len(pl_l)-16} B)")
+
+        # filtros
+        for filtro, fname in ((1, "delta"), (2, "bcj"), (3, "shuffle")):
+            data = dados_bcj if filtro == 2 else texto
+            expect = filtro_enc(filtro, data)
+            pl = comp(cid, data, 0, filtro)
+            hdr = struct.unpack("<8BQ", pl[:16])
+            ok = hdr[3] == filtro and decomp(cid, pl, len(data)) == data
+            # o corpo deve ser o codec aplicado aos dados filtrados
+            if cid == 17 and _zstd is not None:
+                try:
+                    ok = ok and _zstd.ZstdDecompressor().decompress(pl[16:]) == expect
+                except Exception:  # noqa: BLE001
+                    ok = False
+            checa(ok, f"{nome}/{fname}: filtro + roundtrip")
+
+    print("[CLI Rust: .gpurar com Zstd/LZFSE/LZVN/Density]")
+    rc, out, _err = rodar(["codecs", "--json"])
+    try:
+        jc = json.loads(out.strip().splitlines()[-1])
+    except Exception:  # noqa: BLE001
+        jc = {}
+    por_nome = {c["nome"]: c for c in jc.get("codecs", [])}
+    checa(rc == 0 and all(por_nome.get(n, {}).get("implementado") is True
+                          for n in ("zstd", "lzfse", "lzvn", "density")) and
+          por_nome.get("lzham", {}).get("estado") == "planejado",
+          "codecs --json: Onda 2 (zstd/lzfse/lzvn/density) implementada; lzham pendente")
+
+    with tempfile.TemporaryDirectory(prefix="gpurar_modern_") as td:
+        d = Path(td)
+        grande = texto * 6 + estruturado * 3 + rng.randbytes(6000)
+        entrada = d / "entrada.bin"
+        entrada.write_bytes(grande)
+        for cid, nome, nivel in ((17, "zstd", 19), (24, "lzfse", 0),
+                                 (25, "lzvn", 0), (27, "density", 3)):
+            g = d / f"{nome}.gpurar"
+            o = d / f"{nome}.out"
+            argv = ["compress", str(entrada), "-o", str(g), "--algoritmo", nome,
+                    "--json"]
+            if nivel:
+                argv[-1:-1] = ["--nivel", str(nivel)]
+            rc, j1, _ = rodar_json(argv)
+            rc2, j2, _ = rodar_json(["decompress", str(g), "-o", str(o), "--json"])
+            blob = g.read_bytes() if g.exists() else b""
+            checa(rc == 0 and j1.get("ok") is True and rc2 == 0 and j2.get("ok") is True and
+                  o.exists() and o.read_bytes() == grande,
+                  f"CLI {nome} nv={nivel}: roundtrip .gpurar (razao {j1.get('razao', 0)})")
+            checa(len(blob) >= 8 and blob[:6] == b"GPURAR" and blob[7] == cid,
+                  f"CLI {nome}: header .gpurar alg={cid}")
+        # comando codec (payload interno) com nivel + filtro por codec novo
+        for cid, nome, nivel, filtro in ((17, "zstd", 19, "delta"), (24, "lzfse", 0, "bcj"),
+                                         (25, "lzvn", 0, "shuffle"), (27, "density", 3, "delta")):
+            p = d / f"{nome}.payload"
+            o = d / f"{nome}.payload.out"
+            argv = ["codec", "compress", str(entrada), "-o", str(p),
+                    "--algoritmo", nome, "--filtro", filtro, "--json"]
+            if nivel:
+                argv[-1:-1] = ["--nivel", str(nivel)]
+            rc, j1, _ = rodar_json(argv)
+            rc2, j2, _ = rodar_json(["codec", "decompress", str(p), "-o", str(o),
+                                     "--algoritmo", nome, "--json"])
+            checa(rc == 0 and j1.get("ok") is True and j1.get("formato") == "payload" and
+                  rc2 == 0 and j2.get("ok") is True and o.read_bytes() == grande and
+                  p.read_bytes()[:1] == b"\x01",
+                  f"CLI codec payload {nome} (nv={nivel} + {filtro}) ok")
+        # corrupcoes estruturais rejeitadas sem crash
+        pl_dens = comp(27, texto, 2)
+        bad_alg = bytearray(pl_dens)
+        bad_alg[16 + 3] = 0x7F
+        for rotulo, cid, payload in (
+            ("density header curto", 27, pl_dens[:20]),
+            ("density algoritmo invalido", 27, bytes(bad_alg)),
+            ("lzfse sem EOS", 24, comp(24, texto)[:-4] + b"\x00\x00\x00\x00"),
+            ("lzvn corpo vazio", 25, mini(25, len(texto))),
+            ("zstd byte extra", 17, comp(17, texto) + b"\x00"),
+        ):
+            p = ctypes.c_void_p()
+            n = ctypes.c_uint64(0)
+            rc = lib.gpurar_core_codec_descomprimir(
+                cid, payload if payload else b"\x00", len(payload), len(texto), None, None,
+                ctypes.byref(p), ctypes.byref(n),
+            )
+            if rc == 0:
+                lib.gpurar_core_free(p)
+            checa(rc != 0, f"corrupcao rejeitada: {rotulo}")
+
+        # filtro e progresso
+        g = d / "zstd_delta.gpurar"
+        o = d / "zstd_delta.out"
+        rc, j1, _ = rodar_json(["compress", str(entrada), "-o", str(g), "--algoritmo", "zstd",
+                                "--nivel", "3", "--filtro", "delta", "--chunk-mib", "0.02",
+                                "--progresso", "--json"])
+        # stderr com --progresso + stdout JSON: rodar_json usa stdout; progresso ja coberto
+        rc2, _j2, _ = rodar_json(["decompress", str(g), "-o", str(o), "--json"])
+        checa(rc == 0 and j1.get("ok") is True and rc2 == 0 and o.read_bytes() == grande and
+              j1.get("motor", "").startswith("nativo_cpu"),
+              "CLI zstd nv=3 + filtro delta + chunk 0.02 + progresso ok")
+        for argv, trecho in (
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "zstd", "--nivel", "20", "--json"], "aceita n"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "density", "--nivel", "4", "--json"], "aceita n"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzfse", "--nivel", "1", "--json"], "aceita n"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzham", "--json"], "implementado"),
+            (["codec", "compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "zstd", "--frame", "--json"], "frame"),
+        ):
+            rc, j, _ = rodar_json(argv)
+            erro = j.get("erro", "").lower()
+            checa(rc != 0 and j.get("ok") is False and trecho in erro,
+                  f"CLI erro esperado ({trecho}): {j.get('erro', '')[:60]}")
+
+    print("tudo certo" if falhas == 0 else f"{falhas} falha(s)")
+    return 0 if falhas == 0 else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

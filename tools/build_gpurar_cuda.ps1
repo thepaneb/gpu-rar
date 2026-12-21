@@ -67,7 +67,23 @@ $envs = cmd /c "`"$Vcvars`" >NUL 2>&1 && set"
 if ($LASTEXITCODE -ne 0) { throw "vcvars64 falhou" }
 foreach ($line in $envs) { if ($line -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] } }
 $env:PATH = (Split-Path $nvcc) + ";" + $env:PATH
-$fontes = @("gpurar_cuda.cu", "lz77_native.cu", "deflate_pack.cu", "inflate_native.cu", "lz77_cpu.cpp")
+$vendor = @(
+    "third_party\lzfse\lzfse_decode.c", "third_party\lzfse\lzfse_decode_base.c",
+    "third_party\lzfse\lzfse_encode.c", "third_party\lzfse\lzfse_encode_base.c",
+    "third_party\lzfse\lzfse_fse.c", "third_party\lzfse\lzvn_decode_base.c",
+    "third_party\lzfse\gpurar_lzvn_decode.c", "third_party\lzfse\lzvn_encode_base.c",
+    "third_party\density\globals.c", "third_party\density\algorithms\algorithms.c",
+    "third_party\density\algorithms\dictionaries.c",
+    "third_party\density\algorithms\chameleon\core\chameleon_decode.c",
+    "third_party\density\algorithms\chameleon\core\chameleon_encode.c",
+    "third_party\density\algorithms\cheetah\core\cheetah_decode.c",
+    "third_party\density\algorithms\cheetah\core\cheetah_encode.c",
+    "third_party\density\algorithms\lion\core\lion_decode.c",
+    "third_party\density\algorithms\lion\core\lion_encode.c",
+    "third_party\density\algorithms\lion\forms\lion_form_model.c",
+    "third_party\density\buffers\buffer.c", "third_party\density\structure\header.c"
+)
+$fontes = @("gpurar_cuda.cu", "lz77_native.cu", "deflate_pack.cu", "inflate_native.cu", "lz77_cpu.cpp") + $vendor
 $incArgs = $incs | ForEach-Object { "-I$_" }
 Push-Location $nat
 try {
@@ -77,7 +93,7 @@ try {
 } finally {
     Pop-Location
     Get-ChildItem $nat -Include "*.obj","*.lib","*.exp" -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^(gpurar_cuda|lz77_native|deflate_pack|inflate_native|lz77_cpu)\.(obj|lib|exp)$' } |
+        Where-Object { $_.Name -match '^(gpurar_cuda|lz77_native|deflate_pack|inflate_native|lz77_cpu|lzfse_|lzvn_|globals|algorithms|dictionaries|chameleon_|cheetah_|lion_|buffer|header)\.(obj|lib|exp)$' } |
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 Write-Host ("gerado: {0} ({1} bytes)" -f $saida, (Get-Item $saida).Length)

@@ -1484,3 +1484,102 @@ colisões de hash o HC tende a melhorar.
   redução de cópias host/device (pinned memory / escrita direta nos buffers de
   saída) para a descompressão; testes de `max_len`/cadeia para melhor
   compromisso razão×tempo no stream GPU.
+
+
+
+## Fase 6 - Onda 2 (codecs modernos/entropia: Zstd, LZFSE/LZVN e Density)
+
+Data: 2026-12-21. Escopo entregue (detalhes em `docs/codecs-livres.md` e
+`docs/evolucao.md`): `native/gpurar_codecs_modern_impl.h` com **Zstd 17**
+(v1.5.7 vendorizado em `native/third_party/zstd/`, frame RFC 8878, níveis
+1..19, 0=3), **LZFSE 24** e **LZVN 25** (Apple, vendorizados em
+`native/third_party/lzfse/`, EOS validado; wrapper próprio
+`gpurar_lzvn_decode.c`) e **Density 27** (0.14.2 vendorizado em
+`native/third_party/density/`, níveis 1=Chameleon/2=Cheetah/3=Lion,
+0=Cheetah). Licenças preservadas em `THIRD_PARTY_NOTICES.md` (Zstd
+BSD-3-Clause + `PATENTS`; LZFSE/LZVN e Density BSD-3-Clause). Codecs
+CPU-only nesta onda (`gpu=0`), mini-header de 16 B, filtros
+delta/bcj/shuffle e API C existentes. **Pendências explícitas**: LZHAM
+(ID 26, domínio público, C++/threading) e Lizard níveis 20..49 (ID 10,
+LIZv1/Huffman) não foram vendorizados/integrados nesta build.
+
+### Benchmark (4 MiB misto, CLI `gpurar-native`, CPU, chunk 1 MiB, mediana de 7)
+
+Dataset determinístico: 4 MiB = ~1,85 MiB de texto repetitivo + ~1,85 MiB de
+bytes 0..255 repetidos + 300 KiB pseudoaleatórios (seed 20261221), recortado
+em 4 MiB; cada execução inclui startup da CLI e escrita em disco; roundtrip
+validado por SHA-256 (Ryzen 7 5700X). `nivel 0` usa o default do codec (Zstd
+3, Density 2); Zstd 19 é o nível máximo; Density 3 é Lion (com verificação de
+roundtrip do wrapper incluída no tempo).
+
+| codec | ID | nível | saída (B) | razão | compressão (MiB/s) | descompressão (MiB/s) |
+|---|---:|---:|---:|---:|---:|---:|
+| `zstd` | 17 | 1 | 308.780 | 13,58× | 202,7 | 173,1 |
+| `zstd` | 17 | 3 | 308.838 | 13,58× | 191,5 | 173,6 |
+| `zstd` | 17 | 19 | 308.758 | 13,58× | 68,7 | 175,0 |
+| `lzfse` | 24 | 0 | 314.438 | 13,34× | 107,5 | 170,1 |
+| `lzvn` | 25 | 0 | 340.226 | 12,33× | 102,4 | 173,1 |
+| `density` | 27 | 1 (Chameleon) | 2.375.432 | 1,77× | 151,3 | 165,8 |
+| `density` | 27 | 2 (Cheetah) | 613.396 | 6,84× | 162,5 | 160,8 |
+| `density` | 27 | 3 (Lion) | 460.732 | 9,10× | 125,9 | 142,8 |
+
+Observações honestas: o throughput de parede inclui startup da CLI (~6 ms),
+I/O em disco, CRC32 e cópia de chunks; por isso fica abaixo dos números
+in-process da Onda 1. O Zstd nível 19 não melhorou a razão neste dataset
+altamente repetitivo (mesmos ~308,8 KB), custando ~3× mais tempo de
+compressão que o nível 3. LZFSE/LZVN ficam em ~102-108 MiB/s de compressão
+(encode mais pesado da Apple) e ~170-173 MiB/s de descompressão. Density
+Chameleon é fraco em dados repetitivos (1,77×), Cheetah equilibra
+razão/tempo (6,84×) e Lion chega a 9,10× no total, mas o wrapper detectou
+que o Lion do vendor 0.14.2 não reconstruía o próprio stream em um dos 4
+chunks (mistura de padrão + aleatório) e caiu para Cheetah nesse chunk
+(saída total 460.732 B = 3 chunks Lion + 1 Cheetah; a verificação de
+roundtrip na compressão está incluída no tempo). O cabeçalho do corpo
+registra o algoritmo efetivo; o mini-header mantém o nível solicitado.
+
+### Validação e testes
+
+- `tests/test_codecs_modern.py` (14ª suíte): **tudo certo** - registro/API C
+  (IDs 17/24/25/27 implementados com `gpu=0` e níveis 1..19/0/0/1..3; demais
+  pendentes), roundtrip e formato em vazio, 1 B, 8 B, repetitivo, texto,
+  estruturado, aleatório e BCJ; mini-header; níveis Zstd 0/1/3/19 e rejeição
+  de 20/23; Density 0/1/2/3, streams distintos e rejeição de 4/99;
+  LZFSE/LZVN sem níveis; filtros delta/bcj/shuffle nos 4 codecs; `max_out`
+  menor e 9 truncamentos por codec rejeitados; corrupções estruturais
+  rejeitadas sem crash (header curto e algoritmo inválido do Density, LZFSE
+  sem EOS, LZVN vazio, byte extra no Zstd); regressão do fallback
+  Lion→Cheetah em bloco misto 1 MiB (corpo alg=2, mini-header nível 3,
+  roundtrip ok); Zstd nos dois sentidos contra o pacote Python `zstandard`
+  (localmente instalado; se ausente, o cross-check opcional é pulado e resta
+  a validação estrutural); CLI `.gpurar` para os 4 codecs (nível 19/0/0/3),
+  `codec` payload com filtro por codec, JSON, progresso com chunk 0.02 MiB e
+  erros esperados. LZFSE/LZVN/Density usam os próprios fontes vendorizados
+  integrados ao core como referência de formato.
+- **14 suítes Python verdes** (`test_roundtrip`, `test_arquivo`,
+  `test_mtf_par`, `test_native`, `test_zip_deflate`, `test_cli`,
+  `test_daemon`, `test_core_nativo`, `test_cuda_deflate`,
+  `test_progresso_workers`, `test_fuzz_nativo`, `test_codecs`,
+  `test_codecs_lz`, `test_codecs_modern`); `cargo test --release` do
+  desktop: 3 ok.
+- **Fuzz/ASan**: `native/fuzz_target.cpp` agora exercita 19 codecs (Ondas
+  0+1+2: inclui 17, 24, 25, 27) e frames LZ4/Snappy;
+  `tools/build_fuzz_asan.ps1` compilou com MSVC `/fsanitize=address` e
+  rodou seed 42 com 400 iterações + sementes válidas/mutadas/truncadas:
+  `fuzz standalone ok`. O ASan encontrou e cobrimos um overflow de 4 B na
+  cauda do decoder Density 0.14.2 (slack de 4 KiB no buffer de saída); a
+  suíte e o fuzz passam sem erros.
+- **Builds afetados**: `gpurar_core.dll` (873.984 B), `gpurar_cuda.dll`
+  (2.232.832 B; compila também os fontes C vendorizados via nvcc) e
+  `gpurar-native.exe` (275.456 B; CLI Rust não mudou, foi revalidada);
+  scripts de build Windows (core/CUDA/fuzz ASan) e Unix
+  (`build_native_unix.sh`, C compilado com `$CC` e objetos vendorizados
+  ligados no core/CUDA) atualizados; `ci.yml` e `cuda.yml` executam
+  `test_codecs_modern.py`. actionlint/PyYAML revalidados.
+- **Limitações assumidas na Onda 2**: LZHAM (26) e Lizard 20..49 (10)
+  pendentes; codecs modernos CPU-only (sem kernels CUDA novos); a
+  verificação de roundtrip do Density adiciona custo à compressão (~20-40%,
+  incluído na tabela) em troca de garantir que nenhum chunk inválido seja
+  gravado; o fallback Lion→Cheetah pode fazer o nível 3 usar Cheetah em
+  dados patológicos (registrado no corpo); Python CLI/daemon/GUI ainda não
+  expõem os codecs novos (Onda 5); release local `dist/release/v0.2.0/` não
+  regenerada nesta onda.

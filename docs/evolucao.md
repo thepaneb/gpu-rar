@@ -110,9 +110,9 @@ mercado estão marcadas como **[estimado]**.
   CLI Rust (cargo) e módulos CUDA (`gpurar_cuda`, `lz77_native`,
   `deflate_pack`, `inflate_native`, `rans_native`) se houver `nvcc`+CCCL;
   `tools/gerar_release_unix.sh` gera wheel da plataforma e tarball da CLI +
-  bibliotecas. Validado no CI Linux/macOS (execução e testes das 13 suítes).
+  bibliotecas. Validado no CI Linux/macOS (execução e testes das 14 suítes).
 - **CI**: `.github/workflows/ci.yml` roda em `windows-latest`,
-  `ubuntu-latest` e `macos-latest`, compila os nativos CPU, roda as 13 suítes
+  `ubuntu-latest` e `macos-latest`, compila os nativos CPU, roda as 14 suítes
   e publica artefatos (`native/*.dll|exe|so|dylib` e `native/gpurar-native`);
   `cuda.yml` (workflow_dispatch, runner self-hosted GPU) compila/testa CUDA;
   `fuzz.yml` roda fuzz noturno com seeds; `release.yml` publica GitHub Release
@@ -554,8 +554,9 @@ em ordem recomendada:
   `empacotar_windows.ps1` + `compilar_instalador.ps1 -Tipo portatil` (a release
   automática inclui o `-SemDeps` de 34,97 MB).
 
-**Fase 6 - codecs livres e de patentes expiradas (em andamento; Onda 0 concluída;
-plano completo em `docs/codecs-livres.md`)**
+**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1 e 2
+concluídas; LZHAM e Lizard 20..49 pendentes; plano completo em
+`docs/codecs-livres.md`)**
 - **Onda 0 (concluída em 2026-12-20; `tests/test_codecs.py`, 12ª suíte)**:
   `native/gpurar_codec_api.h` com IDs 0–31, struct `gpurar_codec_info` e
   mini-header de payload de 16 bytes (`versao, codec_id, nivel, filtro, flags,
@@ -614,6 +615,36 @@ plano completo em `docs/codecs-livres.md`)**
   stream GPU é válido mas não é byte-idêntico ao CPU (matching max_len=258,
   cadeia 64). Lizard níveis 20..49 (LIZv1/Huffman) e LZ4 legacy frame não
   incluídos.
+- **Onda 2 (concluída para Zstd/LZFSE/LZVN/Density em 2026-12-21; LZHAM e
+  Lizard 20..49 pendentes; `tests/test_codecs_modern.py`, 14ª suíte)**:
+  `native/gpurar_codecs_modern_impl.h` e fontes vendorizados em
+  `native/third_party/`: **Zstd 1.5.7** (`zstd/`, BSD-3-Clause + `PATENTS`,
+  frame RFC 8878, níveis 1..19/0=3), **LZFSE/LZVN** da Apple (`lzfse/`,
+  BSD-3-Clause, EOS validado; wrapper `gpurar_lzvn_decode.c` expõe
+  `lzvn_decode_buffer`) e **Density 0.14.2** (`density/`, BSD-3-Clause,
+  níveis 1=Chameleon/2=Cheetah/3=Lion, 0=Cheetah). Registro IDs 17/24/25/27
+  implementados (`gpu=0`, CPU-only), mini-header/filtros/API C preservados;
+  `THIRD_PARTY_NOTICES.md` atualizado. Robustez Density: validação de header
+  antes do vendor, slack de 4 KiB na saída (ASan pegou overflow de 4 B na
+  cauda do decoder 0.14.2) e verificação de roundtrip com fallback
+  Lion→Cheetah→Chameleon (Lion do vendor não reconstruía o próprio stream em
+  certos blocos grandes/mistos; corpo registra o algoritmo efetivo e
+  mini-header o nível pedido). Testes: interface C/registry, roundtrip em
+  vazio/1 B/8 B/repetitivo/texto/estruturado/aleatório/BCJ, níveis,
+  filtros delta/bcj/shuffle, `max_out` menor, 9 truncamentos por codec,
+  corrupções estruturais, regressão do fallback Lion, Zstd nos dois sentidos
+  com `zstandard` Python (opcional; localmente presente) e CLI `.gpurar`/
+  `codec`/JSON/progresso/erros; `fuzz_target.cpp` ampliado para 19 codecs
+  (Ondas 0+1+2) e rodado com ASan ok. Benchmark (4 MiB misto, CLI, CPU,
+  chunk 1 MiB, mediana de 7; `docs/resultados.md`): Zstd 1/3/19
+  202,7/173,1, 191,5/173,6 e 68,7/175,0 MiB/s (razão 13,58×), LZFSE
+  107,5/170,1 (13,34×), LZVN 102,4/173,1 (12,33×), Density Chameleon
+  151,3/165,8 (1,77×), Cheetah 162,5/160,8 (6,84×), Lion 125,9/142,8
+  (9,10×, com fallback Cheetah em 1 dos 4 chunks e verificação incluída no
+  tempo). Pendências explícitas: LZHAM (ID 26, domínio público, C++/
+  threading) e Lizard níveis 20..49 (ID 10, LIZv1/Huffman) não integrados
+  nesta build; codecs modernos CPU-only; release local não regenerada;
+  Python CLI/daemon/GUI ainda não expõem os codecs novos (Onda 5).
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
@@ -657,7 +688,13 @@ plano completo em `docs/codecs-livres.md`)**
   + APIs de progresso/limite), `native/gpurar_codec_api.h` e
   `native/gpurar_codecs_impl.h` (registro/API e codecs da Onda 0),
   `native/gpurar_codecs_lz_impl.h` (codecs/frames da Onda 1),
+  `native/gpurar_codecs_modern_impl.h` (codecs da Onda 2: Zstd, LZFSE,
+  LZVN, Density e wrappers/validações),
   `native/third_party/lzav.h` (LZAV v7.2 MIT vendorizado),
+  `native/third_party/zstd/` (Zstd 1.5.7 BSD-3 + PATENTS vendorizado),
+  `native/third_party/lzfse/` (LZFSE/LZVN Apple BSD-3 vendorizado +
+  `gpurar_lzvn_decode.c`),
+  `native/third_party/density/` (Density 0.14.2 BSD-3 vendorizado),
   `native/gpurar_cuda.cu` (alg2 + Deflate/ZIP CUDA + DP paralelo),
   `native/lz77_native.cu`, `native/deflate_pack.cu`, `native/inflate_native.cu`,
   `native/lz77_cpu.cpp`, `native/fuzz_target.cpp` (alvo libFuzzer/ASan); CLI
@@ -676,11 +713,11 @@ plano completo em `docs/codecs-livres.md`)**
   `tools/build_fuzz_asan.ps1`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
 - CI/workflows: `.github/workflows/ci.yml`, `release.yml`, `cuda.yml`,
   `fuzz.yml` (fuzz Python, ASan/libFuzzer e lint), `.github/actionlint.yaml`.
-- Testes (13 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
+- Testes (14 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
   `test_mtf_par.py`, `test_native.py`, `test_zip_deflate.py`, `test_cli.py`,
   `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,
   `test_progresso_workers.py`, `test_fuzz_nativo.py`, `test_codecs.py`,
-  `test_codecs_lz.py`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
+  `test_codecs_lz.py`, `test_codecs_modern.py`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
 - Catálogo/plano de codecs livres e de patentes expiradas (Fase 6):
   `docs/codecs-livres.md`; avisos de licenças: `THIRD_PARTY_NOTICES.md`.
 - Resultados que embasam os números: `docs/resultados.md`,

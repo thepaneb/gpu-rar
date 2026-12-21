@@ -33,6 +33,19 @@
 
 #include "gpurar_codec_api.h"
 #include "third_party/lzav.h"
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include "third_party/zstd/zstd.c"
+#include "third_party/lzfse/lzfse.h"
+#include "third_party/density/density_api.h"
+
+// LZVN (vendorizado em third_party/lzfse; declaracoes C de lzfse_internal.h).
+extern "C" size_t lzvn_encode_scratch_size(void);
+extern "C" size_t lzvn_encode_buffer(void* dst, size_t dst_size, const void* src,
+                                     size_t src_size, void* work);
+extern "C" size_t lzvn_decode_buffer(void* dst, size_t dst_size, const void* src,
+                                     size_t src_size);
 
 #ifdef _WIN32
 #define GPURAR_EXPORT __declspec(dllexport)

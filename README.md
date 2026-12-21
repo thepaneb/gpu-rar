@@ -45,7 +45,11 @@ native/
   gpurar_codec_api.h # API/IDs dos codecs da Fase 6 e layout do mini-header (16 B)
   gpurar_codecs_impl.h # codecs livres da Onda 0 (RLE/LZSS/LZW/LZRW/LZP/Huffman/Deflate) + filtros
   gpurar_codecs_lz_impl.h # codecs/frames da Onda 1 (LZ4, Snappy, LZF, FastLZ, LZAV, LZJB, LZFX, Lizard 10..19)
+  gpurar_codecs_modern_impl.h # codecs da Onda 2 (Zstd, LZFSE, LZVN, Density) e wrappers/validacoes
   third_party/lzav.h # LZAV v7.2 vendorizado (MIT) usado pelo codec LZAV
+  third_party/zstd/  # Zstd v1.5.7 vendorizado (BSD-3-Clause + PATENTS)
+  third_party/lzfse/ # LZFSE/LZVN Apple vendorizados (BSD-3-Clause) + wrapper lzvn_decode_buffer
+  third_party/density/ # Density 0.14.2 vendorizado (BSD-3-Clause)
   gpurar_core.cpp    # núcleo .gpurar alg1/alg2 + Deflate/ZIP em C++ puro (sem Python/torch)
   gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch), fallback CPU
   cli_rust/          # CLI nativa em Rust (Cargo, sem deps) sobre gpurar_core/CUDA dlls
@@ -64,6 +68,7 @@ tests/
   test_fuzz_nativo.py
   test_codecs.py
   test_codecs_lz.py
+  test_codecs_modern.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   codecs-livres.md    # plano da Fase 6: codecs livres/patentes expiradas (matriz legal, ondas, arquitetura)
@@ -132,6 +137,7 @@ python tests/test_progresso_workers.py # --progresso (eventos JSON) e workers>1 
 python tests/test_fuzz_nativo.py # fuzz determinístico + hardening (mutações/truncados/zip bombs/limites; GPURAR_FUZZ_SEED)
 python tests/test_codecs.py      # Fase 6/Onda 0: registry, RLE/LZSS/LZW/LZRW/LZP/Huffman/Deflate, filtros (referências Python) e CLI
 python tests/test_codecs_lz.py   # Fase 6/Onda 1: LZ4/Snappy/LZF/FastLZ/LZAV/LZJB/LZFX/Lizard, frames LZ4/Snappy, CLI codec/--frame
+python tests/test_codecs_modern.py # Fase 6/Onda 2: Zstd, LZFSE, LZVN, Density (niveis, filtros, truncamentos, CLI, ASan/fallback)
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CUDA + CLI Rust)
@@ -496,8 +502,8 @@ release compila sem CUDA (sem toolkit redist no runner); para incluir
   `README.md`, `docs/evolucao.md` (seção Fase 5) e `docs/resultados.md`
   atualizados; 11 suítes Python + testes Rust do desktop continuam verdes.
 
-**Fase 6 - codecs livres e de patentes expiradas (em andamento; Onda 0
-concluída)**: plano completo em `docs/codecs-livres.md`, resumido em
+**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1 e 2
+concluídas)**: plano completo em `docs/codecs-livres.md`, resumido em
 `docs/evolucao.md` (seção Fase 6). Decisões de 2026-12-20: Onda 0 primeiro,
 estratégia híbrida (próprio nos simples/GPU + referência permissiva vendorizada
 nos complexos) e somente Faixa A por enquanto (LZO clean-room e decoders
@@ -553,8 +559,40 @@ paralela por posicao com parser de tokens e pointer jumping; `gpu=1` em
 CPU nesta maquina, entao `--motor auto` mantem CPU e `--motor cuda` forca a
 GPU; o stream GPU nao e byte-identico ao CPU; Lizard 20..49 (LIZv1/Huffman)
 e LZ4 legacy frame fora; Python CLI/daemon/GUI ainda nao expoem os codecs
-novos (Onda 5). Ondas 2-5 permanecem planejadas (Zstd/FSE/LZFSE, LZMA2/
-bzip2/Brotli/PPMd/ZPAQ, legado e produto).
+novos (Onda 5). Ondas 3-5 permanecem planejadas (LZMA2/bzip2/Brotli/PPMd/
+ZPAQ, legado e produto), além das pendências LZHAM e Lizard 20..49.
+
+**Onda 2 - codecs modernos/entropia (concluida para Zstd, LZFSE, LZVN e
+Density em 2026-12-21; LZHAM e Lizard 20..49 pendentes)**:
+`native/gpurar_codecs_modern_impl.h` + fontes vendorizados em
+`native/third_party/` (licencas preservadas em `THIRD_PARTY_NOTICES.md`):
+**Zstd v1.5.7** (`zstd/`, BSD-3-Clause + `PATENTS`; frame RFC 8878 padrao,
+niveis 1..19/0=3), **LZFSE** e **LZVN** da Apple (`lzfse/`, BSD-3-Clause;
+EOS validado; wrapper proprio `gpurar_lzvn_decode.c` expoe
+`lzvn_decode_buffer`) e **Density 0.14.2** (`density/`, BSD-3-Clause;
+niveis 1=Chameleon, 2=Cheetah, 3=Lion, 0=Cheetah). Registro IDs 17/24/25/27
+implementados (`gpu=0`, CPU-only), mini-header/filtros delta/bcj/shuffle e
+API C preservados. Robustez Density: validacao de header antes do vendor,
+slack de 4 KiB na saida (ASan pegou overflow de 4 B na cauda do decoder
+0.14.2) e verificacao de roundtrip na compressao com fallback
+Lion->Cheetah->Chameleon (Lion do vendor nao reconstruia o proprio stream
+em certos blocos grandes/mistos; o corpo registra o algoritmo efetivo e o
+mini-header o nivel pedido). `tests/test_codecs_modern.py` (14a suite)
+valida registry/API C, roundtrip/formato em varios dados, niveis, filtros,
+`max_out`, 9 truncamentos por codec, corrupcoes estruturais, regressao do
+fallback Lion, Zstd nos dois sentidos com `zstandard` Python (opcional;
+localmente presente) e CLI `.gpurar`/`codec`/JSON/progresso/erros;
+`fuzz_target.cpp` cobre 19 codecs (Ondas 0+1+2) com ASan ok. Medido em
+4 MiB misto na CLI (CPU, mediana de 7, chunk 1 MiB): Zstd nv 1/3/19
+202,7/173,1, 191,5/173,6 e 68,7/175,0 MiB/s (razao 13,58x), LZFSE
+107,5/170,1 (13,34x), LZVN 102,4/173,1 (12,33x), Density Chameleon
+151,3/165,8 (1,77x), Cheetah 162,5/160,8 (6,84x) e Lion 125,9/142,8
+(9,10x, com fallback Cheetah em 1 dos 4 chunks e verificacao incluida no
+tempo); detalhes em `docs/resultados.md`. Limitacoes: LZHAM (26) e Lizard
+20..49 (10) pendentes; codecs modernos CPU-only (sem kernels CUDA novos);
+verificacao de roundtrip encarece a compressao Density (~20-40%); release
+local nao regenerada; Python CLI/daemon/GUI ainda nao expoem os codecs
+novos (Onda 5).
 
 ## Etapas implementadas
 

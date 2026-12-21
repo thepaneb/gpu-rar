@@ -59,6 +59,7 @@ jobs:
           python tests/test_fuzz_nativo.py
           python tests/test_codecs.py
           python tests/test_codecs_lz.py
+          python tests/test_codecs_modern.py
       - name: Smoke CLI/GUI
         shell: bash
         run: |

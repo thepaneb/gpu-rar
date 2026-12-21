@@ -111,8 +111,68 @@ força):
   Python CLI/daemon/GUI ainda não expõem `--algoritmo` dos codecs novos
   (Onda 5).
 
+**Onda 2 - parcial/concluída para Zstd, LZFSE, LZVN e Density em
+2026-12-21** (`tests/test_codecs_modern.py`, 14ª suíte; LZHAM e Lizard
+20..49 adiados/documentados como pendências):
+
+- Vendorizados sob licenças permissivas em `native/third_party/` e
+  incluídos no core/CUDA: **Zstd v1.5.7** (`zstd/zstd.c`, `zstd.h`,
+  `zstd_errors.h`, `LICENSE` BSD-3-Clause e `PATENTS` preservados; arquivo
+  único amalgamado com include local ajustado), **LZFSE/LZVN** da Apple
+  (`lzfse/` fontes C sem alterações + `gpurar_lzvn_decode.c` próprio para
+  expor `lzvn_decode_buffer` com validação de EOS/consumo; `LICENSE`
+  BSD-3-Clause) e **Density 0.14.2** (`density/` fontes C de
+  Chameleon/Cheetah/Lion + `LICENSE.md` BSD-3-Clause).
+- Codecs/registro em `native/gpurar_codecs_modern_impl.h`: **17 zstd**
+  (frame RFC 8878 padrão; níveis 1..19, 0=3; `compressBound`,
+  `ZSTD_compress`, `ZSTD_decompress`, validação de frame/truncamento e
+  `findFrameCompressedSize`), **24 lzfse** (bloco/formato padrão, exige
+  EOS `bvx$`), **25 lzvn** (stream raw padrão, EOS `0x06`), **27 density**
+  (níveis 1=Chameleon, 2=Cheetah, 3=Lion; 0=Cheetah). Mini-header de 16 B,
+  filtros delta/bcj/shuffle e API C existentes valem para os quatro;
+  CPU-only nesta onda (`gpu=0`, para IDs 17/24/25/27).
+- Correções/robustez no wrapper Density: validação do cabeçalho do corpo
+  (a versão 0.14.2 faz `free(context)` nulo com header curto/algoritmo
+  inválido), margem de 4 KiB na saída (o caminho lento do decoder não
+  limita escritas de 4 bytes — achado com ASan) e **verificação de
+  roundtrip na compressão** com fallback Lion→Cheetah→Chameleon (o Lion do
+  vendor 0.14.2 não reconstruía o próprio stream em certos blocos
+  grandes/mistos; o cabeçalho do corpo registra o algoritmo efetivo,
+  mantendo o nível solicitado no mini-header). Zstd também rejeita dados
+  extras após o frame e LZFSE/LZVN rejeitam truncamentos/EOS ausente.
+- **Testes** (`tests/test_codecs_modern.py`, 14ª suíte): registro/API C
+  (IDs 17/24/25/27 implementados, demais pendentes), roundtrip/formato em
+  vazio, 1 B, 8 B, repetitivo, texto, estruturado, aleatório e BCJ; níveis
+  (Zstd 0/1/3/19 e rejeição de 20/23; Density 0/1/2/3 e rejeição de 4/99;
+  LZFSE/LZVN sem níveis), filtros delta/bcj/shuffle em todos, `max_out`
+  menor, 9 truncamentos por codec, corrupções estruturais (header curto e
+  algoritmo inválido do Density, LZFSE sem EOS, LZVN vazio, byte extra no
+  Zstd) e regressão do fallback Lion→Cheetah em bloco misto de 1 MiB;
+  interoperabilidade Zstd nos dois sentidos com o pacote Python
+  `zstandard` quando instalado (localmente presente; CI usa validação
+  estrutural/roundtrip) e formato LZFSE/LZVN verificado por magics/EOS; CLI
+  Rust `.gpurar` para os 4 codecs (nível 19/0/0/3), `codec` payload com
+  filtro, `--json`, progresso/chunk 0.02 e erros esperados.
+- **Benchmark** (4 MiB misto, CLI `gpurar-native`, CPU, chunk 1 MiB,
+  mediana de 7, Ryzen 7 5700X; números completos em `docs/resultados.md`):
+  Zstd nível 1 202,7/173,1 MiB/s (razão 13,58×), nível 3 191,5/173,6
+  (13,58×), nível 19 68,7/175,0 (13,58×), LZFSE 107,5/170,1 (13,34×),
+  LZVN 102,4/173,1 (12,33×), Density Chameleon 151,3/165,8 (1,77×),
+  Cheetah 162,5/160,8 (6,84×), Lion 125,9/142,8 (9,10×, com fallback
+  Cheetah em 1 dos 4 chunks e verificação de roundtrip incluída no tempo).
+- **Limitações/pendências da Onda 2**: LZHAM (ID 26, domínio público,
+  C++/threading) e Lizard níveis 20..49 (LIZv1/Huffman, ID 10) ainda não
+  foram vendorizados/integrados nesta build e ficam como pendências
+  explícitas (podem entrar em rodada complementar ou junto da Onda 3);
+  codecs modernos são CPU-only e sem primitivas FSE/tANS/rANS próprias
+  novas nesta rodada (Zstd/LZFSE vendorizados já trazem FSE/ANS internos);
+  verificação de roundtrip do Density deixa a compressão mais lenta
+  (~20-40%) em troca de nunca gravar chunk inválido; Python CLI/daemon/GUI
+  ainda não expõem os codecs novos (Onda 5); release local
+  `dist/release/v0.2.0/` não regenerada.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
-`docs/resultados.md`. Ondas 2–5 permanecem planejadas.
+`docs/resultados.md`. Ondas 3-5 e as pendências acima permanecem planejadas.
 
 ## 1. Escopo
 
@@ -381,7 +441,7 @@ benchmarks em `docs/resultados.md` e commit próprio.
 |---|---|---|---|---:|
 | **0 — Fundação (concluída)** | registro, contrato e oráculos | `gpurar_codec_api.h`, tabela de IDs, `gpurar codecs`, mini-header de payload, harness de referência (zlib/bz2/lzma; oráculos externos opcionais), `THIRD_PARTY_NOTICES.md`, RLE, LZSS, LZRW, LZP, LZW/LZC, Huffman estático, Deflate raw, filtros delta/BCJ/shuffle (range/aritmético e módulo `gpurar_codecs` ficam nas Ondas 2–3) | filtros em GPU (opcional; adiado) | 1–2 semanas (feito) |
 | **1 - LZ rápidos (concluída em CPU/frames + GPU em lote funcional)** | throughput e compatibilidade de frame | LZ4 block/frame + HC (legacy fora), Snappy raw/framing, LZF, FastLZ 1/2, LZAV (vendorizado), LZJB, LZFX (alias LZF), Lizard 10..19 (codewords LZ4); LZO/Faixa B fora; Lizard 20..49 e Density ficam para a Onda 2 | GPU em lote implementada para LZ4/Snappy/LZF/LZFX (funcional; mais lenta que CPU; auto=CPU, --motor cuda força) | 2-4 semanas (feito) |
-| **2 — Modernos + entropia** | FSE/tANS, frames e razão média | FSE/tANS/rANS (primitivas e `.gpurar`), Zstd (decode → encode níveis 1–3/19, dicionários opcionais, frame RFC 8878), LZFSE/LZVN, LZHAM (domínio público), Density se não entrar na 1 | FSE/rANS em lote; blocos Zstd/LZFSE | 4–8 semanas |
+| **2 - Modernos + entropia (parcial: Zstd, LZFSE/LZVN e Density concluídos)** | FSE/tANS, frames e razão média | Zstd 1.5.7 vendorizado (frame RFC 8878, níveis 1..19/0=3), LZFSE/LZVN vendorizados (EOS validado), Density 0.14.2 vendorizado (Chameleon/Cheetah/Lion, 0=Cheetah; verificação de roundtrip + fallback); LZHAM (domínio público) e Lizard 20..49 (LIZv1/Huffman) ficam como pendências | CPU-only nesta rodada (FSE/Zstd/LZFSE em GPU adiados) | 4-8 semanas (parcial) |
 | **3 — Alto razão** | formatos de referência e modelagem | LZMA/LZMA2 + contêiner `.xz`/`.lzma` + filtros BCJ/delta, bzip2 (reaproveitando BWT/MTF/RLE/Huffman), Brotli (RFC 7932, dicionário estático, CPU primeiro), PPMd var.H/I, ZPAQ/PAQ (CM) | bzip2 (BWT/MTF/Huffman existentes); resto CPU | 6–12 semanas |
 | **4 — Legado e contêineres** | interoperabilidade histórica | `.Z` (LZW), LZH/LHA, `tar` + codecs, gzip/bzip2/xz/zst/br/lz4/lzfse/lzma standalone, `--formato auto`; leitura opcional de ZIP bzip2/LZMA/Zstd, CAB (MSZIP; LZX se aprovado), MS-XCA (XPRESS/LZNT1/LZX read-only), 7z (LZMA/LZMA2/BCJ/Delta); LZX/MS-XCA só após revisão legal | filtros e descompressão em lote quando simples | 4–8 semanas |
 | **5 — Produto e hardening** | exposição e garantia de qualidade | CLI Rust/Python/daemon/GUI com seletor de codec e perfis “rápido/equilibrado/máximo”, progresso/cancelamento/limites em todos, benchmarks comparativos com referências, fuzz/ASan por decoder, avisos de licença, empacotamento wheel/portátil/release, CI (CPU + CUDA self-hosted) | política `--motor auto` por codec | 3–5 semanas (contínua) |
@@ -421,16 +481,7 @@ LZMA2/bzip2/Brotli), legado e modelagem por último.
 
 ## 7. Decisões tomadas e próximas
 
-Decisões de **2026-12-20/21**: Onda 0 concluída primeiro; estratégia **híbrida**
-(próprio nos codecs simples/GPU + referência permissiva vendorizada nos
-complexos — primeiro uso: `lzav.h` MIT na Onda 1); escopo **somente Faixa A**
-por enquanto (LZO clean-room e decoders LZX/MS-XCA ficam fora; contêineres
-legados só serão reavaliados na Onda 4). **Onda 1** concluída em CPU/frames em
-2026-12-21; a **GPU em lote de LZ4/Snappy/LZF/LZFX** foi implementada
-(funcional, ainda mais lenta que o CPU; `--motor cuda` força e `auto` mantém
-CPU). Próxima decisão: avançar para a **Onda 2** (FSE/tANS/rANS, Zstd,
-LZFSE/LZVN, LZHAM, Density; Lizard níveis 20..49).
-
+Decisões de **2026-12-20/21**: Onda 0 concluída primeiro; estratégia **híbrida** (próprio nos codecs simples/GPU + referência permissiva vendorizada nos complexos - usada em `lzav.h` MIT na Onda 1, e em Zstd v1.5.7 + LZFSE/LZVN + Density 0.14.2 na Onda 2); escopo **somente Faixa A** por enquanto (LZO clean-room e decoders LZX/MS-XCA ficam fora; contêineres legados só serão reavaliados na Onda 4). **Onda 1** concluída em CPU/frames em 2026-12-21; a **GPU em lote de LZ4/Snappy/LZF/LZFX** foi implementada (funcional, ainda mais lenta que o CPU; `--motor cuda` força e `auto` mantém CPU). **Onda 2** concluída em 2026-12-21 para **Zstd (17), LZFSE (24), LZVN (25) e Density (27)** (vendorizados em `native/third_party/`, CPU-only, testes/formato/CLI/fuzz/ASan ok); **LZHAM (26)** e **Lizard níveis 20..49 (10)** ficaram como pendências explícitas (podem ser feitos em rodada complementar ou adiados para a Onda 3). Próxima decisão: rodada complementar (LZHAM + Lizard 20..49) versus avançar para a **Onda 3** (LZMA/LZMA2 + xz, bzip2, Brotli, PPMd, ZPAQ/PAQ).
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 
 - Unisys/LZW: patente US 4,558,302 expirada em 20/06/2003; homólogas
