@@ -1,3 +1,5 @@
 include requirements.txt
 recursive-include native *.cu *.cpp
 recursive-include native *.dll *.so *.dylib *.exe gpurar-native
+
+recursive-include native *.h *.c *.md *.txt COPYING PATENTS LICENSE*

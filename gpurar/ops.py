@@ -14,8 +14,28 @@ from pathlib import Path
 
 __all__ = [
     "executar", "op_compress", "op_decompress", "op_deflate", "op_inflate",
-    "op_zip", "op_unzip",
+    "op_zip", "op_unzip", "op_codecs", "op_codec", "op_container",
 ]
+
+_EXT_FORMATO = {
+    ".gz": "gzip", ".gzip": "gzip", ".bz2": "bzip2", ".bzip2": "bzip2",
+    ".xz": "xz", ".lzma": "lzma", ".zst": "zstd", ".zstd": "zstd",
+    ".br": "brotli", ".brotli": "brotli", ".lz4": "lz4", ".lzfse": "lzfse",
+    ".z": "z", ".zpaq": "zpaq", ".lzh": "lzh", ".lha": "lzh",
+}
+_FORMATO_EXT = {
+    "gzip": "gz", "gz": "gz", "bzip2": "bz2", "bz2": "bz2", "xz": "xz",
+    "lzma": "lzma", "zstd": "zst", "zst": "zst", "brotli": "br", "br": "br",
+    "lz4": "lz4", "lzfse": "lzfse", "z": "Z", "compress": "Z", "zpaq": "zpaq",
+    "lzh": "lzh", "lha": "lzh",
+}
+
+
+def _motor_valido(nome: str) -> str:
+    m = str(nome or "auto").strip().lower()
+    if m not in ("auto", "cpu", "cuda"):
+        raise ValueError(f"motor inválido: {nome!r} (use auto, cpu ou cuda)")
+    return m
 
 
 def _device(nome: str) -> str:
@@ -29,42 +49,135 @@ def _pct(feito: int, total: int) -> float:
     return 100.0 if total <= 0 else 100.0 * feito / total
 
 
+def _resolver_motor(device=None, motor=None) -> str:
+    return _motor_valido(motor if motor is not None else (device or "auto"))
+
+
+def op_codecs() -> dict:
+    from . import codecs
+    cs = codecs.listar_codecs()
+    conts = codecs.listar_containers()
+    return {
+        "ok": True, "comando": "codecs", "total": len(cs), "codecs": cs,
+        "containers": conts, "perfis": dict(codecs.PERFIS),
+        "versao_core": codecs.versao() if codecs.disponivel() else None,
+    }
+
+
 def op_compress(entrada, saida=None, device: str = "auto", chunk_mib: float = 1.0,
-                streams: int = 1, progresso=None) -> dict:
+                streams: int = 1, progresso=None, algoritmo=None,
+                nivel: int | None = None, filtro=None, perfil: str | None = None,
+                motor: str | None = None, usar_cuda: bool = False) -> dict:
     from . import arquivo
     entrada = Path(entrada)
     dados = entrada.read_bytes()
-    device = _device(device)
+    motor_ef = _resolver_motor(device, motor) if (motor is not None or device != "auto") else "auto"
+    if perfil:
+        from . import codecs
+        p = codecs.resolver_perfil(perfil)
+        alg = p["algoritmo"]
+        nv = p["nivel"]
+        fl = p["filtro"]
+        perfil_aplicado = p["perfil"]
+    else:
+        alg = 2
+        nv = 0
+        fl = 0
+        perfil_aplicado = None
+    if algoritmo is not None:
+        from . import codecs
+        alg = codecs.resolver_algoritmo(algoritmo)
+    if nivel is not None:
+        nv = int(nivel)
+    if filtro is not None:
+        from . import codecs
+        fl = codecs.normalizar_filtro(filtro)
     if progresso is not None:
         progresso(0, len(dados))
     t0 = time.perf_counter()
-    blob = arquivo.comprimir(dados, device=device,
-                             chunk_size=int(chunk_mib * (1 << 20)),
-                             streams=int(streams), progresso=progresso)
+    if alg in (1, 2):
+        if nv != 0 or fl != 0:
+            raise ValueError("alg1/alg2 não aceitam --nivel/--filtro (use um codec novo)")
+        dev = _device("cpu" if motor_ef == "cpu" else ("cuda" if motor_ef == "cuda" else "auto"))
+        blob = arquivo.comprimir(dados, device=dev,
+                                 chunk_size=int(chunk_mib * (1 << 20)),
+                                 algoritmo=alg, streams=int(streams),
+                                 progresso=progresso)
+        device_ef = dev
+        nome_codec = "alg1" if alg == 1 else "alg2"
+        if motor_ef == "cuda" and dev != "cuda":
+            raise ErrCodecFromOps("motor CUDA solicitado, mas nenhum device CUDA está disponível")
+    else:
+        from . import codecs
+        usar_cuda_n = (motor_ef == "cuda") or bool(usar_cuda)
+        info = codecs.validar_opcoes(alg, nv, fl)
+        nome_codec = info["nome"]
+        blob = codecs.comprimir_gpurar(
+            dados, int(chunk_mib * (1 << 20)), algoritmo=alg, nivel=nv,
+            filtro=fl, progresso=progresso, usar_cuda=usar_cuda_n)
+        device_ef = "cuda" if usar_cuda_n else "cpu"
     dt = time.perf_counter() - t0
     saida = Path(saida) if saida else entrada.with_name(entrada.name + ".gpurar")
     saida.write_bytes(blob)
     razao = len(dados) / len(blob) if blob else 0.0
     mib_s = (len(dados) / (1 << 20)) / dt if dt > 0 else 0.0
+    from . import codecs as _c
     return {
         "ok": True, "comando": "compress", "formato": "gpurar",
         "entrada": str(entrada), "saida": str(saida),
         "entrada_bytes": len(dados), "saida_bytes": len(blob),
         "razao": round(razao, 4), "tempo_ms": round(dt * 1e3, 2),
-        "mib_s": round(mib_s, 2), "device": device,
+        "mib_s": round(mib_s, 2), "device": device_ef,
         "chunk_mib": chunk_mib, "streams": int(streams),
+        "codec": nome_codec, "algoritmo": int(alg), "nivel": int(nv),
+        "filtro": _c.nome_filtro(fl), "perfil": perfil_aplicado,
     }
 
 
+class ErrCodecFromOps(RuntimeError):
+    pass
+
+
 def op_decompress(entrada, saida=None, device: str = "auto", streams: int = 1,
-                   progresso=None) -> dict:
-    from . import arquivo
+                  progresso=None, limite_mib: float = 1024.0,
+                  motor: str | None = None) -> dict:
+    from . import arquivo, codecs
     entrada = Path(entrada)
     blob = entrada.read_bytes()
-    device = _device(device)
+    motor_ef = _resolver_motor(device, motor) if (motor is not None or device != "auto") else "auto"
+    try:
+        info = codecs.info_gpurar(blob)
+    except Exception:
+        info = {"versao": None, "algoritmo": None, "codec": None,
+                "nivel": 0, "filtro": 0, "filtro_nome": "none"}
+    alg = info.get("algoritmo")
+    limite_bytes = int(float(limite_mib) * (1 << 20))
+    if limite_bytes <= 0:
+        raise ValueError("limite-mib deve ser >= 1")
+    if progresso is not None:
+        progresso(0, 0)
     t0 = time.perf_counter()
-    dados = arquivo.descomprimir(blob, device=device, streams=int(streams),
-                                 progresso=progresso)
+    if alg in (1, 2) or alg is None:
+        dev = _device("cpu" if motor_ef == "cpu" else ("cuda" if motor_ef == "cuda" else "auto"))
+        if motor_ef == "cuda" and dev != "cuda":
+            raise ErrCodecFromOps("motor CUDA solicitado, mas nenhum device CUDA está disponível")
+        dados = arquivo.descomprimir(blob, device=dev, streams=int(streams),
+                                     progresso=progresso)
+        if len(dados) > limite_bytes:
+            raise ValueError(
+                f"limite de extração excedido (zip bomb?): {len(dados)} bytes > {limite_bytes}")
+        device_ef = dev
+        nome_codec = "alg1" if alg == 1 else ("alg2" if alg == 2 else (info.get("codec") or "?"))
+        nv = int(info.get("nivel") or 0)
+        fl_nome = info.get("filtro_nome") or "none"
+    else:
+        usar_cuda_n = motor_ef == "cuda"
+        dados = codecs.descomprimir_gpurar(
+            blob, max_out=limite_bytes, progresso=progresso, usar_cuda=usar_cuda_n)
+        device_ef = "cuda" if usar_cuda_n else "cpu"
+        nome_codec = info.get("codec") or codecs.nome_por_id(alg) or str(alg)
+        nv = int(info.get("nivel") or 0)
+        fl_nome = info.get("filtro_nome") or "none"
     dt = time.perf_counter() - t0
     if saida:
         saida = Path(saida)
@@ -80,7 +193,148 @@ def op_decompress(entrada, saida=None, device: str = "auto", streams: int = 1,
         "entrada_bytes": len(blob), "saida_bytes": len(dados),
         "razao": round(len(dados) / len(blob), 4) if blob else 0.0,
         "tempo_ms": round(dt * 1e3, 2), "mib_s": round(mib_s, 2),
-        "device": device, "streams": int(streams),
+        "device": device_ef, "streams": int(streams),
+        "codec": nome_codec, "algoritmo": alg, "nivel": nv, "filtro": fl_nome,
+        "limite_mib": limite_mib,
+    }
+
+
+def op_codec(acao: str, entrada, saida=None, algoritmo="2", nivel: int = 0,
+             filtro="none", frame: bool = False, limite_mib: float = 1024.0,
+             progresso=None) -> dict:
+    from . import codecs
+    acao = str(acao).lower()
+    if acao not in ("compress", "decompress"):
+        raise ValueError("ação deve ser compress ou decompress")
+    entrada = Path(entrada)
+    dados = entrada.read_bytes()
+    cid = codecs.resolver_algoritmo(algoritmo)
+    filtro_i = codecs.normalizar_filtro(filtro)
+    eh_compress = acao == "compress"
+    if progresso is not None:
+        progresso(0, len(dados))
+    t0 = time.perf_counter()
+    if eh_compress:
+        if frame:
+            out = codecs.comprimir_frame(cid, dados, int(nivel), progresso=progresso)
+        else:
+            out = codecs.comprimir_payload(cid, dados, int(nivel), filtro_i,
+                                           progresso=progresso)
+    else:
+        limite_bytes = int(float(limite_mib) * (1 << 20))
+        if limite_bytes <= 0:
+            raise ValueError("limite-mib deve ser >= 1")
+        if frame:
+            out = codecs.descomprimir_frame(cid, dados, limite_bytes, progresso=progresso)
+        else:
+            out = codecs.descomprimir_payload(cid, dados, limite_bytes, progresso=progresso)
+    dt = time.perf_counter() - t0
+    saida = Path(saida) if saida else Path(str(entrada) + (".codec" if eh_compress else ".out"))
+    saida.write_bytes(out)
+    info = codecs.info_codec(cid)
+    in_len = len(dados)
+    out_len = len(out)
+    if eh_compress:
+        razao = in_len / out_len if out_len else 0.0
+        mib_s = (in_len / (1 << 20)) / dt if dt > 0 else 0.0
+    else:
+        razao = out_len / in_len if in_len else 0.0
+        mib_s = (out_len / (1 << 20)) / dt if dt > 0 else 0.0
+    return {
+        "ok": True, "comando": "codec", "acao": acao,
+        "formato": "frame" if frame else "payload",
+        "entrada": str(entrada), "saida": str(saida),
+        "entrada_bytes": in_len, "saida_bytes": out_len,
+        "razao": round(razao, 4), "tempo_ms": round(dt * 1e3, 2),
+        "mib_s": round(mib_s, 2), "codec": info["nome"], "algoritmo": cid,
+        "nivel": int(nivel), "filtro": codecs.nome_filtro(filtro_i),
+        "frame": bool(frame), "device": "nativo_cpu",
+        "limite_mib": limite_mib if not eh_compress else None,
+    }
+
+
+def op_container(acao: str, entrada, saida=None, formato: str = "auto",
+                 nivel: int = 0, limite_mib: float = 1024.0, progresso=None) -> dict:
+    from . import codecs
+    acao = str(acao).lower()
+    if acao not in ("compress", "decompress"):
+        raise ValueError("ação deve ser compress ou decompress")
+    entrada_p = Path(entrada)
+    dados = entrada_p.read_bytes()
+    eh_compress = acao == "compress"
+    if eh_compress:
+        if formato == "auto":
+            if saida is None:
+                raise ValueError("com --formato auto informe -o/--saida com extensão conhecida")
+            out_path = Path(saida)
+            ext = out_path.suffix.lower()
+            nome_fmt = _EXT_FORMATO.get(ext)
+            if not nome_fmt:
+                raise ValueError(f"formato auto: extensão desconhecida na saída: {ext!r}")
+        else:
+            nome_fmt = str(formato).lower()
+            if nome_fmt == "tar":
+                raise ValueError("formato tar pertence aos comandos tar/untar")
+            ext = _FORMATO_EXT.get(nome_fmt, "bin")
+            out_path = Path(saida) if saida else Path(str(entrada_p) + "." + ext)
+        cid = codecs.container_id_por_nome(nome_fmt)
+        if cid is None:
+            raise ValueError(f"formato de container desconhecido: {nome_fmt!r}")
+        canon = codecs.container_nome(cid) or nome_fmt
+        if progresso is not None:
+            progresso(0, len(dados))
+        t0 = time.perf_counter()
+        out = codecs.container_comprimir(cid, dados, int(nivel), progresso=progresso)
+        dt = time.perf_counter() - t0
+        out_path.write_bytes(out)
+        razao = len(dados) / len(out) if out else 0.0
+        mib_s = (len(dados) / (1 << 20)) / dt if dt > 0 else 0.0
+    else:
+        if formato == "auto":
+            cid = codecs.container_detectar(dados)
+            if cid < 0:
+                nome_fmt = _EXT_FORMATO.get(entrada_p.suffix.lower())
+                if not nome_fmt:
+                    raise ValueError(
+                        "formato não reconhecido pelo magic/extensão (use --formato)")
+                cid = codecs.container_id_por_nome(nome_fmt)
+            if cid is None or cid < 0:
+                raise ValueError("formato não reconhecido pelo magic/extensão (use --formato)")
+        else:
+            nome_fmt = str(formato).lower()
+            if nome_fmt == "tar":
+                raise ValueError("formato tar pertence aos comandos tar/untar")
+            cid = codecs.container_id_por_nome(nome_fmt)
+            if cid is None:
+                raise ValueError(f"formato de container desconhecido: {nome_fmt!r}")
+        canon = codecs.container_nome(cid) or str(nome_fmt)
+        limite_bytes = int(float(limite_mib) * (1 << 20))
+        if limite_bytes <= 0:
+            raise ValueError("limite-mib deve ser >= 1")
+        if saida:
+            out_path = Path(saida)
+        else:
+            ext = entrada_p.suffix
+            if ext and ext.lower() in _EXT_FORMATO:
+                out_path = entrada_p.with_suffix("")
+            else:
+                out_path = Path(str(entrada_p) + ".out")
+        if progresso is not None:
+            progresso(0, 0)
+        t0 = time.perf_counter()
+        out = codecs.container_descomprimir(cid, dados, max_out=limite_bytes,
+                                            progresso=progresso)
+        dt = time.perf_counter() - t0
+        out_path.write_bytes(out)
+        razao = len(out) / len(dados) if dados else 0.0
+        mib_s = (len(out) / (1 << 20)) / dt if dt > 0 else 0.0
+    return {
+        "ok": True, "comando": "container", "acao": acao, "formato": canon,
+        "formato_id": int(cid), "entrada": str(entrada_p), "saida": str(out_path),
+        "entrada_bytes": len(dados), "saida_bytes": len(out),
+        "razao": round(razao, 4), "tempo_ms": round(dt * 1e3, 2),
+        "mib_s": round(mib_s, 2), "nivel": int(nivel),
+        "motor": "nativo_cpu", "device": "cpu",
     }
 
 
@@ -114,12 +368,16 @@ def op_deflate(entrada, saida=None, device: str = "auto", chunk_mib: float = 1.0
     }
 
 
-def op_inflate(entrada, saida=None) -> dict:
+def op_inflate(entrada, saida=None, limite_mib: float = 1024.0) -> dict:
     entrada = Path(entrada)
     blob = entrada.read_bytes()
     t0 = time.perf_counter()
     dados = zlib.decompress(blob, -15)
     dt = time.perf_counter() - t0
+    limite_bytes = int(float(limite_mib) * (1 << 20))
+    if len(dados) > limite_bytes:
+        raise ValueError(
+            f"limite de extração excedido (zip bomb?): {len(dados)} bytes > {limite_bytes}")
     if saida:
         saida = Path(saida)
     elif entrada.suffix in (".deflate", ".z", ".raw"):
@@ -134,12 +392,13 @@ def op_inflate(entrada, saida=None) -> dict:
         "entrada_bytes": len(blob), "saida_bytes": len(dados),
         "razao": round(len(dados) / len(blob), 4) if blob else 0.0,
         "tempo_ms": round(dt * 1e3, 2), "mib_s": round(mib_s, 2),
+        "limite_mib": limite_mib,
     }
 
 
 def op_zip(entradas, saida=None, device: str = "auto", chunk_mib: float = 1.0,
            metodo: str = "auto", parsing: str = "guloso", podar: int = 3,
-           iteracoes: int = 3, workers: int = 0) -> dict:
+           iteracoes: int = 3, workers: int = 0, progresso=None) -> dict:
     from . import zipmod
     caminhos = [Path(p) for p in (entradas if isinstance(entradas, (list, tuple)) else [entradas])]
     if not caminhos:
@@ -154,7 +413,7 @@ def op_zip(entradas, saida=None, device: str = "auto", chunk_mib: float = 1.0,
     blob = zipmod.escrever_zip(
         conteudos, device=device, chunk_size=int(chunk_mib * (1 << 20)),
         metodo=metodo, parsing=parsing, iteracoes=int(iteracoes),
-        podar=int(podar), workers=int(workers))
+        podar=int(podar), workers=int(workers), progresso=progresso)
     dt = time.perf_counter() - t0
     saida = Path(saida) if saida else caminhos[0].with_name(caminhos[0].name + ".zip")
     saida.write_bytes(blob)
@@ -187,25 +446,29 @@ def extrair_seguro(nome: str, conteudo: bytes, raiz: Path) -> Path:
     return destino
 
 
-def op_unzip(entrada, saida=None, device: str = "auto") -> dict:
+def op_unzip(entrada, saida=None, device: str = "auto", limite_mib: float = 1024.0,
+             progresso=None) -> dict:
     from . import inflate, zipmod
     entrada = Path(entrada)
     blob = entrada.read_bytes()
+    limite_bytes = int(float(limite_mib) * (1 << 20))
+    if limite_bytes <= 0:
+        raise ValueError("limite-mib deve ser >= 1")
     t0 = time.perf_counter()
     if device == "cuda":
         if not inflate.disponivel():
             raise RuntimeError("inflate CUDA indisponível: " + str(inflate.motivo_indisponivel()))
-        dados = zipmod.ler_zip_gpu(blob)
+        dados = zipmod.ler_zip_gpu(blob, limite_bytes=limite_bytes, progresso=progresso)
         modo = "cuda"
     elif device == "cpu":
-        dados = zipmod.ler_zip(blob)
+        dados = zipmod.ler_zip(blob, limite_bytes=limite_bytes, progresso=progresso)
         modo = "cpu"
     else:  # auto
         if _device("auto") == "cuda" and inflate.disponivel():
-            dados = zipmod.ler_zip_gpu(blob)
+            dados = zipmod.ler_zip_gpu(blob, limite_bytes=limite_bytes, progresso=progresso)
             modo = "cuda"
         else:
-            dados = zipmod.ler_zip(blob)
+            dados = zipmod.ler_zip(blob, limite_bytes=limite_bytes, progresso=progresso)
             modo = "cpu"
     dt_leitura = time.perf_counter() - t0
     raiz = Path(saida) if saida else Path(entrada.stem or "extraido")
@@ -223,17 +486,23 @@ def op_unzip(entrada, saida=None, device: str = "auto") -> dict:
         "entrada_bytes": len(blob), "saida_bytes": total,
         "tempo_ms": round(dt * 1e3, 2), "decode_ms": round(dt_leitura * 1e3, 2),
         "mib_s": round(mib_s, 2), "device": modo,
+        "codec": "zip", "limite_mib": limite_mib,
     }
 
 
 _FUNCOES = {
+    "codecs": op_codecs,
     "compress": op_compress,
     "decompress": op_decompress,
     "deflate": op_deflate,
     "inflate": op_inflate,
     "zip": op_zip,
     "unzip": op_unzip,
+    "codec": op_codec,
+    "container": op_container,
 }
+
+_COM_PROGRESSO = {"compress", "decompress", "deflate", "zip", "unzip", "codec", "container"}
 
 
 def executar(comando: str, params: dict | None = None, progresso=None) -> dict:
@@ -243,6 +512,6 @@ def executar(comando: str, params: dict | None = None, progresso=None) -> dict:
         raise ValueError(f"comando desconhecido: {comando!r}")
     kw = dict(params or {})
     kw.pop("progresso", None)
-    if progresso is not None and comando in ("compress", "decompress", "deflate"):
+    if progresso is not None and comando in _COM_PROGRESSO:
         kw["progresso"] = progresso
     return fn(**kw)

@@ -118,7 +118,7 @@
             <select id="cfg-perfil">
               <option name="rapido" value="rapido">Rápido</option>
               <option name="equilibrado" value="equilibrado">Equilibrado (padrão)</option>
-              <option name="maximo" value="maximo">Máxima compressão (Deflate ótimo)</option>
+              <option name="maximo" value="maximo">Maxima compressao (LZMA2)</option>
               <option name="zip" value="zip">ZIP rápido</option>
               <option name="personalizado" value="personalizado">Personalizado</option>
             </select>
@@ -136,8 +136,30 @@
             <label class="field">
               <span>Algoritmo .gpurar</span>
               <select id="cfg-algoritmo">
-                <option value="2">2 · BWT+MTF+RLE+HUF</option>
-                <option value="1">1 · BWT+RLE+HUF</option>
+                <option value="2">2 - BWT+MTF+RLE+HUF (alg2)</option>
+                <option value="1">1 - BWT+RLE+HUF (alg1)</option>
+                <option value="3">3 - LZ4</option>
+                <option value="4">4 - Snappy</option>
+                <option value="5">5 - LZF</option>
+                <option value="6">6 - FastLZ</option>
+                <option value="7">7 - LZAV</option>
+                <option value="8">8 - LZJB</option>
+                <option value="10">10 - Lizard</option>
+                <option value="12">12 - RLE</option>
+                <option value="13">13 - LZSS</option>
+                <option value="14">14 - LZW</option>
+                <option value="17">17 - Zstandard</option>
+                <option value="18">18 - Brotli</option>
+                <option value="19">19 - LZMA</option>
+                <option value="20">20 - LZMA2/xz</option>
+                <option value="21">21 - bzip2</option>
+                <option value="22">22 - PPMd</option>
+                <option value="23">23 - ZPAQ</option>
+                <option value="24">24 - LZFSE</option>
+                <option value="26">26 - LZHAM</option>
+                <option value="27">27 - Density</option>
+                <option value="28">28 - LZH/LHA</option>
+                <option value="30">30 - Deflate</option>
               </select>
             </label>
             <label class="field">
@@ -146,6 +168,21 @@
                 <option value="auto">Automático</option>
                 <option value="deflate">Deflate</option>
                 <option value="stored">Armazenar</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid3">
+            <label class="field">
+              <span>Nivel do codec</span>
+              <input id="cfg-nivel" type="number" min="0" max="31" step="1" value="0" />
+            </label>
+            <label class="field">
+              <span>Filtro do codec</span>
+              <select id="cfg-filtro">
+                <option value="none">Nenhum</option>
+                <option value="delta">Delta</option>
+                <option value="bcj">BCJ x86</option>
+                <option value="shuffle">Shuffle4</option>
               </select>
             </label>
           </div>

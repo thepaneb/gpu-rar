@@ -28,10 +28,10 @@
   };
 
   const PERFIS = {
-    rapido: { motor: "auto", algoritmo: 2, parsing: "guloso", podar: 3, iteracoes: 1, workers: 0, chunk: 1, limite: 1024, metodo: "auto" },
-    equilibrado: { motor: "auto", algoritmo: 2, parsing: "guloso", podar: 3, iteracoes: 3, workers: 0, chunk: 1, limite: 1024, metodo: "auto" },
-    maximo: { motor: "auto", algoritmo: 2, parsing: "otimo", podar: 3, iteracoes: 3, workers: 0, chunk: 1, limite: 1024, metodo: "deflate" },
-    zip: { motor: "auto", algoritmo: 2, parsing: "guloso", podar: 3, iteracoes: 1, workers: 0, chunk: 1, limite: 1024, metodo: "auto" },
+    rapido: { motor: "auto", algoritmo: 3, nivel: 0, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 1, workers: 0, chunk: 1, limite: 1024, metodo: "auto" },
+    equilibrado: { motor: "auto", algoritmo: 17, nivel: 3, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 3, workers: 0, chunk: 1, limite: 1024, metodo: "auto" },
+    maximo: { motor: "auto", algoritmo: 20, nivel: 9, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 3, workers: 0, chunk: 1, limite: 1024, metodo: "deflate" },
+    zip: { motor: "auto", algoritmo: 2, nivel: 0, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 1, workers: 0, chunk: 1, limite: 1024, metodo: "auto" },
   };
 
   const estado = {
@@ -56,6 +56,7 @@
     historico: $("historico"), histVazio: $("historico-vazio"), btnLimparHist: $("btn-limpar-historico"),
     overlay: $("drag-overlay"), toast: $("toast"),
     perfil: $("cfg-perfil"), motor: $("cfg-motor"), algoritmo: $("cfg-algoritmo"),
+    nivel: $("cfg-nivel"), filtro: $("cfg-filtro"),
     parsing: $("cfg-parsing"), podar: $("cfg-podar"), iteracoes: $("cfg-iteracoes"),
     workers: $("cfg-workers"), chunk: $("cfg-chunk"), limite: $("cfg-limite"), metodo: $("cfg-metodo"),
   };
@@ -151,6 +152,8 @@
     el.perfil.value = PERFIS[c.perfil] ? c.perfil : "personalizado";
     el.motor.value = c.motor;
     el.algoritmo.value = String(c.algoritmo);
+    el.nivel.value = String(c.nivel ?? 0);
+    el.filtro.value = c.filtro || "none";
     el.parsing.value = c.parsing;
     el.podar.value = String(c.podar);
     el.iteracoes.value = String(c.iteracoes);
@@ -172,6 +175,8 @@
     const c = {
       motor: el.motor.value,
       algoritmo: Number(el.algoritmo.value),
+      nivel: Number(el.nivel.value),
+      filtro: el.filtro.value,
       parsing: el.parsing.value,
       podar: Number(el.podar.value),
       iteracoes: Number(el.iteracoes.value),
@@ -180,6 +185,8 @@
       limite: Number(el.limite.value),
       metodo: el.metodo.value,
     };
+    if (!Number.isFinite(c.nivel) || c.nivel < 0 || c.nivel > 31) return false;
+    if (!["none", "delta", "bcj", "shuffle"].includes(c.filtro)) return false;
     if (!Number.isFinite(c.podar) || c.podar < 0 || c.podar > 258) return false;
     if (!Number.isFinite(c.iteracoes) || c.iteracoes < 1 || c.iteracoes > 32) return false;
     if (!Number.isFinite(c.workers) || c.workers < 0 || c.workers > 64) return false;
@@ -192,7 +199,7 @@
   }
   function ligarOpcoes() {
     el.perfil.addEventListener("change", () => aplicaPerfil(el.perfil.value));
-    for (const x of [el.motor, el.algoritmo, el.parsing, el.podar, el.iteracoes, el.workers, el.chunk, el.limite, el.metodo]) {
+    for (const x of [el.motor, el.algoritmo, el.nivel, el.filtro, el.parsing, el.podar, el.iteracoes, el.workers, el.chunk, el.limite, el.metodo]) {
       x.addEventListener("change", () => {
         if (!lerControles()) {
           toast("Valor inválido nas opções — ajuste os campos", "erro");
@@ -362,6 +369,8 @@
       workers: Number(c.workers),
       chunk_mib: Number(c.chunk),
       algoritmo: Number(c.algoritmo),
+      nivel: Number(c.nivel),
+      filtro: c.filtro,
       metodo: c.metodo,
       limite_mib: Number(c.limite),
     };

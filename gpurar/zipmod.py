@@ -41,6 +41,7 @@ def escrever_zip(
     device: str = "cpu",
     chunk_size: int = 1 << 18,
     metodo: str = "auto",
+    progresso=None,
     **opcoes_deflate,
 ) -> bytes:
     """Escreve um ZIP padrão com as entradas dadas (dict nome->bytes ou lista).
@@ -54,6 +55,10 @@ def escrever_zip(
     if metodo not in ("auto", "deflate", "stored"):
         raise ValueError('metodo deve ser "auto", "deflate" ou "stored"')
     itens = list(entradas.items()) if isinstance(entradas, dict) else list(entradas)
+    total_bytes = sum(len(v) for _, v in itens)
+    feito = 0
+    if progresso is not None:
+        progresso(0, total_bytes)
     local = bytearray()
     central = bytearray()
     for nome, dados in itens:
@@ -81,6 +86,9 @@ def escrever_zip(
             off,
         )
         central += nb
+        feito += len(dados)
+        if progresso is not None:
+            progresso(feito, total_bytes)
     cd_off = len(local)
     cd_size = len(central)
     eocd = struct.pack(
@@ -182,9 +190,18 @@ def _decodificar_metodo(meth: int, comp: bytes, usize: int) -> bytes:
     raise ValueError(f"método ZIP não suportado ({meth})")
 
 
-def _ler_zip_direto(blob: bytes) -> dict[str, bytes]:
+def _ler_zip_direto(blob: bytes, limite_bytes: int | None = None,
+                    progresso=None) -> dict[str, bytes]:
+    infos = _entradas_zip_info(blob)
+    total = sum(int(e[4]) for e in infos)
+    if limite_bytes is not None and total > int(limite_bytes):
+        raise ValueError(
+            f"limite de extração excedido (zip bomb?): {total} bytes > {int(limite_bytes)}")
+    if progresso is not None:
+        progresso(0, total)
     saida: dict[str, bytes] = {}
-    for nome, meth, off, csize, usize, flags, crc in _entradas_zip_info(blob):
+    feito = 0
+    for nome, meth, off, csize, usize, flags, crc in infos:
         if flags & 0x0001:
             raise ValueError(f"entrada ZIP criptografada não suportada: {nome!r}")
         comp = blob[off : off + csize]
@@ -196,10 +213,13 @@ def _ler_zip_direto(blob: bytes) -> dict[str, bytes]:
         if (zlib.crc32(dados) & 0xFFFFFFFF) != crc:
             raise ValueError(f"CRC32 não confere em {nome!r}")
         saida[nome] = dados
+        feito += len(dados)
+        if progresso is not None:
+            progresso(feito, total)
     return saida
 
 
-def ler_zip(fonte) -> dict[str, bytes]:
+def ler_zip(fonte, limite_bytes: int | None = None, progresso=None) -> dict[str, bytes]:
     """Lê todas as entradas ZIP (métodos 0/8/12/14/93) validando CRC/tamanho."""
     if isinstance(fonte, (bytes, bytearray, memoryview)):
         blob = bytes(fonte)
@@ -209,7 +229,7 @@ def ler_zip(fonte) -> dict[str, bytes]:
         blob = fonte.read()
     else:
         raise TypeError("fonte ZIP inválida")
-    return _ler_zip_direto(blob)
+    return _ler_zip_direto(blob, limite_bytes=limite_bytes, progresso=progresso)
 
 
 # ---------------------------------------------------------------------------
@@ -325,13 +345,21 @@ def _entradas_zip(blob: bytes):
         return _entradas_zip_zipfile(blob)
 
 
-def ler_zip_gpu(blob: bytes) -> dict[str, bytes]:
+def ler_zip_gpu(blob: bytes, limite_bytes: int | None = None,
+                progresso=None) -> dict[str, bytes]:
     """Decodifica o ZIP com o inflate CUDA (Deflate em paralelo) + extras.
 
     Métodos 12/14/93 são decodificados pelos codecs Python/nativos e também
     validam tamanho e CRC32.
     """
     infos = _entradas_zip_info(blob)
+    total = sum(int(e[4]) for e in infos)
+    if limite_bytes is not None and total > int(limite_bytes):
+        raise ValueError(
+            f"limite de extração excedido (zip bomb?): {total} bytes > {int(limite_bytes)}")
+    if progresso is not None:
+        progresso(0, total)
+    done = 0
     saida: dict[str, bytes] = {}
     idx_def: list[int] = []
     offs: list[int] = []
@@ -353,6 +381,9 @@ def ler_zip_gpu(blob: bytes) -> dict[str, bytes]:
             if (zlib.crc32(dados) & 0xFFFFFFFF) != crc:
                 raise ValueError(f"CRC32 não confere em {nome!r}")
             saida[nome] = dados
+            done += len(dados)
+            if progresso is not None:
+                progresso(done, total)
         else:
             raise ValueError(f"método ZIP não suportado ({meth}) em {nome!r}")
     if offs:
@@ -364,4 +395,7 @@ def ler_zip_gpu(blob: bytes) -> dict[str, bytes]:
             if (zlib.crc32(dados) & 0xFFFFFFFF) != crc:
                 raise ValueError(f"CRC32 não confere em {nome!r}")
             saida[nome] = dados
+            done += len(dados)
+            if progresso is not None:
+                progresso(done, total)
     return saida

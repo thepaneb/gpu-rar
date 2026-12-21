@@ -16,7 +16,7 @@ from pathlib import Path
 from . import __version__
 
 _COMANDOS = ("bench", "compress", "decompress", "deflate", "inflate", "zip",
-             "unzip", "gui", "daemon")
+             "unzip", "codecs", "codec", "container", "gui", "daemon")
 
 
 def _emitir(args: argparse.Namespace, texto: str, obj: dict) -> None:
@@ -72,7 +72,8 @@ def _add_bench_args(p: argparse.ArgumentParser) -> None:
 def _add_arquivo_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("entrada", help="arquivo de entrada")
     p.add_argument("-o", "--saida", default=None, help="arquivo de saída")
-    p.add_argument("--device", default="auto", help="auto, cpu ou cuda")
+    p.add_argument("--device", "--motor", dest="device", default="auto",
+                   help="auto, cpu ou cuda (sinônimo: --motor)")
     p.add_argument("--chunk-mib", type=float, default=1.0, help="tamanho do chunk em MiB (compressão)")
     p.add_argument("--streams", type=int, default=1,
                    help="CUDA streams concorrentes para processar chunks (GPU; 1 = sequencial)")
@@ -135,9 +136,13 @@ def _rodar_compress(args: argparse.Namespace) -> int:
     from . import ops
     r = ops.op_compress(args.entrada, saida=args.saida, device=args.device,
                         chunk_mib=args.chunk_mib, streams=args.streams,
-                        progresso=_progresso(args, "compress"))
+                        progresso=_progresso(args, "compress"),
+                        algoritmo=args.algoritmo, nivel=args.nivel,
+                        filtro=args.filtro, perfil=args.perfil)
     txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
-           f"(razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, device {r['device']})")
+           f"(razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, "
+           f"codec {r.get('codec')} nível {r.get('nivel')} filtro {r.get('filtro')}, "
+           f"device {r['device']})")
     _emitir(args, txt, r)
     return 0
 
@@ -145,9 +150,11 @@ def _rodar_compress(args: argparse.Namespace) -> int:
 def _rodar_decompress(args: argparse.Namespace) -> int:
     from . import ops
     r = ops.op_decompress(args.entrada, saida=args.saida, device=args.device,
-                          streams=args.streams, progresso=_progresso(args, "decompress"))
+                          streams=args.streams, progresso=_progresso(args, "decompress"),
+                          limite_mib=args.limite_mib)
     txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
-           f"({r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, device {r['device']})")
+           f"({r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, codec {r.get('codec')}, "
+           f"device {r['device']})")
     _emitir(args, txt, r)
     return 0
 
@@ -168,7 +175,7 @@ def _rodar_deflate(args: argparse.Namespace) -> int:
 
 def _rodar_inflate(args: argparse.Namespace) -> int:
     from . import ops
-    r = ops.op_inflate(args.entrada, saida=args.saida)
+    r = ops.op_inflate(args.entrada, saida=args.saida, limite_mib=args.limite_mib)
     txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
            f"({r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.1f} ms, inflate zlib)")
     _emitir(args, txt, r)
@@ -180,7 +187,8 @@ def _rodar_zip(args: argparse.Namespace) -> int:
     r = ops.op_zip(
         args.entradas, saida=args.saida, device=args.device,
         chunk_mib=args.chunk_mib, metodo=args.metodo, parsing=args.parsing,
-        podar=args.podar, iteracoes=args.iteracoes, workers=args.workers)
+        podar=args.podar, iteracoes=args.iteracoes, workers=args.workers,
+        progresso=_progresso(args, "zip"))
     txt = (f"{len(r['entradas'])} arquivo(s) -> {r['saida']}: "
            f"{r['entrada_bytes']} -> {r['saida_bytes']} bytes "
            f"(razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, "
@@ -191,10 +199,56 @@ def _rodar_zip(args: argparse.Namespace) -> int:
 
 def _rodar_unzip(args: argparse.Namespace) -> int:
     from . import ops
-    r = ops.op_unzip(args.entrada, saida=args.saida, device=args.device)
+    r = ops.op_unzip(args.entrada, saida=args.saida, device=args.device,
+                     limite_mib=args.limite_mib,
+                     progresso=_progresso(args, "unzip"))
     txt = (f"{r['entrada']} -> {r['saida']}/: {r['n_arquivos']} arquivo(s), "
            f"{r['entrada_bytes']} -> {r['saida_bytes']} bytes "
            f"({r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, decode {r['device']} {r['decode_ms']:.0f} ms)")
+    _emitir(args, txt, r)
+    return 0
+
+
+def _rodar_codecs(args: argparse.Namespace) -> int:
+    from . import ops
+    r = ops.op_codecs()
+    if getattr(args, "json", False):
+        _emitir(args, "", r)
+        return 0
+    print("Codecs implantados no .gpurar:")
+    for c in r["codecs"]:
+        print(f"  {c['id']:>3}  {c['nome']:<10} {c['estado']:<12} nv={c['nivel_min']}..{c['nivel_max']} "
+              f"filtros=0x{c['filtros']:x}  {c['descricao']}")
+    print("Contêineres standalone:")
+    for c in r["containers"]:
+        print(f"  {c['id']:>3}  {c['nome']}")
+    print("Perfis .gpurar:")
+    for nome, p in r["perfis"].items():
+        print(f"  {nome:<11} algoritmo={p['algoritmo']} nível={p['nivel']} filtro={p['filtro']}")
+    return 0
+
+
+def _rodar_codec(args: argparse.Namespace) -> int:
+    from . import ops
+    r = ops.op_codec(args.acao, args.entrada, saida=args.saida, algoritmo=args.algoritmo,
+                     nivel=args.nivel, filtro=args.filtro, frame=args.frame,
+                     limite_mib=args.limite_mib, progresso=_progresso(args, "codec"))
+    txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"(razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.1f} ms, "
+           f"codec {r['codec']} {r['formato']})")
+    _emitir(args, txt, r)
+    return 0
+
+
+def _rodar_container(args: argparse.Namespace) -> int:
+    from . import ops
+    r = ops.op_container(args.acao, args.entrada, saida=args.saida,
+                         formato=args.formato, nivel=args.nivel,
+                         limite_mib=args.limite_mib,
+                         progresso=_progresso(args, "container"))
+    txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"(formato {r['formato']}, razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, "
+           f"{r['tempo_ms']:.1f} ms)")
     _emitir(args, txt, r)
     return 0
 
@@ -233,9 +287,19 @@ def main(argv: list[str] | None = None) -> int:
 
     pc = sub.add_parser("compress", help="comprime um arquivo para o formato .gpurar")
     _add_arquivo_args(pc)
+    pc.add_argument("--algoritmo", default=None,
+                    help="codec do .gpurar (nome ou ID; default alg2; ex.: lz4, zstd, lzma2, lzh)")
+    pc.add_argument("--nivel", type=int, default=None,
+                    help="nível do codec (0 = default do codec)")
+    pc.add_argument("--filtro", default=None, choices=("none", "delta", "bcj", "shuffle"),
+                    help="filtro reversível antes do codec (codecs novos)")
+    pc.add_argument("--perfil", default=None, choices=("rapido", "equilibrado", "maximo"),
+                    help="perfil pronto: rapido=LZ4, equilibrado=Zstd, maximo=LZMA2")
 
     pd = sub.add_parser("decompress", help="descomprime um arquivo .gpurar")
     _add_arquivo_args(pd)
+    pd.add_argument("--limite-mib", type=float, default=1024.0,
+                    help="limite de expansão em MiB (default 1024)")
 
     pdef = sub.add_parser("deflate", help="comprime para Deflate cru (RFC 1951)")
     pdef.add_argument("entrada", help="arquivo de entrada")
@@ -249,6 +313,8 @@ def main(argv: list[str] | None = None) -> int:
     pinf = sub.add_parser("inflate", help="descomprime Deflate cru (RFC 1951, zlib)")
     pinf.add_argument("entrada", help="arquivo .deflate de entrada")
     pinf.add_argument("-o", "--saida", default=None, help="arquivo de saída")
+    pinf.add_argument("--limite-mib", type=float, default=1024.0,
+                      help="limite de expansão em MiB (default 1024)")
     _add_json(pinf)
 
     pzip = sub.add_parser("zip", help="cria um ZIP com um ou mais arquivos (Deflate nosso)")
@@ -260,13 +326,48 @@ def main(argv: list[str] | None = None) -> int:
                       help="auto (Deflate/STORED), deflate ou stored")
     _add_deflate_opts(pzip)
     _add_json(pzip)
+    _add_progresso(pzip)
 
-    punz = sub.add_parser("unzip", help="extrai um ZIP (inflate CUDA ou zlib CPU)")
+    punz = sub.add_parser("unzip", help="extrai um ZIP (inflate CUDA/zlib e métodos 12/14/93)")
     punz.add_argument("entrada", help="arquivo .zip")
     punz.add_argument("-o", "--saida", default=None,
                       help="pasta de saída (default: nome do zip sem extensão)")
-    punz.add_argument("--device", default="auto", help="auto, cpu ou cuda")
+    punz.add_argument("--device", "--motor", dest="device", default="auto",
+                      help="auto, cpu ou cuda")
+    punz.add_argument("--limite-mib", type=float, default=1024.0,
+                      help="limite de expansão em MiB (default 1024)")
     _add_json(punz)
+    _add_progresso(punz)
+
+    pcs = sub.add_parser("codecs", help="lista o catálogo de codecs, contêineres e perfis")
+    _add_json(pcs)
+
+    pcod = sub.add_parser("codec", help="comprime/descomprime payload ou frame de um codec")
+    pcod.add_argument("acao", choices=("compress", "decompress"))
+    pcod.add_argument("entrada", help="arquivo de entrada")
+    pcod.add_argument("-o", "--saida", default=None, help="arquivo de saída")
+    pcod.add_argument("--algoritmo", required=True, help="nome ou ID do codec")
+    pcod.add_argument("--nivel", type=int, default=0, help="nível do codec (0=default)")
+    pcod.add_argument("--filtro", default="none", choices=("none", "delta", "bcj", "shuffle"),
+                      help="filtro reversível (somente compressão de payload)")
+    pcod.add_argument("--frame", action="store_true",
+                      help="usa frame padrão LZ4/Snappy em vez do payload interno")
+    pcod.add_argument("--limite-mib", type=float, default=1024.0,
+                      help="limite de expansão em MiB (default 1024)")
+    _add_json(pcod)
+    _add_progresso(pcod)
+
+    pcont = sub.add_parser("container", help="formatos standalone (.gz/.bz2/.xz/.zst/.br/.lz4/.lzfse/.Z/.zpaq/.lzh)")
+    pcont.add_argument("acao", choices=("compress", "decompress"))
+    pcont.add_argument("entrada", help="arquivo de entrada")
+    pcont.add_argument("-o", "--saida", default=None, help="arquivo de saída")
+    pcont.add_argument("--formato", default="auto",
+                       help="auto ou nome do formato (gzip, bzip2, xz, lzma, zstd, brotli, lz4, lzfse, z, zpaq, lzh)")
+    pcont.add_argument("--nivel", type=int, default=0, help="nível do formato (0=default)")
+    pcont.add_argument("--limite-mib", type=float, default=1024.0,
+                       help="limite de expansão em MiB (default 1024)")
+    _add_json(pcont)
+    _add_progresso(pcont)
 
     pg = sub.add_parser("gui", help="abre a interface gráfica (tkinter) que consome o daemon/CLI")
     pg.add_argument("--check", action="store_true",
@@ -298,6 +399,12 @@ def main(argv: list[str] | None = None) -> int:
             return _rodar_zip(args)
         if args.cmd == "unzip":
             return _rodar_unzip(args)
+        if args.cmd == "codecs":
+            return _rodar_codecs(args)
+        if args.cmd == "codec":
+            return _rodar_codec(args)
+        if args.cmd == "container":
+            return _rodar_container(args)
         if args.cmd == "daemon":
             return _rodar_daemon(args)
         return _rodar_gui(args)

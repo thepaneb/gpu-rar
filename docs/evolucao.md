@@ -554,7 +554,7 @@ em ordem recomendada:
   `empacotar_windows.ps1` + `compilar_instalador.ps1 -Tipo portatil` (a release
   automática inclui o `-SemDeps` de 34,97 MB).
 
-**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1, 2, 3 e 4
+**Fase 6 - codecs livres e de patentes expiradas (Ondas 0, 1, 2, 3, 4 e 5
 concluídas; plano completo em `docs/codecs-livres.md`)**
 - **Onda 0 (concluída em 2026-12-20; `tests/test_codecs.py`, 12ª suíte)**:
   `native/gpurar_codec_api.h` com IDs 0–31, struct `gpurar_codec_info` e
@@ -732,6 +732,25 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   CAB/7z não entregues (LZX/MS-XCA Faixa B fora; 7z adiado); Python
   CLI/daemon/GUI ainda não expõem os codecs/contêineres novos (Onda 5);
   release local não regenerada.
+- **Onda 5 (concluída em 2026-12-21: produto e hardening;
+  `tests/test_produto.py`, 17ª suíte)**: `gpurar/codecs.py` (wrapper ctypes do
+  catálogo/API C para codecs/frames/contêineres, `.gpurar` nativo, perfis
+  `rapido`=LZ4/3/0, `equilibrado`=Zstd/17/3, `maximo`=LZMA2/20/9, validação e
+  `info_gpurar`), `gpurar_core_cancelar`/`gpurar_cuda_cancelar` + flag atômica
+  entre chunks para cancelamento cooperativo nativo. CLI Python ganhou
+  `codecs`, `codec`, `container`, opções `--algoritmo/--nivel/--filtro/
+  --perfil/--motor`, `--limite-mib` em decompress/inflate/unzip, progresso em
+  zip/unzip e relatório `codec/nivel/filtro/perfil`; daemon ganhou os mesmos
+  comandos/parâmetros e cancelamento nativo; GUI Tk ganhou seletores de
+  perfil/algoritmo/nível/filtro/limite e histórico com codec; GUI Tauri
+  remapeou perfis (LZ4/Zstd/LZMA2), ampliou o seletor de códigos (1..30) e
+  adicionou nível/filtro; CLI Rust ganhou `compress --perfil` com overrides.
+  Empacotamento validado: wheel 3.128.673 B e sdist 5.102.576 B (MANIFEST com
+  headers/C/vendorizados), release local regenerada. Benchmark comparativo
+  in-process (4 MiB, mediana de 7) contra `gzip`/`bz2`/`lzma`/`zstandard`/
+  `brotli`/`lz4.frame` em `docs/resultados.md`. Limitações: codecs novos
+  CPU-only no wrapper; perfis fixos; CAB/7z adiados; kernels CUDA modernos
+  pendentes de decisão futura.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
@@ -768,7 +787,7 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
 - Núcleo Python/oráculo: `gpurar/arquivo.py`, `gpurar/deflate.py`,
   `gpurar/kernels.py`, `gpurar/lz77.py`, `gpurar/lz77_cpu.py`,
   `gpurar/pack.py`, `gpurar/inflate.py`, `gpurar/zipmod.py`;
-  CLI Python: `gpurar/cli.py`; operações: `gpurar/ops.py`; daemon/cliente:
+  CLI Python: `gpurar/cli.py`; operações: `gpurar/ops.py`; catálogo nativo Python: `gpurar/codecs.py`; daemon/cliente:
   `gpurar/daemon.py`, `gpurar/daemon_client.py`; GUI tkinter: `gpurar/gui.py`;
   libs portáteis: `gpurar/_libpath.py`.
 - Núcleo nativo sem torch: `native/gpurar_core.cpp` (`.gpurar` + Deflate/ZIP
@@ -801,7 +820,9 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   Rust: `native/cli_rust/src/main.rs` (`codecs`, `--algoritmo nome|id`,
   `--nivel`, `--filtro`, `--motor`, `--progresso`, `--limite-mib`,
   `--parsing/--podar/--iteracoes/--workers`, `container`, `tar`, `untar`,
-  `--formato`, leitura ZIP 12/14/93).
+  `--formato`, `--perfil`, leitura ZIP 12/14/93); `gpurar/codecs.py`,
+  `gpurar/ops.py`, `gpurar/cli.py`, `gpurar/daemon.py`, `gpurar/gui.py` e
+  `desktop/ui|src-tauri/src/jobs.rs` atualizados na Onda 5.
 - Desktop Tauri v2: `desktop/` (`desktop/README.md`, `desktop/ui/`,
   `desktop/src-tauri/src/main.rs`, `jobs.rs`, `tauri.conf.json`, `icons/`).
 - Build e distribuição: `tools/build_gpurar_core.ps1`,
@@ -814,12 +835,13 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   `tools/build_fuzz_asan.ps1`, `tools/build_fuzz_asan.sh`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
 - CI/workflows: `.github/workflows/ci.yml`, `release.yml`, `cuda.yml`,
   `fuzz.yml` (fuzz Python, ASan/libFuzzer e lint), `.github/actionlint.yaml`.
-- Testes (16 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
+- Testes (17 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
   `test_mtf_par.py`, `test_native.py`, `test_zip_deflate.py`, `test_cli.py`,
   `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,
   `test_progresso_workers.py`, `test_fuzz_nativo.py`, `test_codecs.py`,
   `test_codecs_lz.py`, `test_codecs_modern.py`, `test_codecs_alto.py`,
-  `test_formatos.py`; fixtures LZH históricas em `tests/fixtures/lhasa/`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
+  `test_formatos.py`, `test_produto.py`; fixtures LZH históricas em
+  `tests/fixtures/lhasa/`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
 - Catálogo/plano de codecs livres e de patentes expiradas (Fase 6):
   `docs/codecs-livres.md`; avisos de licenças: `THIRD_PARTY_NOTICES.md`.
 - Resultados que embasam os números: `docs/resultados.md`,

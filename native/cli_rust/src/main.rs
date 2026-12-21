@@ -645,7 +645,7 @@ fn ajuda() -> &'static str {
 
 Uso:
   gpurar-native --version | --help
-  gpurar-native compress <entrada> [-o saida] [--chunk-mib N] [--algoritmo nome|id] [--nivel N] [--filtro none|delta|bcj|shuffle] [--motor auto|cpu|cuda] [--json]
+  gpurar-native compress <entrada> [-o saida] [--chunk-mib N] [--algoritmo nome|id] [--perfil rapido|equilibrado|maximo] [--nivel N] [--filtro none|delta|bcj|shuffle] [--motor auto|cpu|cuda] [--json]
   gpurar-native decompress <entrada> [-o saida] [--motor auto|cpu|cuda] [--json]
   gpurar-native codecs [--json]
   gpurar-native codec <compress|decompress> <entrada> -o saida --algoritmo <nome|id> [--frame] [--nivel N] [--filtro none|delta|bcj|shuffle] [--limite-mib N] [--json]
@@ -679,6 +679,7 @@ Opções:
   --iteracoes <N>        DP ótimo: iterações de Huffman (default 3)
   --workers <N>          threads por chunk no Deflate (default 0=auto até 8;
                            paraleliza parsing ótimo/CPU e o DP ótimo CUDA)
+  --perfil <rapido|equilibrado|maximo>  perfil .gpurar: rapido=LZ4, equilibrado=Zstd, maximo=LZMA2
   --motor <auto|cpu|cuda>  motor de .gpurar/Deflate/ZIP (default auto: CUDA
                            em .gpurar >=1 MiB comp / >=256 KiB decomp,
                            deflate/zip >=16 MiB e unzip em lote >=8 MiB com
@@ -714,6 +715,10 @@ struct Args {
     limite_mib: u64,
     frame: bool,
     formato: String,
+    perfil: Option<String>,
+    algoritmo_explicito: bool,
+    nivel_explicito: bool,
+    filtro_explicito: bool,
     progresso: bool,
     json: bool,
 }
@@ -752,6 +757,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut limite_mib: u64 = 1024;
     let mut frame = false;
     let mut formato = "auto".to_string();
+    let mut perfil: Option<String> = None;
+    let mut algoritmo_explicito = false;
+    let mut nivel_explicito = false;
+    let mut filtro_explicito = false;
     let mut progresso = false;
     let mut json = false;
     let mut i = 1;
@@ -770,6 +779,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--algoritmo" => {
                 i += 1;
                 if i >= argv.len() { return Err("faltou valor para --algoritmo".to_string()); }
+                algoritmo_explicito = true;
                 match argv[i].parse::<i32>() {
                     Ok(n) => { algoritmo = n; algoritmo_nome = None; }
                     Err(_) => { algoritmo_nome = Some(argv[i].clone()); }
@@ -778,12 +788,14 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--nivel" => {
                 i += 1;
                 if i >= argv.len() { return Err("faltou valor para --nivel".to_string()); }
+                nivel_explicito = true;
                 nivel = argv[i].parse().map_err(|_| "nivel inválido".to_string())?;
                 if nivel < 0 { return Err("nivel deve ser >= 0".to_string()); }
             }
             "--filtro" => {
                 i += 1;
                 if i >= argv.len() { return Err("faltou valor para --filtro".to_string()); }
+                filtro_explicito = true;
                 filtro = match argv[i].as_str() {
                     "none" | "nenhum" => 0,
                     "delta" => 1,
@@ -844,6 +856,15 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                 formato = argv[i].clone();
                 if formato.is_empty() { return Err("formato vazio".to_string()); }
             }
+            "--perfil" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --perfil".to_string()); }
+                let v = argv[i].as_str();
+                if !matches!(v, "rapido" | "equilibrado" | "maximo") {
+                    return Err("perfil deve ser rapido, equilibrado ou maximo".to_string());
+                }
+                perfil = Some(v.to_string());
+            }
             "--progresso" => progresso = true,
             "--json" => json = true,
             a if a.starts_with('-') => return Err(format!("opção desconhecida: {a}")),
@@ -873,6 +894,9 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if frame && comando != "codec" {
         return Err("--frame so pode ser usado com o comando codec".to_string());
     }
+    if perfil.is_some() && comando != "compress" {
+        return Err("--perfil so pode ser usado com o comando compress".to_string());
+    }
     if formato != "auto" && !matches!(comando.as_str(), "container" | "tar" | "untar") {
         return Err("--formato so pode ser usado com container/tar/untar".to_string());
     }
@@ -883,7 +907,8 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if workers < 0 { return Err("workers deve ser >= 0".to_string()); }
     Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, algoritmo_nome,
               nivel, filtro, metodo, motor, parsing, podar, iteracoes, workers,
-              limite_mib, frame, formato, progresso, json })
+              limite_mib, frame, formato, perfil, algoritmo_explicito, nivel_explicito,
+              filtro_explicito, progresso, json })
 }
 
 fn emitir_final(
@@ -1230,7 +1255,9 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
     if args.progresso {
         definir_comando_progresso(&args.comando);
     }
-    let alg_id = if let Some(nome) = &args.algoritmo_nome {
+    let mut nivel_ef = args.nivel;
+    let mut filtro_ef = args.filtro;
+    let mut alg_id = if let Some(nome) = &args.algoritmo_nome {
         let c = CString::new(nome.as_str()).map_err(|_| "algoritmo inválido".to_string())?;
         let id = unsafe { (core.codec_id_por_nome)(c.as_ptr()) };
         if id < 0 {
@@ -1240,6 +1267,17 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
     } else {
         args.algoritmo
     };
+    if let Some(perfil) = &args.perfil {
+        let (pa, pn, pf) = match perfil.as_str() {
+            "rapido" => (3i32, 0i32, 0i32),
+            "equilibrado" => (17, 3, 0),
+            "maximo" => (20, 9, 0),
+            v => return Err(format!("perfil desconhecido: {v}")),
+        };
+        if !args.algoritmo_explicito { alg_id = pa; }
+        if !args.nivel_explicito { nivel_ef = pn; }
+        if !args.filtro_explicito { filtro_ef = pf; }
+    }
     if args.comando == "codecs" {
         let total = unsafe { (core.codec_total)() };
         let mut itens: Vec<String> = Vec::new();
@@ -1357,21 +1395,21 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                         "codec {nome} (id {alg_id}) não está implementado nesta build (veja 'gpurar-native codecs')"
                     ));
                 }
-                if (alg_id == 1 || alg_id == 2) && (args.nivel != 0 || args.filtro != 0) {
+                if (alg_id == 1 || alg_id == 2) && (nivel_ef != 0 || filtro_ef != 0) {
                     return Err("alg1/alg2 não aceitam --nivel/--filtro; use um codec novo (rle, lzss, lzw, lzrw, lzp, huffman, deflate)".to_string());
                 }
                 let sem_niveis = info.nivel_min == 0 && info.nivel_max == 0;
                 if sem_niveis {
-                    if args.nivel != 0 {
+                    if nivel_ef != 0 {
                         return Err(format!("codec {nome} não aceita nível (use 0)"));
                     }
-                } else if args.nivel != 0 && (args.nivel < info.nivel_min || args.nivel > info.nivel_max) {
+                } else if nivel_ef != 0 && (nivel_ef < info.nivel_min || nivel_ef > info.nivel_max) {
                     return Err(format!(
                         "codec {nome} aceita nível 0 (padrão) ou {}..{}",
                         info.nivel_min, info.nivel_max
                     ));
                 }
-                if args.filtro < 0 || (args.filtro != 0 && (info.filtros & (1 << args.filtro)) == 0) {
+                if filtro_ef < 0 || (filtro_ef != 0 && (info.filtros & (1 << filtro_ef)) == 0) {
                     return Err(format!("codec {nome} não suporta o filtro selecionado"));
                 }
             }
@@ -1406,8 +1444,8 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             };
             let out = match args.comando.as_str() {
                 "compress" => match &cuda {
-                    Some(g) => g.comprimir_ex(&dados, chunk, alg_id, args.nivel, args.filtro, args.progresso)?,
-                    None => core.comprimir_ex(&dados, chunk, alg_id, args.nivel, args.filtro, args.progresso)?,
+                    Some(g) => g.comprimir_ex(&dados, chunk, alg_id, nivel_ef, filtro_ef, args.progresso)?,
+                    None => core.comprimir_ex(&dados, chunk, alg_id, nivel_ef, filtro_ef, args.progresso)?,
                 },
                 "decompress" => match &cuda {
                     Some(g) => g.descomprimir(&dados, limite_bytes, args.progresso)?,
@@ -1471,8 +1509,9 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 )
             };
             let extra = format!(
-                "\"entrada\": \"{}\", \"algoritmo\": {}, \"chunk_mib\": {}",
-                json_esc(entrada), alg_id, args.chunk_mib
+                "\"entrada\": \"{}\", \"algoritmo\": {}, \"nivel\": {}, \"filtro\": {}, \"perfil\": \"{}\", \"chunk_mib\": {}",
+                json_esc(entrada), alg_id, nivel_ef, filtro_ef,
+                json_esc(args.perfil.as_deref().unwrap_or("")), args.chunk_mib
             );
             let motor_json = if cuda.is_some() {
                 format!("nativo_cuda_core_{versao_core}")

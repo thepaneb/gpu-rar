@@ -39,6 +39,10 @@ pub struct JobSpec {
     #[serde(default)]
     pub algoritmo: Option<i32>,
     #[serde(default)]
+    pub nivel: Option<i32>,
+    #[serde(default)]
+    pub filtro: Option<String>,
+    #[serde(default)]
     pub metodo: Option<String>,
     #[serde(default)]
     pub limite_mib: Option<u64>,
@@ -168,6 +172,8 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
     let workers = job.workers.unwrap_or(0);
     let chunk = job.chunk_mib.unwrap_or(1.0);
     let algoritmo = job.algoritmo.unwrap_or(2);
+    let nivel = job.nivel.unwrap_or(0);
+    let filtro = job.filtro.as_deref().unwrap_or("none");
     let metodo = job.metodo.as_deref().unwrap_or("auto");
     let limite = job.limite_mib.unwrap_or(1024);
     if podar < 0 {
@@ -182,8 +188,14 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
     if !(chunk > 0.0) || chunk > 16.0 {
         return Err("chunk MiB deve estar entre 0 e 16".into());
     }
-    if algoritmo != 1 && algoritmo != 2 {
-        return Err("algoritmo deve ser 1 ou 2".into());
+    if !(1..=30).contains(&algoritmo) {
+        return Err("algoritmo deve ser um ID implementado (1..30)".into());
+    }
+    if nivel < 0 {
+        return Err("nivel deve ser >= 0".into());
+    }
+    if !matches!(filtro, "none" | "delta" | "bcj" | "shuffle") {
+        return Err(format!("filtro invalido: {filtro}"));
     }
     if !matches!(metodo, "auto" | "deflate" | "stored") {
         return Err(format!("método ZIP inválido: {metodo}"));
@@ -211,6 +223,7 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
             a.push(job.entradas[0].clone());
             push_saida(&mut a, "-o");
             a.extend(["--motor".into(), motor.into(), "--algoritmo".into(), algoritmo.to_string(),
+                       "--nivel".into(), nivel.to_string(), "--filtro".into(), filtro.into(),
                        "--chunk-mib".into(), chunk.to_string()]);
         }
         "gpurar_decompress" => {
@@ -299,7 +312,8 @@ mod tests {
             entradas: entradas.into_iter().map(String::from).collect(),
             saida: Some("saida.bin".into()),
             motor: None, parsing: None, podar: None, iteracoes: None, workers: None,
-            chunk_mib: None, algoritmo: None, metodo: None, limite_mib: None,
+            chunk_mib: None, algoritmo: None, nivel: None, filtro: None,
+            metodo: None, limite_mib: None,
         }
     }
 
@@ -338,6 +352,19 @@ mod tests {
         assert!(montar_args(&j).is_err());
         assert!(montar_args(&job("invalida", vec!["a.bin"])).is_err());
         assert!(montar_args(&job("zip", vec![])).is_err());
+        let mut j = job("gpurar_compress", vec!["a.bin"]);
+        j.algoritmo = Some(3);
+        j.nivel = Some(0);
+        j.filtro = Some("delta".into());
+        let a = montar_args(&j).unwrap();
+        assert!(a.contains(&"--algoritmo".to_string()) && a.contains(&"3".to_string()));
+        assert!(a.contains(&"--nivel".to_string()) && a.contains(&"--filtro".to_string()));
+        let mut j = job("gpurar_compress", vec!["a.bin"]);
+        j.algoritmo = Some(31);
+        assert!(montar_args(&j).is_err());
+        let mut j = job("gpurar_compress", vec!["a.bin"]);
+        j.filtro = Some("invalido".into());
+        assert!(montar_args(&j).is_err());
     }
 
     #[test]
@@ -368,7 +395,8 @@ mod tests {
             entradas: vec![entrada.to_string_lossy().to_string()],
             saida: Some(comp.to_string_lossy().to_string()),
             motor: Some("cpu".into()), parsing: None, podar: None, iteracoes: None,
-            workers: None, chunk_mib: Some(1.0), algoritmo: Some(2), metodo: None, limite_mib: None,
+            workers: None, chunk_mib: Some(1.0), algoritmo: Some(2), nivel: None,
+            filtro: None, metodo: None, limite_mib: None,
         };
         let args = montar_args(&jc).unwrap();
         let r = rodar_processo(&bin, &args).unwrap();
@@ -380,7 +408,8 @@ mod tests {
             entradas: vec![comp.to_string_lossy().to_string()],
             saida: Some(out.to_string_lossy().to_string()),
             motor: Some("cpu".into()), parsing: None, podar: None, iteracoes: None,
-            workers: None, chunk_mib: None, algoritmo: None, metodo: None, limite_mib: Some(1024),
+            workers: None, chunk_mib: None, algoritmo: None, nivel: None,
+            filtro: None, metodo: None, limite_mib: Some(1024),
         };
         let r = rodar_processo(&bin, &montar_args(&jd).unwrap()).unwrap();
         assert_eq!(r.codigo, 0, "stdout={} stderr={}", r.stdout, r.stderr);

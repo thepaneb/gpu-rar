@@ -78,6 +78,11 @@ class App:
 
         self.op = tk.StringVar(value="Comprimir (.gpurar)")
         self.device = tk.StringVar(value="auto")
+        self.perfil = tk.StringVar(value="personalizado")
+        self.algoritmo = tk.StringVar(value="2")
+        self.nivel = tk.StringVar(value="0")
+        self.filtro = tk.StringVar(value="none")
+        self.limite = tk.StringVar(value="1024")
         self.streams = tk.IntVar(value=1)
         self.parsing = tk.StringVar(value="guloso")
         self.podar = tk.StringVar(value="3")
@@ -140,6 +145,28 @@ class App:
         ttk.Entry(opt, textvariable=self.chunk, width=6).grid(row=0, column=11, padx=(4, 12))
         ttk.Label(opt, text="Streams:").grid(row=0, column=12, sticky="w")
         ttk.Spinbox(opt, from_=1, to=8, textvariable=self.streams, width=4).grid(row=0, column=13, padx=(4, 0))
+
+        opt2 = ttk.LabelFrame(frm, text="Codec / perfil (.gpurar) e limites", padding=6)
+        opt2.grid(row=3, column=0, sticky="ew", pady=(0, 6))
+        ttk.Label(opt2, text="Perfil:").grid(row=0, column=0, sticky="w")
+        cb_perfil = ttk.Combobox(opt2, textvariable=self.perfil, state="readonly", width=12,
+                                 values=("personalizado", "rapido", "equilibrado", "maximo"))
+        cb_perfil.grid(row=0, column=1, padx=(4, 10))
+        cb_perfil.bind("<<ComboboxSelected>>", lambda _e: self._aplicar_perfil())
+        ttk.Label(opt2, text="Algoritmo:").grid(row=0, column=2, sticky="w")
+        ttk.Combobox(opt2, textvariable=self.algoritmo, width=10,
+                     values=("2", "1", "rle", "lzss", "lzw", "lzrw", "lzp", "huffman",
+                             "deflate", "lz4", "snappy", "lzf", "fastlz", "lzav", "lzjb",
+                             "lzfx", "lizard", "zstd", "lzfse", "lzvn", "lzham", "density",
+                             "brotli", "lzma", "lzma2", "bzip2", "ppmd", "zpaq", "lzh")
+                     ).grid(row=0, column=3, padx=(4, 10))
+        ttk.Label(opt2, text="Nível:").grid(row=0, column=4, sticky="w")
+        ttk.Entry(opt2, textvariable=self.nivel, width=4).grid(row=0, column=5, padx=(4, 10))
+        ttk.Label(opt2, text="Filtro:").grid(row=0, column=6, sticky="w")
+        ttk.Combobox(opt2, textvariable=self.filtro, state="readonly", width=8,
+                     values=("none", "delta", "bcj", "shuffle")).grid(row=0, column=7, padx=(4, 10))
+        ttk.Label(opt2, text="Limite MiB:").grid(row=0, column=8, sticky="w")
+        ttk.Entry(opt2, textvariable=self.limite, width=6).grid(row=0, column=9, padx=(4, 0))
 
         colunas = ("op", "entrada", "saida", "status", "razao", "tempo")
         qf = ttk.Frame(frm)
@@ -300,6 +327,19 @@ class App:
             job["params"]["saida"] = str(nova)
             self._atualizar(job)
 
+    def _aplicar_perfil(self) -> None:
+        nome = self.perfil.get()
+        if nome == "personalizado":
+            return
+        try:
+            from . import codecs
+            p = codecs.resolver_perfil(nome)
+        except Exception:
+            return
+        self.algoritmo.set(str(p["algoritmo"]))
+        self.nivel.set(str(p["nivel"]))
+        self.filtro.set(codecs.nome_filtro(p["filtro"]))
+
     def _coletar_opcoes(self) -> dict:
         try:
             opcoes = {
@@ -310,11 +350,18 @@ class App:
                 "iteracoes": int(self.iteracoes.get()),
                 "workers": int(self.workers.get()),
                 "chunk_mib": float(str(self.chunk.get()).strip() or "1.0"),
+                "perfil": self.perfil.get(),
+                "algoritmo": self.algoritmo.get().strip() or "2",
+                "nivel": int(str(self.nivel.get()).strip() or "0"),
+                "filtro": self.filtro.get() or "none",
+                "limite_mib": float(str(self.limite.get()).strip() or "1024"),
             }
         except ValueError as e:
             raise ValueError(f"opção numérica inválida: {e}") from e
         if opcoes["podar"] < 0 or opcoes["iteracoes"] < 1 or opcoes["workers"] < 0:
             raise ValueError("podar/iteracoes/workers inválidos")
+        if opcoes["nivel"] < 0 or opcoes["limite_mib"] < 1:
+            raise ValueError("nivel/limite_mib inválidos")
         return opcoes
 
     @staticmethod
@@ -324,6 +371,14 @@ class App:
         if c in ("compress", "decompress"):
             p["device"] = opcoes["device"]
             p["streams"] = opcoes["streams"]
+        if c == "compress":
+            p["algoritmo"] = opcoes["algoritmo"]
+            p["nivel"] = opcoes["nivel"]
+            p["filtro"] = opcoes["filtro"]
+            if opcoes.get("perfil") and opcoes["perfil"] != "personalizado":
+                p["perfil"] = opcoes["perfil"]
+        if c in ("decompress", "unzip", "inflate"):
+            p["limite_mib"] = opcoes["limite_mib"]
         if c in ("compress", "deflate", "zip"):
             p["chunk_mib"] = opcoes["chunk_mib"]
         if c in ("deflate", "zip"):
@@ -437,7 +492,9 @@ class App:
                 f"{res.get('entrada')} -> {res.get('saida')}: "
                 f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "
                 f"(razão {res.get('razao', 0):.2f}x, {res.get('mib_s', 0):.1f} MiB/s, "
-                f"{res.get('tempo_ms', 0):.0f} ms, device {res.get('device')})")
+                f"{res.get('tempo_ms', 0):.0f} ms, device {res.get('device')}"
+                + (f", codec {res.get('codec')} nível {res.get('nivel', 0)} "
+                   f"filtro {res.get('filtro', 'none')}" if res.get("codec") else ""))
 
     def _cancelar_fila(self) -> None:
         if not self._executando:

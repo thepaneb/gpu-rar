@@ -62,6 +62,7 @@ jobs:
           python tests/test_codecs_modern.py
           python tests/test_codecs_alto.py
           python tests/test_formatos.py
+          python tests/test_produto.py
       - name: Smoke CLI/GUI
         shell: bash
         run: |

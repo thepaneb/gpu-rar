@@ -18,6 +18,7 @@ gpurar/
   native.py      # wrapper ctypes do kernel CUDA nativo (rANS)
   deflate.py     # encoder Deflate padrão (RFC 1951, dinâmico+stored+lazy)
   zipmod.py      # contêiner ZIP: escrever (nosso Deflate) / ler / ler na GPU
+  codecs.py      # wrapper ctypes: catalogo/codecs/frames/containers/.gpurar nativo e perfis (Onda 5)
   inflate.py     # wrapper ctypes do inflate CUDA nativo (1 thread por stream)
   lz77.py        # wrapper ctypes do LZ77 guloso CUDA nativo
   lz77_cpu.py    # wrapper ctypes do LZ77 guloso nativo em CPU (C++)
@@ -80,6 +81,8 @@ tests/
   test_codecs_lz.py
   test_codecs_modern.py
   test_codecs_alto.py
+  test_produto.py
+  test_formatos.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   codecs-livres.md    # plano da Fase 6: codecs livres/patentes expiradas (matriz legal, ondas, arquitetura)
@@ -152,6 +155,7 @@ python tests/test_codecs_lz.py   # Fase 6/Onda 1: LZ4/Snappy/LZF/FastLZ/LZAV/LZJ
 python tests/test_codecs_modern.py # Fase 6/Onda 2: Zstd, LZFSE, LZVN, Density, LZHAM e Lizard 20..49 (niveis, filtros, truncamentos, CLI)
 python tests/test_codecs_alto.py   # Fase 6/Onda 3: Brotli, LZMA, LZMA2/xz, bzip2, PPMd, ZPAQ (refs stdlib/brotli, checks xz, CLI)
 python tests/test_formatos.py      # Fase 6/Onda 4: LZH (lhasa+LH5), .Z, gzip, containers standalone, tar/untar, ZIP bzip2/LZMA/Zstd
+python tests/test_produto.py       # Fase 6/Onda 5: codecs no Python, perfis, CLI/daemon/GUI, progresso/cancelamento/limites, packaging
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CUDA + CLI Rust)
@@ -199,6 +203,15 @@ python -m gpurar inflate arq.deflate -o arq.bin
 python -m gpurar zip a.txt b.txt -o arqs.zip --device cpu
 python -m gpurar unzip arqs.zip -o pasta_extraida --device auto
 # qualquer comando acima aceita --json (uma linha JSON com ok/razao/tempo_ms/mib_s...)
+python -m gpurar codecs                    # catalogo de codecs, conteineres e perfis
+python -m gpurar compress big.bin --perfil rapido        # LZ4 (equilibrado=Zstd; maximo=LZMA2)
+python -m gpurar compress big.bin --algoritmo lzma2 --nivel 6 --filtro delta
+python -m gpurar decompress big.bin.gpurar --limite-mib 256
+python -m gpurar codec compress arq.bin -o arq.payload --algoritmo lzh --filtro shuffle
+python -m gpurar codec decompress arq.payload -o arq.bin --algoritmo lzh
+python -m gpurar container compress arq.bin -o arq.zst --formato zstd
+python -m gpurar container decompress arq.zst -o arq.out --formato auto
+native\gpurar-native.exe compress arquivo.bin --perfil equilibrado --json
 python -m gpurar deflate arq.bin --json
 # e --progresso emite eventos JSON de progresso no stderr (feito/total/pct; GUI usa)
 python -m gpurar deflate arq.bin --progresso --json
@@ -516,7 +529,7 @@ release compila sem CUDA (sem toolkit redist no runner); para incluir
   `README.md`, `docs/evolucao.md` (seção Fase 5) e `docs/resultados.md`
   atualizados; 11 suítes Python + testes Rust do desktop continuam verdes.
 
-**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1, 2, 3 e 4
+**Fase 6 - codecs livres e de patentes expiradas (Ondas 0, 1, 2, 3, 4 e 5
 concluídas)**: plano completo em `docs/codecs-livres.md`, resumido em
 `docs/evolucao.md` (seção Fase 6). Decisões de 2026-12-20: Onda 0 primeiro,
 estratégia híbrida (próprio nos simples/GPU + referência permissiva vendorizada
@@ -573,7 +586,7 @@ paralela por posicao com parser de tokens e pointer jumping; `gpu=1` em
 CPU nesta maquina, entao `--motor auto` mantem CPU e `--motor cuda` forca a
 GPU; o stream GPU nao e byte-identico ao CPU; Lizard 20..49 (LIZv1/Huffman)
 e LZ4 legacy frame fora; Python CLI/daemon/GUI ainda nao expoem os codecs
-novos (Onda 5). Ondas 4-5 permanecem planejadas (legado/contêineres e
+novos (entregue depois na Onda 5). Ondas 4-5 foram concluidas (legado/contêineres e
 produto).
 
 **Onda 2 - codecs modernos/entropia (concluida em 2026-12-21: Zstd, LZFSE,
@@ -687,6 +700,26 @@ detectar alteracoes que permanecam streams validos; tar nao preserva
 uid/gid/permissoes/mtime na extracao; CAB/7z nao entregues (LZX/MS-XCA Faixa B
 fora; 7z adiado); Python CLI/daemon/GUI ainda nao expoem os codecs/conteineres
 novos (Onda 5); release local nao regenerada.
+**Onda 5 - produto e hardening (concluida em 2026-12-21)**: `gpurar/codecs.py`
+(wrapper ctypes do catalogo/API C para codecs, frames, conteineres e `.gpurar`
+nativo), perfis **rapido**=LZ4 (nivel 0), **equilibrado**=Zstd (nivel 3) e
+**maximo**=LZMA2 (nivel 9) com overrides de `--algoritmo/--nivel/--filtro`;
+CLI Python ganhou `codecs`, `codec`, `container`, `--perfil/--motor`, limites
+`--limite-mib` em decompress/inflate/unzip, progresso em zip/unzip e JSON com
+`codec/nivel/filtro/perfil`; daemon ganhou os comandos/parametros e
+cancelamento nativo cooperativo (`gpurar_core_cancelar`/`gpurar_cuda_cancelar`
++ flag atomica entre chunks); GUI Tk ganhou seletores de perfil/algoritmo/
+nivel/filtro/limite e log com codec; GUI Tauri remapeou perfis e ampliou o
+seletor de algoritmos (1..30) com nivel/filtro; CLI Rust ganhou
+`compress --perfil`. Empacotamento validado (`MANIFEST.in` com headers/C/
+vendorizados; wheel 3.128.673 B e sdist 5.102.576 B; release local regenerada).
+`tests/test_produto.py` (17a suite) cobre wrapper, CLI Python/daemon/GUI,
+perfis, progresso, limites, cancelamento nativo e ZIP 12/14/93; **17 suites
+Python verdes**, `cargo test --release` 3 ok, fuzz/ASan ok. Benchmark
+comparativo in-process com referencias Python em `docs/resultados.md`.
+Limitacoes: codecs novos seguem CPU-only no wrapper/container; perfis sao
+presets fixos; CAB/7z adiados (Faixa B/avaliacao futura); kernels CUDA para
+codecs modernos ficam para decisao futura.
 
 ## Etapas implementadas
 

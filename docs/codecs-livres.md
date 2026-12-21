@@ -339,11 +339,74 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   formem stream válido; `tar` não preserva uid/gid/permissões/mtime na
   extração nem lê PAX/GNU longname/links; CAB e 7z não foram entregues nesta
   rodada (LZX/MS-XCA são Faixa B fora do escopo atual; 7z fica para avaliação
-  futura); Python CLI/daemon/GUI ainda não expõem os codecs/contêineres novos
-  (Onda 5); release local `dist/release/v0.2.0/` não regenerada.
+  futura); na Onda 4 Python CLI/daemon/GUI ainda não expunham os codecs/contêineres
+  novos (resolvido na Onda 5 abaixo); release local foi regenerada na Onda 5.
+
+**Onda 5 - concluída em 2026-12-21 (produto e hardening)** (`tests/test_produto.py`, 17ª suíte):
+
+- Núcleo: nova API `gpurar_core_cancelar(int32_t ativo)` (e
+  `gpurar_cuda_cancelar` no CUDA), flag atômica consultada entre chunks em
+  `gpurar_compress_cpp`/`gpurar_decompress_cpp`; callbacks nativos cooperativos
+  agora propagam exceções (cancelamento do daemon) via flag C.
+- `gpurar/codecs.py`: wrapper ctypes do catálogo/API C para codecs embutidos
+  (payload e frames LZ4/Snappy), `.gpurar` nativo (compressão por chunks),
+  contêineres standalone, filtros, validação de níveis/filtros, `info_gpurar`
+  (codec/nível/filtro do header) e três perfis: **rapido** = LZ4 (ID 3,
+  nível 0), **equilibrado** = Zstd (ID 17, nível 3) e **maximo** = LZMA2
+  (ID 20, nível 9).
+- **CLI Python** (`gpurar`): novos comandos `codecs [--json]`,
+  `codec <compress|decompress>` (payload/frame), `container
+  <compress|decompress>` (auto por extensão/magic para os 11 formatos da Onda
+  4), `compress` com `--algoritmo nome|id`, `--nivel`, `--filtro`,
+  `--perfil rapido|equilibrado|maximo` e `--motor` (alias de `--device`),
+  `decompress --limite-mib`, `inflate --limite-mib`, `zip/unzip --progresso`
+  e `unzip --limite-mib`; saídas JSON incluem `codec`, `algoritmo`, `nivel`,
+  `filtro`, `perfil`; ZIP métodos 12/14/93 também pela CLI Python.
+- **Daemon JSON-RPC**: comandos `codecs`, `codec` e `container`, parâmetros de
+  perfil/algoritmo/nível/filtro/limite, progresso nos novos comandos e
+  cancelamento cooperativo (inclusive interrompendo compressão nativa
+  `.gpurar` em andamento); `unzip` propaga progresso e respeita limite.
+- **GUI Python (Tk)**: seletores de perfil (com aplicação do perfil aos campos
+  de algoritmo/nível/filtro), algoritmo (todos os codecs implementados), nível,
+  filtro e limite; `_params_job` encaminha opções; log/resultado mostram
+  codec/nível/filtro. **GUI Tauri** (`desktop/ui` + `desktop/src-tauri/src/jobs.rs`):
+  perfis remapeados para LZ4/Zstd/LZMA2 (com nível/filtro), seletor ampliado de
+  algoritmos, campos de nível/filtro, validação de IDs 1..30 e
+  `--nivel/--filtro` na CLI nativa.
+- **CLI Rust**: `compress --perfil rapido|equilibrado|maximo` com overrides
+  explícitos de `--algoritmo/--nivel/--filtro`; JSON inclui
+  `nivel/filtro/perfil`.
+- **Empacotamento**: `MANIFEST.in` ampliado para headers/C/avisos vendorizados;
+  wheel `gpu_rar-0.2.0-py3-none-win_amd64.whl` (3.128.673 B) e sdist
+  `gpu_rar-0.2.0.tar.gz` (5.102.576 B) validados (novo módulo `codecs.py`,
+  headers da Onda 4/5 e fontes lhasa presentes); release local regenerada em
+  `dist/release/v0.2.0/`.
+- **Testes** (`tests/test_produto.py`, 17ª suíte): wrapper (31 codecs, 11
+  contêineres, 3 perfis, payload/frames/contêineres, progresso/cancelamento
+  nativo, erros de opções), CLI Python (perfis/header/overrides/erros,
+  progresso nativo, limites `.gpurar`/inflate/ZIP, `codec`, `container` nos 11
+  formatos, ZIP progress e métodos 12/14/93), GUI Python (`_params_job`,
+  `_linha_log`), daemon (`codecs`/`codec`/`container`/perfil/cancelamento
+  nativo) e CLI Rust/desktop (`cargo test` com perfil/nível/filtro). **17
+  suítes Python verdes**; `cargo test --release` 3 ok; `actionlint`/PyYAML ok.
+- **Benchmark comparativo** (mesmo dataset 4 MiB misto, in-process, mediana de
+  7; tabela em `docs/resultados.md`): nosso vs referências Python (`zlib`/
+  `gzip`, `bz2`, `lzma`, `zstandard`, `brotli`, `lz4.frame`): bzip2 ~igual;
+  xz/LZMA descompressão ~40%/18% mais rápida; Brotli compressão +22%; gzip e
+  LZ4 referências mais rápidas (zlib/liblz4 otimizados); Zstd referência ~1,5x
+  na compressão e ~3,8x na descompressão. Razões idênticas/ próximas nos
+  formatos padronizados.
+- **Limitações assumidas da Onda 5**: codecs modernos/contêineres continuam
+  CPU-only no núcleo Python (`container` usa o core CPU; `--motor cuda` só se
+  aplica a `.gpurar`/alg1-2 e codecs LZ suportados pelo CUDA); o wrapper Python
+  `codecs` carrega `gpurar_core` (ou `gpurar_cuda` quando pedido); perfis são
+  presets fixos (LZ4 0, Zstd 3, LZMA2 9); GUI Tauri valida IDs 1..30 e deixa o
+  núcleo rejeitar codecs planejados; CAB/7z seguem fora (LZX/MS-XCA Faixa B;
+  7z adiado); release local foi gerada com wheel/CLI zip/desktop zip (sem bundles NSIS/MSI/Inno nem assinatura Authenticode nesta execução).
 
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
-`docs/resultados.md`. Onda 5 (produto/hardening) permanece planejada.
+`docs/resultados.md`. Ondas 0–5 concluídas; itens adiados (CAB/7z e kernels
+CUDA para codecs modernos) ficam para decisão futura.
 
 ## 1. Escopo
 
@@ -615,7 +678,7 @@ benchmarks em `docs/resultados.md` e commit próprio.
 | **2 — Modernos + entropia (concluída)** | FSE/tANS, frames e razão média | Zstd 1.5.7 vendorizado (frame RFC 8878, níveis 1..19/0=3), LZFSE/LZVN vendorizados (EOS validado), Density 0.14.2 vendorizado (Chameleon/Cheetah/Lion, 0=Cheetah; verificação de roundtrip + fallback), LZHAM 1.0.1 (domínio público, níveis 1..5/0=3, dicionário 1 MiB, build ANSI single-thread) e Lizard 2.2.0 níveis 20..49 (LIZv1/Huffman vendorizados; 10..19 próprios) | CPU-only nesta rodada (FSE/Zstd/LZFSE em GPU adiados) | 4-8 semanas (feito) |
 | **3 - Alto razão (concluída)** | formatos de referência e modelagem | Brotli 1.1.0 (RFC 7932, níveis 1..11/0=6), LZMA SDK 24.09 em LZMA-alone (1..9/0=6), LZMA2 + container `.xz` próprio (1..9/0=6; CRC64/CRC32/SHA256 na leitura, multi-bloco e filtros Delta/BCJ x86 internos no decoder), bzip2 1.0.8 (1..9/0=9), PPMd var.I/Ppmd8 (1..5/0=3; header interno de 3 B) e libzpaq 7.15/ZPAQ nível 2 (1..5/0=3; interpretador NOJIT; blocos concatenados, rejeita lixo/bytes extras); todos vendorizados em `native/third_party/` (domínio público/MIT/BSD/Unlicense) | CPU-only nesta rodada | 6-12 semanas (feito) |
 | **4 - Legado e contêineres (concluída em 2026-12-21, escopo Faixa A)** | interoperabilidade histórica | lhasa 0.4.0 (ISC) + codec 28 LZH/LHA (decoder -lh0..-lh7/lhx/lk7/lz4/lz5/lzs/pm0..pm2; encoder próprio LH5/LH0); `.Z`/LZW próprio; contêineres standalone próprios/APIs C para gzip, bzip2, xz, LZMA, Zstd, Brotli, LZ4 frame, LZFSE, .Z, ZPAQ e LZH (detecção por magic/`--formato auto`); CLI `container`/`tar`/`untar` (ustar + codecs, extração segura); leitura ZIP métodos 12/14/93 em Python e Rust | CPU-only (sem kernels novos) | 4-8 semanas (feito; CAB/7z opcionais fora desta rodada) |
-| **5 — Produto e hardening** | exposição e garantia de qualidade | CLI Rust/Python/daemon/GUI com seletor de codec e perfis “rápido/equilibrado/máximo”, progresso/cancelamento/limites em todos, benchmarks comparativos com referências, fuzz/ASan por decoder, avisos de licença, empacotamento wheel/portátil/release, CI (CPU + CUDA self-hosted) | política `--motor auto` por codec | 3–5 semanas (contínua) |
+| **5 - Produto e hardening (concluída em 2026-12-21)** | exposição e garantia de qualidade | `gpurar/codecs.py` (catálogo/chamadas nativas, perfis rapido/equilibrado/maximo); CLI Python/Python GUI/daemon e GUI Tauri com seletor de codec/perfil/nível/filtro, progresso/cancelamento nativo e limites; CLI Rust `--perfil`; benchmark comparativo com referências Python; wheel/sdist/release local validados; 17 suítes + fuzz/ASan | CPU-only nos codecs novos (cancelamento nativo via flag C) | 3-5 semanas (feito) |
 
 ### 5.1 Marcos de decisão (gates)
 
@@ -653,6 +716,14 @@ LZMA2/bzip2/Brotli), legado e modelagem por último.
 ## 7. Decisões tomadas e próximas
 
 Decisões de **2026-12-20/21**: Onda 0 concluída primeiro; estratégia **híbrida** (próprio nos codecs simples/GPU + referência permissiva vendorizada nos complexos - usada em `lzav.h` MIT na Onda 1, Zstd/LZFSE/LZVN/Density/Lizard/LZHAM na Onda 2 e Brotli/LZMA SDK/bzip2/libzpaq na Onda 3); escopo **somente Faixa A** por enquanto (LZO clean-room e decoders LZX/MS-XCA ficam fora; contêineres legados só serão reavaliados na Onda 4). **Onda 1** concluída em CPU/frames em 2026-12-21 (GPU em lote de LZ4/Snappy/LZF/LZFX funcional, ainda mais lenta que o CPU; `--motor cuda` força e `auto` mantém CPU). **Onda 2** concluída em 2026-12-21 para **Zstd (17), LZFSE (24), LZVN (25), Density (27), LZHAM (26) e Lizard (10, níveis 20..49)**. **Onda 3** concluída em 2026-12-21 para **Brotli (18), LZMA (19), LZMA2/xz (20), bzip2 (21), PPMd (22) e ZPAQ (23)** (vendorizados em `native/third_party/`, CPU-only, testes/formato/CLI/fuzz/ASan ok). **Onda 4** concluída em 2026-12-21 para **LZH/LHA (28, lhasa ISC + encoder LH5/LH0 próprio), `.Z`, gzip, contêineres standalone (gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse/.Z/zpaq/lzh), CLI container/tar/untar e leitura ZIP bzip2/LZMA/Zstd**; CAB/7z ficaram fora (LZX/MS-XCA Faixa B; 7z opcional adiado). Próxima decisão: **Onda 5** (produto/hardening) ou revisar/encerrar.
+
+**Onda 5** concluída em 2026-12-21 para produto/hardening: wrapper Python
+`gpurar/codecs.py`, comandos Python `codecs`/`codec`/`container`, perfis
+`rapido`/`equilibrado`/`maximo` em CLI Rust/Python/daemon/GUI, cancelamento
+cooperativo nativo, limites/progresso em ZIP/inflate, packaging wheel/sdist e
+release local regenerada. Itens adiados: CAB/7z (LZX/MS-XCA Faixa B; 7z
+avaliação futura) e kernels CUDA para codecs modernos.
+
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 
 - Unisys/LZW: patente US 4,558,302 expirada em 20/06/2003; homólogas

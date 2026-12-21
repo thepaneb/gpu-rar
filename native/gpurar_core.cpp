@@ -17,6 +17,7 @@
 //   Retorno: 0 ok; 1 erro (mensagem em gpurar_core_ultimo_erro()).
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -142,6 +143,13 @@ namespace {
 // Erros (thread_local) + utilidades de buffer
 // ---------------------------------------------------------------------------
 thread_local std::string g_erro;
+// Pedido de cancelamento cooperativo (Onda 5): definido pela API C
+// gpurar_core_cancelar e verificado entre chunks das operações nativas.
+std::atomic<int> g_cancelar{0};
+inline void gpurar_checar_cancelamento() {
+    if (g_cancelar.load(std::memory_order_relaxed) != 0)
+        throw std::runtime_error("cancelado");
+}
 
 struct Vec {
     std::vector<uint8_t> b;
@@ -842,6 +850,7 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
                 out.u8(alg_chunk);
                 out.raw(pdata, plen);
                 if (cb) cb((uint64_t)(off + clen), (uint64_t)n, user);
+                gpurar_checar_cancelamento();
             }
             return out.b;
         }
@@ -872,6 +881,7 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
         out.u8(alg_chunk);
         out.raw(pdata, plen);
         if (cb) cb((uint64_t)(off + clen), (uint64_t)n, user);
+        gpurar_checar_cancelamento();
     }
     if (n == 0 && cb) cb(0, 0, user);
     return out.b;
@@ -993,6 +1003,7 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
                             throw std::runtime_error("chunk corrompido (CRC32 nao confere)");
                         out.b.insert(out.b.end(), dec.begin(), dec.end());
                         if (cb) cb((uint64_t)out.b.size(), total, user);
+                        gpurar_checar_cancelamento();
                     }
                     return out.b;
                 }
@@ -1001,6 +1012,7 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
     }
 #endif
     for (uint64_t ci = 0; ci < nchunks; ++ci) {
+        gpurar_checar_cancelamento();
         uint64_t clen = r.u64();
         uint32_t crc = r.u32();
         uint64_t comp = r.u64();
@@ -1024,6 +1036,7 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
         if (crc32_buf(dec.data(), dec.size()) != crc) throw std::runtime_error("chunk corrompido (CRC32 nao confere)");
         out.b.insert(out.b.end(), dec.begin(), dec.end());
         if (cb) cb((uint64_t)out.b.size(), total, user);
+        gpurar_checar_cancelamento();
     }
     if (nchunks == 0 && cb) cb(0, total, user);
     if (r.off != r.len) throw std::runtime_error("dados extras no final do arquivo .gpurar");
@@ -2107,6 +2120,11 @@ GPURAR_EXPORT int GPURAR_API(gpurar_compress_ex_progresso)(
 
 GPURAR_EXPORT uint32_t GPURAR_API(crc32)(const uint8_t* in, uint64_t n) {
     return crc32_buf(in, (size_t)n);
+}
+
+GPURAR_EXPORT int GPURAR_API(cancelar)(int32_t ativo) {
+    g_cancelar.store(ativo ? 1 : 0, std::memory_order_relaxed);
+    return 0;
 }
 
 // ---------------------------------------------------------------------------

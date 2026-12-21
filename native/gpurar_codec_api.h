@@ -20,6 +20,7 @@
  *   int  gpurar_core_gpurar_compress_ex_progresso(const uint8_t* in, uint64_t n,
  *          uint64_t chunk_size, int32_t algoritmo, int32_t nivel, int32_t filtro,
  *          gpurar_cb_progresso cb, void* user, uint8_t** out, uint64_t* out_len);
+ *   int  gpurar_core_cancelar(int32_t ativo);  // 1 pede cancelamento cooperativo; 0 limpa
  *
  * `codec_comprimir`/`codec_descomprimir` genericos cobrem IDs >= 3; para
  * alg1/alg2 use gpurar_compress/decompress (payloads antigos nao tem

@@ -1,7 +1,7 @@
 # Avisos de terceiros
 
 Este arquivo registra código e bibliotecas de terceiros eventualmente
-distribuídos com o gpu-rar. Atualizado em **2026-12-21** (Fase 6, Ondas 2, 3 e 4).
+distribuídos com o gpu-rar. Atualizado em **2026-12-21** (Fase 6, Ondas 2, 3, 4 e 5).
 
 ## Código de terceiros vendorizado
 

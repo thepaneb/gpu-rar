@@ -8,8 +8,8 @@ uma requisição JSON por linha e uma ou mais respostas JSON por linha:
   <- {"id": 1, "evento": "progresso", "comando": "deflate", "feito": ..., "total": ..., "pct": ...}
   <- {"id": 1, "evento": "resultado", "ok": true, ...campos do resultado...}
 
-Comandos: ping/info, compress, decompress, deflate, inflate, zip, unzip,
-cancelar (params.id = id da requisição em andamento) e shutdown.
+Comandos: ping/info, codecs, compress, decompress, deflate, inflate, zip, unzip,
+codec (payload/frame), container (standalone), cancelar (params.id = id da requisição em andamento) e shutdown.
 Por padrão escuta só em 127.0.0.1 (porta livre escolhida pelo SO) e grava um
 arquivo de descoberta com host/port/pid.
 """

@@ -46,6 +46,7 @@ jobs:
           python tests/test_codecs_modern.py
           python tests/test_codecs_alto.py
           python tests/test_formatos.py
+          python tests/test_produto.py
       - name: Artefatos nativos (GPU)
         uses: actions/upload-artifact@v4
         with:

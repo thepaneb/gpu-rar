@@ -1899,3 +1899,100 @@ mixing (`NOJIT`); LZH/LHA equilibra razão (~12,8×) e velocidade (97/121 MiB/s)
   7z não entregues (LZX/MS-XCA são Faixa B fora do escopo atual; 7z adiado);
   Python CLI/daemon/GUI ainda não expõem os codecs/contêineres novos (Onda 5);
   release local `dist/release/v0.2.0/` não regenerada nesta onda.
+
+## Fase 6 - Onda 5 (produto e hardening: Python/daemon/GUI, perfis, progresso/cancelamento/limites, packaging)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- `gpurar/codecs.py`: wrapper ctypes do catálogo/API C (codecs embutidos,
+  frames LZ4/Snappy, contêineres standalone, `.gpurar` nativo, `info_gpurar`,
+  validação de nível/filtro, perfis fixos `rapido`=LZ4 nv0, `equilibrado`=Zstd
+  nv3 e `maximo`=LZMA2 nv9, progresso cooperativo e cancelamento).
+- Núcleo: `gpurar_core_cancelar`/`gpurar_cuda_cancelar` + flag atômica
+  verificada entre chunks em `gpurar_compress_cpp`/`gpurar_decompress_cpp`;
+  exceções em callbacks Python propagam após pedir cancelamento à flag C.
+- CLI Python: `codecs [--json]`, `codec <compress|decompress>` (payload/frame),
+  `container <compress|decompress>` (auto por extensão/magic, 11 formatos),
+  `compress` com `--algoritmo/--nivel/--filtro/--perfil/--motor` e
+  `decompress --limite-mib`; `inflate --limite-mib`; `zip/unzip --progresso`;
+  `unzip --limite-mib`; JSON com `codec/algoritmo/nivel/filtro/perfil`.
+- Daemon JSON-RPC: comandos `codecs`, `codec`, `container`, propagação de
+  progresso/cancelamento (inclusive compressão nativa) e limites.
+- GUI Python (Tk): seletores de perfil/algoritmo/nível/filtro/limite e log com
+  codec; GUI Tauri: perfis LZ4/Zstd/LZMA2, seletor ampliado de algoritmos
+  (1..30), campos nível/filtro e validação correspondente em `jobs.rs`.
+- CLI Rust: `compress --perfil rapido|equilibrado|maximo` com overrides
+  explícitos e JSON com `nivel/filtro/perfil`.
+- Packaging: `MANIFEST.in` ampliado (headers/C/avisos vendorizados); wheel
+  `gpu_rar-0.2.0-py3-none-win_amd64.whl` (3.128.673 B) e sdist
+  `gpu_rar-0.2.0.tar.gz` (5.102.576 B) validados; release local regenerada em
+  `dist/release/v0.2.0/` com wheel, `gpurar-native-0.2.0-win-x64.zip`,
+  `gpurar-desktop-0.2.0-win-x64.zip`, CHANGELOG e SHA256SUMS (bundles NSIS/MSI/
+  Inno e Authenticode não gerados nesta execução).
+
+### Benchmark comparativo com referências Python (4 MiB misto, in-process, mediana de 7)
+
+Mesmo dataset das Ondas 2/3/4; medição in-process (sem startup da CLI) do nosso
+`gpurar.codecs.container_*` contra as bibliotecas Python (`zlib`/`gzip`,
+`bz2`, `lzma`, `zstandard`, `brotli`, `lz4.frame`). Valores em MiB/s (nosso
+compressão/descompressão vs referência compressão/descompressão) e bytes
+gerados:
+
+| formato | nosso comp | nosso dec | ref comp | ref dec | bytes nosso | bytes ref |
+|---|---:|---:|---:|---:|---:|---:|
+| gzip (zlib 9) | 103,7 | 188,1 | 284,6 | 1706,9 | 325620 | 322989 |
+| bzip2 (9) | 6,4 | 122,4 | 6,2 | 137,0 | 314279 | 314279 |
+| xz (preset 6) | 37,7 | 565,2 | 40,2 | 402,0 | 308932 | 309104 |
+| lzma-alone (preset 6) | 39,8 | 272,9 | 42,5 | 231,8 | 312426 | 312434 |
+| zstd (nv 3) | 1867,8 | 744,9 | 2862,3 | 2869,6 | 308004 | 308004 |
+| brotli (q 6) | 219,3 | 274,3 | 180,1 | 384,0 | 310450 | 310450 |
+| lz4 frame (nv 0) | 323,5 | 377,4 | 7207,2 | 2166,0 | 335033 | 325277 |
+
+Leitura: bzip2 fica praticamente empatado com a referência (nosso decoder
+~11% atrás, compressão ~3% à frente); xz/LZMA têm descompressão ~41%/18% mais
+rápida que o `lzma` Python (e compressão ~6% atrás); Brotli comprime ~22% mais
+rápido com decoder ~29% mais lento; Zstd referencia é ~1,5x/3,8x mais rápido
+(nosso wrapper usa o mesmo `zstd.c` vendorizado, sem otimizações de build);
+gzip e sobretudo LZ4 referência são bem mais rápidos (zlib/liblz4 otimizados);
+os tamanhos de saída dos formatos padronizados são iguais ou muito próximos
+(Zstd bytes idênticos; bzip2 idêntico). Os números de CLI com startup/I/O da
+Onda 4 estão na seção anterior.
+
+### Validação e testes
+
+- `tests/test_produto.py` (17ª suíte): **tudo certo** — `gpurar.codecs`
+  (catálogo 31 codecs/11 contêineres/3 perfis, resolução/filtros/validações),
+  payload roundtrip em todos os codecs implementados ID>=3, frames LZ4/Snappy,
+  11 contêineres, progresso cooperativo + cancelamento nativo (flag limpa),
+  CLI Python (`codecs --json/texto`, perfis rapido/equilibrado/maximo com
+  verificação do header/algoritmo, overrides algoritmo/nível/filtro, erros,
+  progresso nativo, `--limite-mib` em `.gpurar`/inflate/ZIP, `codec`
+  payload/filtros/frames, `container` nos 11 formatos + auto, `zip/unzip`
+  progresso/limite e métodos 12/14/93), GUI Python (`_params_job` e
+  `_linha_log` com codec/nível/filtro) e daemon (`codecs`/`codec`/`container`/
+  perfil e cancelamento nativo em andamento).
+- **17 suítes Python verdes**: `test_roundtrip`, `test_arquivo`,
+  `test_mtf_par`, `test_native`, `test_zip_deflate`, `test_cli`, `test_daemon`,
+  `test_core_nativo`, `test_cuda_deflate`, `test_progresso_workers`,
+  `test_fuzz_nativo`, `test_codecs`, `test_codecs_lz`, `test_codecs_modern`,
+  `test_codecs_alto`, `test_formatos`, `test_produto`; `cargo test --release`
+  do desktop (jobs.rs com perfil/nível/filtro): 3 ok; `node --check` no
+  `app.js`, `actionlint` e PyYAML ok.
+- **Fuzz/ASan**: `native/fuzz_target.cpp` mantém 27 codecs + 11 contêineres;
+  `tools/build_fuzz_asan.ps1 -Seed 42 -Iteracoes 400` recompilou com a flag de
+  cancelamento: `fuzz standalone ok` / `fuzz ASan ok` (seed 42, 400 iterações + sementes válidas/mutadas/truncadas).
+- **Builds afetados**: `gpurar_core.dll` (2.283.008 B; nova exportação
+  `gpurar_core_cancelar`), `gpurar_cuda.dll` (3.609.600 B) e
+  `gpurar-native.exe` (311.296 B; `--perfil` + JSON). Wheel 3.128.673 B e
+  sdist 5.102.576 B validados (extração do wheel e execução de `codecs` com
+  DLLs incluídas; sdist contém `gpurar/codecs.py`, headers da Onda 4/5 e
+  fontes lhasa).
+- **Limitações assumidas da Onda 5**: codecs modernos/contêineres CPU-only no
+  wrapper Python (`container` sempre core CPU; `--motor cuda` vale para
+  `.gpurar`/alg1-2 e codecs LZ suportados pelo CUDA); perfis fixos; wrapper
+  Python não expõe `tar/untar` (usar CLI Rust); GUI Tauri depende da CLI nativa
+  e rejeita IDs fora de 1..30; CAB/7z adiados; kernels CUDA para codecs
+  modernos e assinatura Authenticode da release local ficam para decisão/
+  infraestrutura futura.
