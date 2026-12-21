@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <!-- Preserva INSTALLDIR passado na linha de comando (msiexec ... INSTALLDIR=...)
+       antes do AppSearch, que pode sobrescrever com o caminho de uma instalacao
+       anterior (NSIS/MSI). Sem isso, o diretorio customizado e ignorado. -->
+  <Fragment>
+    <Property Id="CMDLINE_INSTALLDIR" Secure="yes" />
+    <SetProperty Id="CMDLINE_INSTALLDIR" Value="[INSTALLDIR]" Before="AppSearch" Sequence="both">
+      <![CDATA[INSTALLDIR]]>
+    </SetProperty>
+    <SetProperty Id="INSTALLDIR" Value="[CMDLINE_INSTALLDIR]" After="AppSearch" Sequence="both">
+      <![CDATA[CMDLINE_INSTALLDIR]]>
+    </SetProperty>
+
+    <DirectoryRef Id="TARGETDIR">
+      <Component Id="CmdLineInstallDirMarker" Guid="*">
+        <RegistryValue Root="HKCU" Key="Software\gpurar\gpu-rar"
+          Name="CmdLineInstallDirFix" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

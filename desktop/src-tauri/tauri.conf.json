@@ -37,6 +37,16 @@
     ],
     "resources": [
       "resources/*"
-    ]
+    ],
+    "windows": {
+      "wix": {
+        "fragmentPaths": [
+          "wix/cmdline-install-dir.wxs"
+        ],
+        "componentRefs": [
+          "CmdLineInstallDirMarker"
+        ]
+      }
+    }
   }
 }
