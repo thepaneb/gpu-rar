@@ -863,6 +863,16 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   lzvn 182-198 (CPU 86-111), lz4 184-188 (CPU 186-235). Em 32 KiB GPU
   segue 1,1-3,8x à frente. Testes de `test_codecs_lz.py` cobrem 32 e
   64 KiB x 4 codecs x 4 filtros (32 casos); 18 suítes verdes.
+- **Onda CUDA moderna 7 — razão do encoder sequencial GPU (concluída em
+  2026-12-21)**: atualização da tabela hash dentro dos matches (passo 4)
+  em LZ4/Snappy/LZF/LZFX/LZVN; fim do limite de 258 bytes em LZ4 e LZVN
+  (matches longos em token único); LZVN com 16384 buckets em 64 KiB.
+  Streams GPU vs CPU (~4 MiB, none/delta): lz4 -4,4%/-3,2% (32 KiB) e
+  -4,1%/-2,0% (64 KiB); snappy -2,0%/-1,0% e 0,0%/+1,7%; lzf/lzfx
+  -3,0%/-2,9% e -0,9%/-2,3%; lzvn +0,1%/+2,9% e +0,1%/+3,1%. Em 32 KiB
+  GPU 1,2-3,2x à frente; em 64 KiB LZF/LZFX/LZVN ~1,5-2x à frente e
+  LZ4/Snappy ~1,2-1,5x atrás. Testes de filtros LZVN em 32/64 KiB em
+  `test_codecs_modern.py`; 18 suítes verdes.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

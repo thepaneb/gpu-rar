@@ -2498,3 +2498,65 @@ frente em todos os filtros (1,1-3,8x). Tamanhos de stream em 64 KiB
   CPU.
 - **Validação**: 32 casos novos/estendidos em `test_codecs_lz.py` verdes;
   **18 suítes Python verdes**; build `gpurar_cuda.dll` 3.893.248 B.
+
+## Fase 6 - Onda CUDA moderna 7 (razao do encoder sequencial GPU: atualizacao de hash e matches longos)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **Atualizacao da tabela hash dentro dos matches (passo 4)** nos encoders
+  sequenciais GPU (`k_encode_lz_chunks`, `k_encode_lz_chunks_split` e
+  `k_encode_lzvn_chunks`): ao consumir um match, as posicoes internas
+  `pos+1, pos+5, ...` tambem entram na tabela, melhorando a qualidade dos
+  matches seguintes (especialmente em dados estruturados/repetitivos).
+- **Remocao do limite artificial de 258 bytes** em LZ4 e LZVN: matches longos
+  passam a ser emitidos como um unico match (extensoes LZ4 / `match_rest`
+  LZVN), reduzindo tokens e distancias redundantes. A simulacao previa
+  mostrou ~2-3% de ganho so com isso em LZ4.
+- **LZVN com tabela maior em 64 KiB**: `k_encode_lzvn_chunks<SHIFT>` usa
+  8192 buckets `uint16_t` em shared para chunks <=32 KiB e **16384 buckets**
+  (32 KiB shared) para chunks de 64 KiB; hash4 compartilhado
+  (`dev_lz_hash4`); LZF/LZFX com hash4 (matches >=3).
+- **Testes**: `tests/test_codecs_modern.py` passou a validar os filtros
+  delta/BCJ/shuffle fundidos no lote LZVN tambem em **64 KiB** (6 casos) e
+  `test_codecs_lz.py` cobre 32/64 KiB x 4 codecs x 4 filtros (32 casos).
+
+### Benchmark (4 MiB com E8/E9, API C, MiB/s, CPU -> GPU, delta/BCJ/shuffle)
+
+Chunks de 32 KiB:
+| codec | delta CPU -> GPU | BCJ CPU -> GPU | shuffle CPU -> GPU |
+|---|---:|---:|---:|
+| lz4 | 234,9 -> 334,8 | 206,3 -> 297,8 | 196,5 -> 271,7 |
+| snappy | 308,2 -> 366,0 | 264,5 -> 307,9 | 254,4 -> 294,2 |
+| lzf | 197,8 -> 339,3 | 195,1 -> 338,6 | 194,6 -> 293,4 |
+| lzfx | 222,7 -> 355,2 | 191,1 -> 316,9 | 188,3 -> 282,4 |
+| lzvn | 123,5 -> 333,9 | 105,4 -> 340,1 | 102,7 -> 282,0 |
+
+Chunks de 64 KiB:
+| codec | delta CPU -> GPU | BCJ CPU -> GPU | shuffle CPU -> GPU |
+|---|---:|---:|---:|
+| lz4 | 264,0 -> 186,9 | 232,4 -> 175,2 | 227,9 -> 155,0 |
+| snappy | 309,5 -> 234,3 | 264,3 -> 226,9 | 276,8 -> 230,3 |
+| lzf | 231,8 -> 273,1 | 198,6 -> 261,1 | 202,7 -> 269,2 |
+| lzfx | 229,6 -> 268,9 | 191,3 -> 250,0 | 198,6 -> 278,3 |
+| lzvn | 132,6 -> 190,8 | 115,1 -> 188,9 | 108,6 -> 176,8 |
+
+Tamanhos do stream GPU vs CPU (~4 MiB, filtro none / delta):
+| codec | 32 KiB none / delta | 64 KiB none / delta |
+|---|---:|---:|
+| lz4 | -4,4% / -3,2% | -4,1% / -2,0% |
+| snappy | -2,0% / -1,0% | 0,0% / +1,7% |
+| lzf / lzfx | -3,0% / -2,9% | -0,9% / -2,3% |
+| lzvn | +0,1% / +2,9% | +0,1% / +3,1% |
+
+Leitura: LZ4/LZF/LZFX agora geram streams **menores que o encoder CPU**
+(-0,9% a -4,4%), Snappy fica igual ou melhor em 32 KiB e ~1-2% maior em
+64 KiB (split perde matches que cruzam a metade), e LZVN caiu de +6-10%
+para +0,1% (none) / +3% (delta). A velocidade segue vantajosa em 32 KiB
+(1,2-3,2x o CPU) e em LZF/LZFX/LZVN 64 KiB (~1,5-2x); LZ4/Snappy 64 KiB
+ficam ~1,2-1,5x atras do CPU (1 thread / split). `--motor auto` segue CPU.
+- **Limitacoes**: atualizacao de hash e candidato unico (greedy) mantem
+  stream Snappy 64 KiB ~1-2% maior; chunks >64 KiB seguem no CUB.
+- **Validacao**: 38 casos de filtros/chunks nos testes de codecs LZ/LZVN;
+  **18 suites Python verdes**; build `gpurar_cuda.dll` 3.925.504 B.

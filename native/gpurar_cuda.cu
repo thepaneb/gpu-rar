@@ -1868,11 +1868,18 @@ inline std::vector<uint8_t> codec_lzvn_body_from_matches(const uint8_t* in, size
 }
 
 // ---------------------------------------------------------------------------
-// LZVN: encoder sequencial por chunk na GPU (1 thread/bloco, tabela hash em
-// shared memory) para chunks pequenos (<=64 KiB). Evita o custo por chunk do
-// pipeline LZ77+CUB (sorts/scans/sincronizacoes) quando ha muitos chunks.
+// LZVN (ID 25): encoder sequencial por chunk na GPU (1 thread/bloco, hash
+// table uint16 em shared: 8192 buckets ate 32 KiB, 16384 acima) para chunks
+// pequenos (<=64 KiB). Evita o custo por chunk do pipeline LZ77+CUB
+// (sorts/scans/sincronizacoes) quando ha muitos chunks.
 // O stream gerado e LZVN valido; nao e byte-identico ao vendor.
 // ---------------------------------------------------------------------------
+__device__ __forceinline__ uint32_t dev_lz_hash4(const uint8_t* p, int shift) {
+    uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+                 ((uint32_t)p[3] << 24);
+    return (v * 2654435761u) >> shift;
+}
+
 __device__ __forceinline__ uint32_t lzvn_dev_emit_lit(const uint8_t* in, uint32_t from,
                                                       uint32_t count, uint8_t* out,
                                                       uint32_t op, uint32_t cap,
@@ -1913,12 +1920,14 @@ __device__ __forceinline__ uint32_t lzvn_dev_emit_match_rest(uint8_t* out, uint3
     return op;
 }
 
+template <int SHIFT>
 __global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t total,
                                      uint32_t chunk_size, uint32_t nch,
                                      uint8_t* __restrict__ out,
                                      uint32_t out_cap, uint32_t* __restrict__ lens) {
-    __shared__ uint16_t tab[8192];
-    for (int b = threadIdx.x; b < 8192; b += blockDim.x) tab[b] = 0xFFFFu;
+    constexpr int NB = 1 << SHIFT;
+    __shared__ uint16_t tab[NB];
+    for (int b = threadIdx.x; b < NB; b += blockDim.x) tab[b] = 0xFFFFu;
     __syncthreads();
     if (threadIdx.x != 0) return;
     uint32_t ci = blockIdx.x;
@@ -1933,9 +1942,7 @@ __global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t to
     bool ok = true;
     uint32_t pos = 0, lit_start = 0, prev_d = 0;
     while (pos + 4 <= n) {
-        uint32_t v = (uint32_t)src[pos] | ((uint32_t)src[pos + 1] << 8) |
-                     ((uint32_t)src[pos + 2] << 16) | ((uint32_t)src[pos + 3] << 24);
-        uint32_t h = (v * 2654435761u) >> 19;  // 8192 buckets
+        uint32_t h = dev_lz_hash4(src + pos, 32 - SHIFT);
         uint16_t cand16 = tab[h];
         tab[h] = (uint16_t)pos;
         uint32_t best_len = 0, best_dist = 0;
@@ -1944,7 +1951,6 @@ __global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t to
             if (cand < pos) {
                 uint32_t dist = pos - cand;
                 uint32_t lim = n - pos;
-                if (lim > 258) lim = 258;
                 uint32_t l = 0;
                 while (l < lim && src[cand + l] == src[pos + l]) ++l;
                 if (l >= 4 && dist <= 65535) {
@@ -1989,6 +1995,9 @@ __global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t to
                 if (ok) prev_d = D;
             }
             if (!ok) break;
+            for (uint32_t j = pos + 1; j < pos + best_len; j += 4) {
+                if (j + 4 <= n) tab[dev_lz_hash4(src + j, 32 - SHIFT)] = (uint16_t)j;
+            }
             pos += best_len;
             lit_start = pos;
         } else {
@@ -2053,8 +2062,14 @@ bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size, int
         if (!filtro_aplicar_chunks_dev(filtro, g_le.in, g_le.filt, n, chunk_size)) return false;
         src_dev = g_le.filt;
     }
-    k_encode_lzvn_chunks<<<(unsigned)nch, 256>>>(src_dev, (uint32_t)n, (uint32_t)chunk_size,
-                                                 (uint32_t)nch, g_le.out, cap, g_le.lens);
+    if (chunk_size > 32768)
+        k_encode_lzvn_chunks<14><<<(unsigned)nch, 256>>>(src_dev, (uint32_t)n,
+                                                         (uint32_t)chunk_size, (uint32_t)nch,
+                                                         g_le.out, cap, g_le.lens);
+    else
+        k_encode_lzvn_chunks<13><<<(unsigned)nch, 256>>>(src_dev, (uint32_t)n,
+                                                         (uint32_t)chunk_size, (uint32_t)nch,
+                                                         g_le.out, cap, g_le.lens);
     if (cudaGetLastError() != cudaSuccess) return false;
     std::vector<uint32_t> h_lens(nch);
     if (cudaMemcpy(h_lens.data(), g_le.lens, lens_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
@@ -2082,17 +2097,6 @@ bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size, int
 // thread/bloco, hash table uint16 em shared) para chunks pequenos (<=64 KiB),
 // gerando o stream completo no dispositivo (sem CUB/stream builder host).
 // ---------------------------------------------------------------------------
-__device__ __forceinline__ uint32_t dev_lz_hash4(const uint8_t* p, int shift) {
-    uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
-                 ((uint32_t)p[3] << 24);
-    return (v * 2654435761u) >> shift;
-}
-
-__device__ __forceinline__ uint32_t dev_lz_hash3(const uint8_t* p) {
-    uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16);
-    return (v * 2654435761u) >> 19;  // 8192 buckets
-}
-
 __device__ __forceinline__ bool dev_lz4_emit_lit(uint8_t* dst, uint32_t cap, uint32_t& op,
                                                  const uint8_t* src, uint32_t start,
                                                  uint32_t lit, bool token_hi_only) {
@@ -2138,7 +2142,6 @@ __device__ bool dev_enc_lz4_chunk(const uint8_t* src, uint32_t n, uint16_t* tab,
                 uint32_t dist = pos - cand;
                 if (dist <= 65535u) {
                     uint32_t maxl = n - 5u - pos;
-                    if (maxl > 258u) maxl = 258u;
                     uint32_t l = 0;
                     while (l < maxl && src[cand + l] == src[pos + l]) ++l;
                     if (l >= 4u) { best = l; bdist = dist; }
@@ -2176,6 +2179,9 @@ __device__ bool dev_enc_lz4_chunk(const uint8_t* src, uint32_t n, uint16_t* tab,
                 }
                 if (op >= cap) return false;
                 dst[op++] = (uint8_t)v;
+            }
+            for (uint32_t j = pos + 1; j < pos + best; j += 4) {
+                if (j + 4 <= n) tab[dev_lz_hash4(src + j, shift)] = (uint16_t)j;
             }
             pos += best;
             anchor = pos;
@@ -2255,6 +2261,9 @@ __device__ bool dev_enc_snappy_chunk(const uint8_t* src, uint32_t n, uint16_t* t
                 dst[op++] = (uint8_t)((bdist >> 8) & 255u);
                 rem -= chunk;
             }
+            for (uint32_t j = pos + 1; j < pos + best; j += 4) {
+                if (j + 4 <= n) tab[dev_lz_hash4(src + j, 19)] = (uint16_t)j;
+            }
             pos += best;
             lit_start = pos;
         } else {
@@ -2286,8 +2295,8 @@ __device__ bool dev_enc_lzf_chunk(const uint8_t* src, uint32_t n, uint16_t* tab,
     uint32_t op = 0;
     if (n == 0) { out_len = 0; return true; }
     uint32_t pos = 0, lit_start = 0;
-    while (pos + 3 <= n) {
-        uint32_t h = dev_lz_hash3(src + pos);
+    while (pos + 4 <= n) {
+        uint32_t h = dev_lz_hash4(src + pos, 19);
         uint16_t c16 = tab[h];
         tab[h] = (uint16_t)pos;
         uint32_t best = 0, bdist = 0;
@@ -2316,6 +2325,9 @@ __device__ bool dev_enc_lzf_chunk(const uint8_t* src, uint32_t n, uint16_t* tab,
                 dst[op++] = (uint8_t)(best - 9u);
             }
             dst[op++] = (uint8_t)(off & 255u);
+            for (uint32_t j = pos + 1; j < pos + best; j += 4) {
+                if (j + 4 <= n) tab[dev_lz_hash4(src + j, 19)] = (uint16_t)j;
+            }
             pos += best;
             lit_start = pos;
         } else {

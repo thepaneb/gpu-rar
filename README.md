@@ -866,6 +866,18 @@ Benchmark 64 KiB (CPU -> GPU, MiB/s, delta/BCJ/shuffle): lz4 235->184 /
 cobrem 32 e 64 KiB x 4 codecs x 4 filtros em `test_codecs_lz.py` (32
 casos, decoders Python de referencia). **18 suites verdes**.
 
+**Onda CUDA moderna 7 - razao do encoder sequencial GPU (concluida em
+2026-12-21)**: atualizacao da tabela hash dentro dos matches (passo 4) em
+LZ4/Snappy/LZF/LZFX/LZVN, remocao do limite de 258 bytes em LZ4 e LZVN
+(matches longos em um unico token) e LZVN com 16384 buckets em 64 KiB
+(`k_encode_lzvn_chunks<SHIFT>`). Streams GPU vs CPU (~4 MiB, none/delta):
+lz4 -4,4%/-3,2% (32 KiB) e -4,1%/-2,0% (64 KiB); snappy -2,0%/-1,0% e
+0,0%/+1,7%; lzf/lzfx -3,0%/-2,9% e -0,9%/-2,3%; lzvn +0,1%/+2,9% e
++0,1%/+3,1%. Em 32 KiB a GPU segue 1,2-3,2x a frente; em 64 KiB LZF/LZFX/
+LZVN ficam ~1,5-2x a frente e LZ4/Snappy ~1,2-1,5x atras. Testes de
+`test_codecs_modern.py` cobrem filtros LZVN em 32 e 64 KiB. **18 suites
+verdes**.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |

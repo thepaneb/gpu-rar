@@ -498,6 +498,17 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   186-235). Testes 32/64 KiB x 4 codecs x 4 filtros em `test_codecs_lz.py`
   (32 casos); 18 suítes verdes.
 
+- **Onda CUDA moderna 7 - razão do encoder sequencial GPU (concluída em
+  2026-12-21)**: atualização da tabela hash dentro dos matches (passo 4)
+  em LZ4/Snappy/LZF/LZFX/LZVN, fim do limite de 258 bytes em LZ4 e LZVN e
+  LZVN com 16384 buckets em 64 KiB (`k_encode_lzvn_chunks<SHIFT>`).
+  Streams GPU vs CPU (~4 MiB, none/delta): lz4 -4,4%/-3,2% (32 KiB) e
+  -4,1%/-2,0% (64 KiB); snappy -2,0%/-1,0% e 0,0%/+1,7%; lzf/lzfx
+  -3,0%/-2,9% e -0,9%/-2,3%; lzvn +0,1%/+2,9% e +0,1%/+3,1%. Em 32 KiB
+  GPU 1,2-3,2x à frente; em 64 KiB LZF/LZFX/LZVN ~1,5-2x à frente e
+  LZ4/Snappy ~1,2-1,5x atrás do CPU. Filtros LZVN testados em 32 e 64 KiB
+  em `test_codecs_modern.py`; 18 suítes verdes.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -878,8 +889,17 @@ seguem mais rápidos e LZ4/Snappy ficam atrás; >64 KiB seguem no CUB. Streams
 246-262 MiB/s (CPU 232-288), LZF 236-277 (CPU 171-199), LZFX 252-295 (CPU
 174-207), LZVN 182-198 (CPU 86-111) e LZ4 184-188 (CPU 186-235); em 32 KiB
 a GPU segue 1,1-3,8x à frente. Testes de 32/64 KiB x 4 codecs x 4 filtros
-(32 casos) em `test_codecs_lz.py`. Próximo passo possível: revisar a
-entrega ou avaliar 7z/CAB (Faixa B).
+(32 casos) em `test_codecs_lz.py`.
+
+**Onda CUDA moderna 7 (razão do encoder GPU)** concluída em 2026-12-21:
+atualização de hash dentro dos matches (passo 4), remoção do limite de 258
+bytes em LZ4/LZVN e LZVN com 16384 buckets em 64 KiB. Streams GPU x CPU
+(~4 MiB, none/delta): lz4 -4,4%/-3,2% (32 KiB) e -4,1%/-2,0% (64 KiB);
+snappy -2,0%/-1,0% e 0,0%/+1,7%; lzf/lzfx -3,0%/-2,9% e -0,9%/-2,3%;
+lzvn +0,1%/+2,9% e +0,1%/+3,1%. Em 32 KiB GPU 1,2-3,2x à frente; em
+64 KiB LZF/LZFX/LZVN ~1,5-2x à frente e LZ4/Snappy ~1,2-1,5x atrás do
+CPU. Próximo passo possível: revisar a entrega ou avaliar 7z/CAB (Faixa
+B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 
