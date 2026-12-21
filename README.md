@@ -359,7 +359,7 @@ Medido em 4 MiB (parede, inclui startup; mediana de 7): `.gpurar` alg2 CPU
 7,0–9,5 MiB/s comprimindo e 7,1–10,6 MiB/s descomprimindo; Deflate nativo
 9,4–47,2 MiB/s comprimindo (0,2–5,5% abaixo do zlib6 em razão) e inflate
 128–255 MiB/s; ZIP praticamente igual ao Deflate (+5–10 ms). **Hardening/fuzz**
-(`tests/test_fuzz_nativo.py`, 9ª suíte): os decoders nativos rejeitam streams
+(`tests/test_fuzz_nativo.py`, suíte de fuzz): os decoders nativos rejeitam streams
 truncados/mutados/lixo sem travar (pior caso ~4 ms em 140 mutações de
 `.gpurar`), o núcleo limita chunk a **16 MiB** e saída total a **1 GiB** por
 padrão (4 GiB teto absoluto), com APIs `*_limit` (`gpurar_decompress_limit`,

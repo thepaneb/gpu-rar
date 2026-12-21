@@ -884,7 +884,8 @@ bytes idênticos):
 
 ## Fase 3 — fuzz determinístico e hardening dos decoders nativos
 
-Nova 9ª suíte `tests/test_fuzz_nativo.py` (seed fixa `0xC0FFEE`, roda em
+Nova suíte `tests/test_fuzz_nativo.py` (seed padrão `0xC0FFEE`, configurável por
+`GPURAR_FUZZ_SEED`; roda em
 Windows/Linux/macOS; CUDA/CLI são pulados se ausentes). Cobre:
 
 - **`.gpurar` CPU**: 4 blobs válidos (texto, zeros, aleatório, alg1/alg2,
@@ -1105,7 +1106,8 @@ argumentos de todas as operações, executa em processo filho com
   antes do build; `jobs.rs`/`main.rs` registram `resource_dir()` do Tauri e
   procuram a CLI/DLLs em `resources/` (e subpastas), mantendo o fallback por
   ancestrais/`GPURAR_NATIVE_BIN`.
-- **Geração local Windows** (`tools/gerar_release.ps1`, `dist/release/v0.2.0/`):
+- **Geração local Windows** (`tools/gerar_release.ps1`, `dist/release/v0.2.0/`;
+  tamanhos da regeração com os binários da Fase 4D):
 
 | artefato | tamanho | observação |
 |---|---|---|

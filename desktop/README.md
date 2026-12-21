@@ -78,11 +78,11 @@ ancestrais).
 
 - Bundle Tauri NSIS: `npx --yes @tauri-apps/cli@2.13.1 build --bundles nsis`
   (executar em `desktop/`) → `target/release/bundle/nsis/gpu-rar_0.2.0_x64-setup.exe`
-  (~1,59 MB, instalado testado em pasta temporária com `resources/`).
-- Bundle Tauri MSI (WiX): `--bundles msi` → `.../bundle/msi/*.msi` (~2,35 MB).
+  (~1,60 MB, instalado testado em pasta temporária com `resources/`).
+- Bundle Tauri MSI (WiX): `--bundles msi` → `.../bundle/msi/*.msi` (~2,37 MB).
 - Instalador Inno Setup do pacote nativo `dist/gpurar-desktop/`:
   `powershell -ExecutionPolicy Bypass -File tools/compilar_instalador.ps1 -Tipo desktop`
-  (opcional `-BaixarInno`) → `dist/gpurar-desktop-setup-0.2.0.exe` (~3,40 MB).
+  (opcional `-BaixarInno`) → `dist/gpurar-desktop-setup-0.2.0.exe` (~3,42 MB).
 - Release completa: `powershell -ExecutionPolicy Bypass -File tools/gerar_release.ps1`
   → `dist/release/v0.2.0/` com wheel, zips, bundles, instaladores, changelog
   e SHA256SUMS; o workflow `.github/workflows/release.yml` publica em tags `v*`.
@@ -91,11 +91,12 @@ ancestrais).
 
 - Binário `gpurar-desktop.exe`: **3,46 MB** (release, LTO/strip), sem torch.
 - Pacote `dist/gpurar-desktop/` (GUI + `gpurar-native.exe` + `gpurar_core.dll`
-  + `gpurar_cuda.dll`): ~5,2 MB.
-- Startup medido (spawn → hook `setup`, 5 execuções): **~0,98 s** (min 0,90 s,
-  max 1,30 s) — dominado pelo WebView2/Tauri (não pelo núcleo nativo); acima da
-  meta inicial de ≲300 ms (que era estimativa para WebView; PySide/Qt nativo
-  seria mais rápido no arranque, ao custo de UI mais trabalhosa).
+  + `gpurar_cuda.dll`): ~5,0 MB.
+- Startup medido (spawn → hook `setup`, 5 execuções): **~0,51 s** em cache
+  quente (min 0,41 s, max 0,56 s) e ~0,98 s a frio (min 0,90 s, max 1,30 s) —
+  dominado pelo WebView2/Tauri (não pelo núcleo nativo); acima da meta inicial
+  de ≲300 ms (estimativa para WebView; PySide/Qt nativo seria mais rápido no
+  arranque, ao custo de UI mais trabalhosa).
 
 ## Notas de segurança/robustez
 

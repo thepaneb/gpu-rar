@@ -100,17 +100,23 @@ mercado estão marcadas como **[estimado]**.
 
 ### 3.2 Como gerar/entregar binários
 
-- **Já feito (Windows)**: 5 DLLs nativas + Python. Scripts em `tools/build_*.ps1`;
-  `native/*.dll` ignoradas pelo git.
-- **Unix (esqueleto pronto)**: `tools/build_native_unix.sh` compila
-  `lz77_cpu.{so,dylib}` sempre e os módulos CUDA se `nvcc` existir (precisa
-  `CUDA_HOME`/`CCCL_INC`; `lz77_native`/`deflate_pack` usam CUB/CCCL).
-  Já validado sintaticamente em WSL (`bash -n`); falta runner com compilador
-  (o WSL local não tem `g++`/`nvcc`).
+- **Windows (Fases 1–4)**: 7 DLLs nativas (`gpurar_core`, `gpurar_cuda`,
+  `lz77_native`, `lz77_cpu`, `deflate_pack`, `inflate_native`, `rans_native`)
+  + CLI Rust (`gpurar-native.exe`) + desktop Tauri (`desktop/`) + wheel,
+  portáteis e instaladores (NSIS/MSI/Inno Setup). Scripts em
+  `tools/build_*.ps1`, `tools/gerar_release.ps1`; `native/*.dll` e binários
+  gerados são ignorados pelo git.
+- **Unix**: `tools/build_native_unix.sh` compila `lz77_cpu`, `gpurar_core`,
+  CLI Rust (cargo) e módulos CUDA (`gpurar_cuda`, `lz77_native`,
+  `deflate_pack`, `inflate_native`, `rans_native`) se houver `nvcc`+CCCL;
+  `tools/gerar_release_unix.sh` gera wheel da plataforma e tarball da CLI +
+  bibliotecas. Validado no CI Linux/macOS (execução e testes das 11 suítes).
 - **CI**: `.github/workflows/ci.yml` roda em `windows-latest`,
-  `ubuntu-latest`, `macos-latest`, compila o `lz77_cpu` nativo, roda as 5
-  suítes e publica os artefatos nativos (`native/*.dll|so|dylib`). Para
-  releases com GPU, adicionar job em container/runner CUDA.
+  `ubuntu-latest` e `macos-latest`, compila os nativos CPU, roda as 11 suítes
+  e publica artefatos (`native/*.dll|exe|so|dylib` e `native/gpurar-native`);
+  `cuda.yml` (workflow_dispatch, runner self-hosted GPU) compila/testa CUDA;
+  `fuzz.yml` roda fuzz noturno com seeds; `release.yml` publica GitHub Release
+  em tags `v*`.
 - **Distribuição Python**: `requirements.txt` + wheel/pacote. Um
   `pyproject.toml` simples (`entry_points: gpurar = gpurar.cli:main`) permite
   `pip install .` e o comando `gpurar`; para incluir as libs nativas, copiá-las
@@ -161,17 +167,25 @@ mercado estão marcadas como **[estimado]**.
   determinada; callbacks `progresso(feito, total)` foram adicionados a
   `deflate.comprimir_deflate` e `arquivo.comprimir`/`descomprimir`.
 - Pacote: `pyproject.toml` (setuptools) + `setup.py`/`MANIFEST.in`: wheel
-  específico da plataforma (`py3-none-win_amd64`, ~460 KB) com as 5 DLLs
-  dentro de `gpurar/native/`; `_libpath` acha em `$GPURAR_NATIVE_DIR`,
-  `native/` do repo ou `gpurar/native/` do pacote. `pip wheel
-  --no-build-isolation --no-deps .` e instalação isolada testados.
+  específico da plataforma (`py3-none-win_amd64`, ~1,15 MB no Windows) com as
+  7 DLLs e `gpurar-native.exe` dentro de `gpurar/native/`; `_libpath` acha em
+  `$GPURAR_NATIVE_DIR`, `native/` do repo ou `gpurar/native/` do pacote.
+  `pip wheel --no-build-isolation --no-deps .` e instalação isolada testados.
 - **Portátil Windows** (`tools/empacotar_windows.ps1`): monta
   `dist/gpurar-portatil/` com runtime Python base + site-packages do `.venv`
-  + wheel (DLLs inclusas) + `gpurar.cmd`/`gpurar-gui.cmd` (`python -s`);
-  ~3,3 GB com torch/CUDA, `-SemDeps` leve, `-Zip` opcional; testado com GPU
-  (`cuda True`) e roundtrip. `tools/gpurar.iss` é o template Inno Setup.
-- Próximos passos de CLI/distribuição: modo batch/perfis, job de release
-  assinado e instalador compilado em CI.
+  + wheel + `gpurar-native.exe` + `gpurar.cmd`/`gpurar-gui.cmd` (`python -s`);
+  ~3,3 GB com torch/CUDA, `-SemDeps` leve (~237 MB), `-Zip` opcional;
+  testado com GPU (`cuda True`) e roundtrip. `tools/gpurar.iss` permanece como
+  template Inno Setup do portátil Python.
+- **Desktop nativo e releases (Fases 4B–4C)**: GUI Tauri em `desktop/`
+  (fila, perfis, histórico, bandeja, progresso por chunk via `--progresso`,
+  cancelamento), `tools/build_desktop.ps1`, bundles Tauri NSIS/MSI com
+  `resources/` embutidos, instalador Inno Setup do desktop
+  (`tools/gpurar-desktop.iss` + `tools/compilar_instalador.ps1`),
+  `tools/gerar_release*.ps1|sh`, `tools/assinar_windows.ps1` (template) e
+  `.github/workflows/release.yml`. Pendências: certificado real de assinatura,
+  instalador do portátil Python compilado e execução real dos workflows de
+  release/CUDA em runner próprio.
 
 ### 4.2 GUI atual
 
@@ -238,24 +252,27 @@ tamanho do pacote**, decisiva em arquivos pequenos/uso interativo.
   o CLI; `_libpath` portátil; `build_native_unix.sh`; CI matriz 3 SOs;
   `requirements.txt`; esta análise.
 
-**Fase 1 — distribuição Python utilizável** *(concluída no essencial:
-`pyproject.toml`/`setup.py`/`MANIFEST.in` com wheel de plataforma contendo as
-5 DLLs (`gpu_rar-0.2.0-py3-none-win_amd64.whl`, ~460 KB), entry point
-`gpurar`, CLI `deflate`/`inflate`/`zip`/`unzip`/`compress`/`decompress`/`gui`
-com `--json` e `--progresso` (eventos JSON no stderr), extração ZIP segura,
-teste `tests/test_cli.py`, script portátil Windows
+**Fase 1 — distribuição Python utilizável** *(concluída; wheel atual ~1,15 MB
+com 7 DLLs + `gpurar-native.exe`: `pyproject.toml`/`setup.py`/`MANIFEST.in`,
+entry point `gpurar`, CLI `deflate`/`inflate`/`zip`/`unzip`/`compress`/
+`decompress`/`gui` com `--json` e `--progresso` (eventos JSON no stderr),
+extração ZIP segura, `tests/test_cli.py`, portátil Windows
 `tools/empacotar_windows.ps1` testado com GPU (~3,3 GB com torch/CUDA;
-`-SemDeps`/`-Zip`) e template Inno Setup `tools/gpurar.iss`)*
-- Falta: assinatura de código, compilar o instalador Inno Setup e publicar
-  releases/wheels por SO no CI a partir dos artefatos já gerados.
+`-SemDeps` ~237 MB/`-Zip`) e templates Inno Setup `tools/gpurar.iss` e
+`tools/gpurar-desktop.iss`)*
+- Feito na 4C: releases por tag (`.github/workflows/release.yml`), wheel/
+  tarballs Linux/macOS, instalador Inno Setup do desktop compilado e template
+  de assinatura (`tools/assinar_windows.ps1`). Falta: certificado real de
+  assinatura e compilar o instalador do portátil Python (`tools/gpurar.iss`).
 
-**Fase 2 — GUI de produto e daemon** *(núcleo concluído: `gpurar daemon`
-JSON-RPC TCP/stdio reutilizando CUDA/torch, progresso incremental, cancelar
+**Fase 2 — GUI de produto e daemon** *(concluída: `gpurar daemon` JSON-RPC
+TCP/stdio reutilizando CUDA/torch, progresso incremental, cancelar
 cooperativo, shutdown e descoberta; GUI tkinter com fila de arquivos, ZIP,
-progresso, cancelar e log consumindo o daemon; `tests/test_daemon.py`)*
-- Falta: migrar a GUI para Tauri/Qt (visual de produto), perfis/histórico
-  persistentes, autenticação/token se escutar além de localhost e testes de
-  carga com múltiplos clientes.
+progresso, cancelar e log consumindo o daemon, `tests/test_daemon.py`; GUI de
+produto Tauri v2 entregue na 4B com fila drag-and-drop, perfis/histórico
+persistentes, bandeja, progresso por chunk e cancelamento)*
+- Falta (opcional): autenticação/token se o daemon escutar além de localhost e
+  testes de carga com múltiplos clientes.
 
 **Fase 3 — núcleo nativo portátil, binários leves** *(concluída no essencial
 + fuzz/hardening; opcionais levados ao backlog da Fase 4 —
@@ -280,7 +297,7 @@ decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6), inflate
 `gpurar-native.exe` em `gpurar/native/`, e `dist/gpurar-portatil/` leva
 `gpurar-native.exe` na raiz e em `native/` (testado com CUDA e com
 `-SemDeps` ~237 MB); `cargo check` para Linux x86_64 e macOS aarch64 passa)*
-- Hardening/fuzz entregue (`tests/test_fuzz_nativo.py`, 9ª suíte): mutações/
+- Hardening/fuzz entregue (`tests/test_fuzz_nativo.py`, suíte de fuzz): mutações/
   truncamentos/lixo em `.gpurar`, Deflate, CUDA (CPU×CUDA concordam) e CLI
   Rust; bombas de expansão rejeitadas (zip bomb declarada e subdeclarada,
   limite total, `.gpurar`/inflate `--limite-mib`); núcleo com limite de chunk
@@ -333,9 +350,10 @@ em ordem recomendada:
     8,790/3,603). CLI em processo novo, 32 MiB guloso: GPU 53–72 MiB/s
     (447–606 ms) vs CPU 7,4–36,7 MiB/s (1,6–9,4×). Fuzz: 54 streams mutados
     no inflate CUDA sem crash; trilha de hardening/fuzz da CLI estendida.
-  - Pendência opcional da 4A: `--progresso` no CLI nativo, `workers>1` real
-    no DP/parsing (hoje aceito e processado sequencialmente), otimização de
-    sort/radix do BWT e redução do init CUDA (4D).
+  - Entregue depois na 4D: `--progresso` no CLI nativo (e barra por chunk na
+    GUI) e `workers>1` real no DP ótimo/CUDA e no Deflate CPU. Permanecem como
+    evolução opcional: otimização de sort/radix do BWT, redução do init CUDA
+    (hoje ~120–150 ms por processo) e paralelismo no matching guloso CUDA.
 
 - **4B — GUI de produto: Tauri v2 (concluída)** *(feito no ciclo
   2026-12-20; `desktop/`, ver `desktop/README.md`)*
@@ -482,17 +500,46 @@ em ordem recomendada:
     libFuzzer/ASan ainda como evolução futura (hoje fuzz determinístico
     Python). `--workers` não paraleliza o matching guloso CUDA.
 
-Dependências e riscos: 4A concluída localmente com o toolchain CUDA/CCCL
-(CI continua CPU-only até haver runner com toolkit; `test_cuda_deflate.py` é
-pulado sem DLL/GPU); 4B exige escolha de stack e desenho de UI; 4C depende de
-certificado de assinatura e de publicação em repositório de releases.
-Sequência sugerida: **4D** (backlog/performance) como próxima trilha opcional; 4A/4B/4C concluídas.
+Estado final da Fase 4: **4A, 4B, 4C e 4D concluídas** em 2026-12-20. O CI
+principal (`.github/workflows/ci.yml`) segue CPU-only em 3 SOs; CUDA roda em
+`.github/workflows/cuda.yml` com runner self-hosted (GPU/driver + CUDA
+Toolkit); releases são geradas por `release.yml`/`tools/gerar_release*` com
+assinatura Authenticode opcional via secrets (`tools/assinar_windows.ps1`).
+Riscos/pendências assumidos: workflow CUDA/release ainda não executado em
+GitHub Actions real; certificado de assinatura real ausente; instalador do
+portátil Python (`tools/gpurar.iss`) não compilado; fuzz contínuo é
+determinístico em Python (libFuzzer/ASan como evolução futura).
 
 ## 6. Arquivos relacionados
 
-- CLI: `gpurar/cli.py`; operações: `gpurar/ops.py`; daemon/cliente:
-  `gpurar/daemon.py`, `gpurar/daemon_client.py`; GUI: `gpurar/gui.py`;
-  núcleo nativo sem torch: `native/gpurar_core.cpp`, `native/gpurar_cuda.cu`,
-  `native/cli_rust/src/main.rs`; libs portáteis: `gpurar/_libpath.py`; build
-  Unix: `tools/build_native_unix.sh`; CI: `.github/workflows/ci.yml`.
-- Resultados que embasam os números: `docs/resultados.md`, `results/*.txt|csv`.
+- Núcleo Python/oráculo: `gpurar/arquivo.py`, `gpurar/deflate.py`,
+  `gpurar/kernels.py`, `gpurar/lz77.py`, `gpurar/lz77_cpu.py`,
+  `gpurar/pack.py`, `gpurar/inflate.py`, `gpurar/zipmod.py`;
+  CLI Python: `gpurar/cli.py`; operações: `gpurar/ops.py`; daemon/cliente:
+  `gpurar/daemon.py`, `gpurar/daemon_client.py`; GUI tkinter: `gpurar/gui.py`;
+  libs portáteis: `gpurar/_libpath.py`.
+- Núcleo nativo sem torch: `native/gpurar_core.cpp` (`.gpurar` + Deflate/ZIP
+  + APIs de progresso/limite), `native/gpurar_cuda.cu` (alg2 + Deflate/ZIP
+  CUDA + DP paralelo), `native/lz77_native.cu`, `native/deflate_pack.cu`,
+  `native/inflate_native.cu`, `native/lz77_cpu.cpp`; CLI Rust:
+  `native/cli_rust/src/main.rs` (`--motor`, `--progresso`, `--limite-mib`,
+  `--parsing/--podar/--iteracoes/--workers`).
+- Desktop Tauri v2: `desktop/` (`desktop/README.md`, `desktop/ui/`,
+  `desktop/src-tauri/src/main.rs`, `jobs.rs`, `tauri.conf.json`, `icons/`).
+- Build e distribuição: `tools/build_gpurar_core.ps1`,
+  `tools/build_gpurar_cuda.ps1`, `tools/build_cli_rust.ps1|sh`,
+  `tools/build_native_unix.sh`, `tools/build_desktop.ps1`,
+  `tools/empacotar_windows.ps1`, `tools/gerar_release.ps1`,
+  `tools/gerar_release_unix.sh`, `tools/compilar_instalador.ps1`,
+  `tools/gpurar-desktop.iss`, `tools/gpurar.iss`,
+  `tools/assinar_windows.ps1`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
+- CI/workflows: `.github/workflows/ci.yml`, `release.yml`, `cuda.yml`,
+  `fuzz.yml`.
+- Testes (11 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
+  `test_mtf_par.py`, `test_native.py`, `test_zip_deflate.py`, `test_cli.py`,
+  `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,
+  `test_progresso_workers.py`, `test_fuzz_nativo.py`; backend desktop:
+  `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
+- Resultados que embasam os números: `docs/resultados.md`,
+  `results/*.txt|csv`; artefatos de release locais em `dist/release/v0.2.0/`
+  (ignorados pelo git).
