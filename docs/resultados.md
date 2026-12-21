@@ -848,3 +848,36 @@ bytes idênticos):
   qualquer falha).
 
 
+
+## Fase 3 — portabilidade Unix, CLI Rust multiplataforma e empacotamento
+
+- **CLI Rust multiplataforma**: `native/cli_rust/src/main.rs` trocou
+  `LoadLibraryA/GetModuleFileNameA` por uma camada condicional de plataforma —
+  `LoadLibraryA/GetProcAddress` (kernel32) no Windows e `dlopen(RTLD_NOW)/
+  dlsym` (`-ldl` no Linux; libSystem no macOS) no Unix, com nomes de biblioteca
+  por SO (`gpurar_core.dll` / `gpurar_core.so` / `gpurar_core.dylib` e o mesmo
+  para `gpurar_cuda`), `std::env::current_exe()` para localizar candidatos e
+  aceitação de prefixo `lib` no Unix. Sem dependências externas no Cargo.
+  `cargo check --offline --target x86_64-unknown-linux-gnu` e `--target
+  aarch64-apple-darwin` passam; o build/execução Unix é feito por
+  `tools/build_native_unix.sh` + `tests/test_core_nativo.py` (CI Linux/macOS).
+- **Build Unix** (`tools/build_native_unix.sh`): além de `lz77_cpu`,
+  `gpurar_core` e kernels CUDA, compila a CLI Rust via `tools/build_cli_rust.sh`
+  (quando `cargo` existe) gerando `native/gpurar-native`, e compila
+  `native/gpurar_cuda.{so,dylib}` quando `nvcc` + CCCL estão presentes.
+  `tools/build_cli_rust.ps1` continua para Windows.
+- **Empacotamento**: `setup.py` agora copia também `gpurar-native(.exe)` para
+  `gpurar/native/` no wheel, junto com as 7 DLLs (`gpurar_core`, `gpurar_cuda`,
+  `lz77_native`, `lz77_cpu`, `deflate_pack`, `inflate_native`, `rans_native`):
+  wheel Windows `gpu_rar-0.2.0-py3-none-win_amd64.whl` ~892 KB; extraído, o
+  `gpurar-native.exe` em `gpurar/native/` roda sem Python e usa `--motor auto`
+  com CUDA (testado roundtrip de 1,5 MB). `gpurar_cuda.dll` depende só do
+  runtime MSVC (cudart estático), então o wheel não precisa de DLLs CUDA
+  extras. `tools/empacotar_windows.ps1` copia `gpurar-native.exe` para a raiz
+  do portátil e para `native/`; testado com `-SemDeps` (~237 MB) — CLI na raiz
+  com CUDA auto e roundtrip ok; `tools/gpurar.iss` inclui tudo por recursão.
+- **CI**: artefatos passam a incluir `native/gpurar-native`; testes da CLI
+  Rust rodam em Linux/macOS além do Windows (seções CUDA são puladas quando
+  DLL/GPU ausentes).
+
+

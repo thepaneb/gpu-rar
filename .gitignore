@@ -13,6 +13,7 @@ native/*.dll
 native/*.so
 native/*.dylib
 native/*.exe
+native/gpurar-native
 native/*.lib
 native/*.exp
 native/*.pdb

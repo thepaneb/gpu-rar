@@ -1,7 +1,9 @@
 // CLI nativa leve do gpu-rar: .gpurar, Deflate e ZIP sem Python/torch.
 //
-// Carrega native/gpurar_core.dll (C++ puro, CPU) via LoadLibraryA/GetProcAddress
-// e chama a API C (gpurar_compress/decompress, deflate_compress/decompress,
+// Carrega a biblioteca nativa do núcleo (gpurar_core.dll/.so/.dylib, C++ puro
+// CPU) e, opcionalmente, a do CUDA (gpurar_cuda.dll/.so/.dylib, alg1/alg2 em
+// GPU) via LoadLibraryA/GetProcAddress no Windows ou dlopen/dlsym no Unix, e
+// chama a API C (gpurar_compress/decompress, deflate_compress/decompress,
 // crc32). ZIP é escrito/lido em Rust usando o Deflate do core.
 
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -10,11 +12,56 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryA(nome: *const c_char) -> *mut c_void;
     fn GetProcAddress(modulo: *mut c_void, nome: *const c_char) -> *mut c_void;
-    fn GetModuleFileNameA(modulo: *mut c_void, buf: *mut c_char, tam: u32) -> u32;
+}
+
+#[cfg(unix)]
+#[cfg_attr(target_os = "linux", link(name = "dl"))]
+extern "C" {
+    fn dlopen(nome: *const c_char, flags: i32) -> *mut c_void;
+    fn dlsym(modulo: *mut c_void, nome: *const c_char) -> *mut c_void;
+}
+
+#[cfg(unix)]
+const RTLD_NOW: i32 = 2;
+
+fn extensao_biblioteca() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "dll"
+    } else if cfg!(target_os = "macos") {
+        "dylib"
+    } else {
+        "so"
+    }
+}
+
+/// Nome do arquivo da biblioteca nativa conforme a plataforma.
+fn nome_biblioteca(base: &str) -> String {
+    format!("{base}.{}", extensao_biblioteca())
+}
+
+unsafe fn abrir_biblioteca(caminho: &str) -> *mut c_void {
+    let c = match CString::new(caminho) {
+        Ok(c) => c,
+        Err(_) => return std::ptr::null_mut(),
+    };
+    #[cfg(windows)]
+    {
+        LoadLibraryA(c.as_ptr())
+    }
+    #[cfg(unix)]
+    {
+        dlopen(c.as_ptr(), RTLD_NOW)
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = c;
+        std::ptr::null_mut()
+    }
 }
 
 type FnComp = unsafe extern "C" fn(*const u8, u64, u64, i32, *mut *mut u8, *mut u64) -> i32;
@@ -38,26 +85,22 @@ struct Core {
 }
 
 fn exe_dir() -> PathBuf {
-    let mut buf = [0i8; 1024];
-    unsafe {
-        let n = GetModuleFileNameA(std::ptr::null_mut(), buf.as_mut_ptr(), buf.len() as u32);
-        if n > 0 {
-            let s = CStr::from_ptr(buf.as_ptr()).to_string_lossy().to_string();
-            if let Some(p) = Path::new(&s).parent() {
-                return p.to_path_buf();
-            }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(p) = exe.parent() {
+            return p.to_path_buf();
         }
     }
     PathBuf::from(".")
 }
 
-fn candidatos_dll(arquivo: &str, env_var: &str) -> Vec<String> {
+fn candidatos_dll(base: &str, env_var: &str) -> Vec<String> {
+    let arquivo = nome_biblioteca(base);
     let mut v = Vec::new();
     if let Ok(p) = std::env::var(env_var) {
         v.push(p);
     }
     let dir = exe_dir();
-    v.push(dir.join(arquivo).to_string_lossy().to_string());
+    v.push(dir.join(&arquivo).to_string_lossy().to_string());
     for anc in [2usize, 3usize] {
         let mut p = dir.clone();
         for _ in 0..anc {
@@ -65,16 +108,27 @@ fn candidatos_dll(arquivo: &str, env_var: &str) -> Vec<String> {
                 p = par.to_path_buf();
             }
         }
-        v.push(p.join(arquivo).to_string_lossy().to_string());
+        v.push(p.join(&arquivo).to_string_lossy().to_string());
     }
     v.push(format!("native/{arquivo}"));
-    v.push(arquivo.to_string());
+    v.push(arquivo.clone());
+    // no Unix, também aceita o prefixo "lib" (libgpurar_core.so etc.)
+    if cfg!(unix) {
+        let lib = format!("lib{arquivo}");
+        v.push(dir.join(&lib).to_string_lossy().to_string());
+        v.push(format!("native/{lib}"));
+    }
     v
 }
 
 unsafe fn resolve(modulo: *mut c_void, nome: &str, dll: &str) -> Result<*mut c_void, String> {
     let c = CString::new(nome).unwrap();
+    #[cfg(windows)]
     let p = GetProcAddress(modulo, c.as_ptr());
+    #[cfg(unix)]
+    let p = dlsym(modulo, c.as_ptr());
+    #[cfg(not(any(windows, unix)))]
+    let p = std::ptr::null_mut();
     if p.is_null() {
         Err(format!("símbolo {nome} não encontrado em {dll}"))
     } else {
@@ -97,16 +151,16 @@ struct CudaMotor {
 impl CudaMotor {
     fn carregar() -> Result<CudaMotor, String> {
         let mut ultimo = String::new();
-        for cand in candidatos_dll("gpurar_cuda.dll", "GPURAR_CUDA_DLL") {
-            let c = CString::new(cand.as_str()).map_err(|_| "caminho inválido".to_string())?;
-            let m = unsafe { LoadLibraryA(c.as_ptr()) };
+        let arq = nome_biblioteca("gpurar_cuda");
+        for cand in candidatos_dll("gpurar_cuda", "GPURAR_CUDA_DLL") {
+            let m = unsafe { abrir_biblioteca(cand.as_str()) };
             if m.is_null() {
                 ultimo = cand;
                 continue;
             }
             let r = unsafe {
                 (|| -> Result<CudaMotor, String> {
-                    let dll = "gpurar_cuda.dll";
+                    let dll = arq.as_str();
                     let comp: FnComp =
                         std::mem::transmute(resolve(m, "gpurar_cuda_gpurar_compress", dll)?);
                     let decomp: FnDecomp =
@@ -122,11 +176,11 @@ impl CudaMotor {
             };
             match r {
                 Ok(motor) => return Ok(motor),
-                Err(_) => return Err(format!("gpurar_cuda.dll inválida ({ultimo})")),
+                Err(_) => return Err(format!("{arq} inválida ({ultimo})")),
             }
         }
         Err(format!(
-            "gpurar_cuda.dll não encontrada (tentado: {ultimo}); rode tools/build_gpurar_cuda.ps1 ou defina GPURAR_CUDA_DLL"
+            "{arq} não encontrada (tentado: {ultimo}); compile o núcleo CUDA (tools/build_gpurar_cuda.ps1 no Windows, tools/build_native_unix.sh no Unix) ou defina GPURAR_CUDA_DLL"
         ))
     }
 
@@ -171,9 +225,9 @@ impl Core {
     fn carregar() -> Result<Core, String> {
         let mut ultimo_erro = String::new();
         let mut modulo: *mut c_void = std::ptr::null_mut();
-        for cand in candidatos_dll("gpurar_core.dll", "GPURAR_CORE_DLL") {
-            let c = CString::new(cand.as_str()).map_err(|_| "caminho inválido".to_string())?;
-            let m = unsafe { LoadLibraryA(c.as_ptr()) };
+        let arq = nome_biblioteca("gpurar_core");
+        for cand in candidatos_dll("gpurar_core", "GPURAR_CORE_DLL") {
+            let m = unsafe { abrir_biblioteca(cand.as_str()) };
             if !m.is_null() {
                 modulo = m;
                 break;
@@ -182,11 +236,11 @@ impl Core {
         }
         if modulo.is_null() {
             return Err(format!(
-                "não foi possível carregar gpurar_core.dll (tentado: {ultimo_erro}); rode tools/build_gpurar_core.ps1 ou defina GPURAR_CORE_DLL"
+                "não foi possível carregar {arq} (tentado: {ultimo_erro}); compile o núcleo (tools/build_gpurar_core.ps1 no Windows, tools/build_native_unix.sh no Unix) ou defina GPURAR_CORE_DLL"
             ));
         }
         unsafe {
-            let dll = "gpurar_core.dll";
+            let dll = arq.as_str();
             let comp: FnComp = std::mem::transmute(resolve(modulo, "gpurar_core_gpurar_compress", dll)?);
             let decomp: FnDecomp =
                 std::mem::transmute(resolve(modulo, "gpurar_core_gpurar_decompress", dll)?);
@@ -300,8 +354,8 @@ Opções:
   --motor <auto|cpu|cuda>  motor do .gpurar (default auto: CUDA em arquivos
                            >= 1 MiB comprimindo / >= 256 KiB descomprimindo)
   --json                 imprime uma linha JSON com o resultado
-  GPURAR_CORE_DLL        caminho alternativo para gpurar_core.dll
-  GPURAR_CUDA_DLL        caminho alternativo para gpurar_cuda.dll
+  GPURAR_CORE_DLL        caminho alternativo para a biblioteca do núcleo
+  GPURAR_CUDA_DLL        caminho alternativo para a biblioteca CUDA
 "
 }
 

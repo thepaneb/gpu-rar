@@ -1,9 +1,10 @@
 # Empacota o gpu-rar para Windows:
-#   1. gera o wheel (gpu_rar-<versao>-py3-none-win_amd64.whl) com as 5 DLLs nativas
-#      dentro de gpurar/native/;
+#   1. gera o wheel (gpu_rar-<versao>-py3-none-win_amd64.whl) com as DLLs nativas
+#      (gpurar_core, gpurar_cuda, lz77_native, deflate_pack, inflate_native,
+#      rans_native, lz77_cpu) e a CLI Rust gpurar-native.exe dentro de gpurar/native/;
 #   2. monta uma pasta portatil (dist\gpurar-portatil) com runtime Python embutido
 #      ("venv embutido" = runtime base + site-packages do .venv), wheel instalado,
-#      DLLs nativas e launchers gpurar.cmd / gpurar-gui.cmd;
+#      DLLs nativas, CLI nativa (gpurar-native.exe) e launchers gpurar.cmd / gpurar-gui.cmd;
 #   3. opcionalmente (-Zip) compacta a pasta em .zip.
 #
 # Uso:
@@ -80,6 +81,15 @@ $natDest = Join-Path $Destino "native"
 New-Item -ItemType Directory -Force $natDest | Out-Null
 Get-ChildItem (Join-Path $raiz "native") -Filter "*.dll" -File -ErrorAction SilentlyContinue |
     ForEach-Object { Copy-Item $_.FullName $natDest -Force }
+# CLI nativa Rust (sem Python/torch): copiada para a raiz (com as DLLs em native\)
+$cliNat = Join-Path $raiz "native\gpurar-native.exe"
+if (Test-Path $cliNat) {
+    Copy-Item $cliNat (Join-Path $Destino "gpurar-native.exe") -Force
+} else {
+    Write-Host "aviso: native\gpurar-native.exe ausente (rode tools\build_cli_rust.ps1)" -ForegroundColor Yellow
+}
+# copia o gpurar-native.exe tambem para native\ para rodar direto da pasta extraida
+if (Test-Path $cliNat) { Copy-Item $cliNat (Join-Path $natDest "gpurar-native.exe") -Force }
 # launchers
 @'
 @echo off
@@ -102,8 +112,10 @@ Execute:
 
 Runtime Python + site-packages embutidos em python\, DLLs nativas em
 native\ (e tambem dentro de python\Lib\site-packages\gpurar\native\).
-Requer GPU NVIDIA + driver apenas para --device cuda (o caminho CPU funciona
-sem GPU).
+CLI nativa sem Python/torch: gpurar-native.exe (usa native\gpurar_core.dll e,
+para .gpurar em arquivos grandes, native\gpurar_cuda.dll com --motor auto/cuda).
+Requer GPU NVIDIA + driver apenas para --device cuda ou --motor cuda (o
+caminho CPU funciona sem GPU).
 '@ | Set-Content -Encoding utf8 (Join-Path $Destino "LEIA-ME.txt")
 
 $tam = (Get-ChildItem $Destino -Recurse -File -Force | Measure-Object Length -Sum).Sum

@@ -74,8 +74,9 @@ tools/
   build_lz77_cpu.ps1     # compila native/lz77_cpu.cpp -> native/lz77_cpu.dll (MSVC)
   build_gpurar_core.ps1  # compila native/gpurar_core.cpp -> native/gpurar_core.dll (C++ puro)
   build_gpurar_cuda.ps1  # compila native/gpurar_cuda.cu -> native/gpurar_cuda.dll (alg2 CUDA sem torch)
-  build_cli_rust.ps1     # compila native/cli_rust -> native/gpurar-native.exe (Rust)
-  build_native_unix.sh   # build Linux/macOS: lz77_cpu/gpurar_core .so|dylib + CUDA
+  build_cli_rust.ps1     # compila native/cli_rust -> native/gpurar-native.exe (Rust, Windows)
+  build_cli_rust.sh      # compila native/cli_rust -> native/gpurar-native (Rust, Unix)
+  build_native_unix.sh   # build Linux/macOS: core/CLI Rust/CUDA + kernels .so|dylib
   empacotar_windows.ps1  # wheel + pasta portátil Windows (Python/site-packages/DLLs)
   gpurar.iss             # template Inno Setup do instalador Windows
   build_deflate_pack.ps1 # compila native/deflate_pack.cu -> native/deflate_pack.dll
@@ -119,6 +120,12 @@ native\gpurar-native.exe deflate arquivo.bin -o arquivo.deflate
 native\gpurar-native.exe inflate arquivo.deflate -o arquivo.bin
 native\gpurar-native.exe zip a.txt b.json -o saida.zip
 native\gpurar-native.exe unzip saida.zip -o pasta --json
+
+# Unix/Linux/macOS: núcleo C++ + CLI Rust + kernels CUDA (se nvcc/CCCL) e
+# binário nativo em native/gpurar-native (carrega .so/.dylib via dlopen)
+bash tools/build_native_unix.sh
+./native/gpurar-native compress arquivo.bin -o arquivo.gpurar --motor auto --json
+./native/gpurar-native decompress arquivo.gpurar -o arquivo.bin --json
 
 # kernels CUDA nativos do rANS/LZ77/Deflate: compilar (nvcc + CUB) e medir
 # (detalhes de toolchain/archives na seção "Build dos DLLs nativos")
@@ -264,15 +271,21 @@ powershell -ExecutionPolicy Bypass -File tools/build_lz77_cpu.ps1     # só MSVC
 
 **Distribuição**: `python -m pip wheel --no-build-isolation --no-deps . -w dist`
 gera um wheel **específico da plataforma** (`gpu_rar-0.2.0-py3-none-win_amd64.whl`,
-~460 KB) já com as 5 DLLs em `gpurar/native/` (`setup.py` copia os binários de
-`native/`; `MANIFEST.in` inclui fontes/requirements no sdist); instalado, as
-libs são achadas em `gpurar/native/` (ou por `GPURAR_NATIVE_DIR`).
+~890 KB) já com as 7 DLLs em `gpurar/native/` (`gpurar_core`, `gpurar_cuda`,
+`lz77_native`, `lz77_cpu`, `deflate_pack`, `inflate_native`, `rans_native`) e a
+CLI nativa `gpurar-native.exe` (`setup.py` copia os binários de `native/`;
+`MANIFEST.in` inclui fontes/requirements no sdist); instalado, as libs são
+achadas em `gpurar/native/` (ou por `GPURAR_NATIVE_DIR`). Extraído o wheel, a
+CLI roda direto de `gpurar/native/gpurar-native.exe` (testado com `--motor auto`
+usando CUDA numa cópia extraída do wheel).
 `tools/empacotar_windows.ps1` monta `dist/gpurar-portatil/` com runtime Python
-embutido + `site-packages` do `.venv` + DLLs + launchers `gpurar.cmd`/
-`gpurar-gui.cmd` (usam `python -s` para ignorar o user-site da máquina;
-testado com GPU: `torch 2.14.1+cu130`, `cuda True`; ~3,3 GB com torch/CUDA;
-`-SemDeps` para pacote leve; `-Zip` compacta). `tools/gpurar.iss` é o template
-Inno Setup para gerar `gpurar-setup-0.2.0.exe` a partir dessa pasta.
+embutido + `site-packages` do `.venv` + DLLs + `gpurar-native.exe` na raiz (e
+em `native/`) + launchers `gpurar.cmd`/`gpurar-gui.cmd` (usam `python -s` para
+ignorar o user-site da máquina; testado com GPU: `torch 2.14.1+cu130`,
+`cuda True`; ~3,3 GB com torch/CUDA; `-SemDeps` para pacote leve ~237 MB, com
+CLI nativa testada; `-Zip` compacta). `tools/gpurar.iss` é o template Inno
+Setup para gerar `gpurar-setup-0.2.0.exe` a partir dessa pasta (inclui a CLI
+nativa automaticamente).
 
 **Núcleo nativo sem Python/torch (Fase 3 — CPU + CUDA alg2, CLI Rust)**:
 `native/gpurar_core.cpp` (C++ puro, compilado por `tools/build_gpurar_core.ps1`
@@ -304,22 +317,31 @@ CPU; aleatório 147 ms comp (4,2×) / 12 ms decomp (fallback raw). Na CLI Rust
 (~20–21 MiB/s) contra 482–522 ms do motor CPU (2,4–2,7×), descompressão
 185–203 ms contra 354–454 ms (1,8–2,3×).
 
-`native/cli_rust/` (Rust, sem dependências externas; `tools/build_cli_rust.ps1`)
-gera `native/gpurar-native.exe` (~245 KB, **startup ~6,6 ms**) com
+`native/cli_rust/` (Rust, sem dependências externas; `tools/build_cli_rust.ps1`
+no Windows, `tools/build_cli_rust.sh` no Unix — e `tools/build_native_unix.sh`
+já compila a CLI quando `cargo` está presente) gera `native/gpurar-native.exe`
+(~245 KB, **startup ~6,6 ms**) ou `native/gpurar-native` com
 `compress`/`decompress` (`.gpurar`), `deflate`/`inflate`, `zip`/`unzip`
 (contêiner escrito/lido em Rust sobre o Deflate do core, extração segura contra
 `..`, CRC32 validado, UTF-8), `--json`/`--algoritmo`/`--chunk-mib`/`--metodo`/
-`--motor auto|cpu|cuda`, carregando `gpurar_core.dll` via `LoadLibraryA` (ou
-`GPURAR_CORE_DLL`) e, opcionalmente, `gpurar_cuda.dll` (`GPURAR_CUDA_DLL`).
+`--motor auto|cpu|cuda`. O carregamento das bibliotecas é multiplataforma:
+`LoadLibraryA`/`GetProcAddress` no Windows e `dlopen`/`dlsym` no Unix/Linux/macOS
+(`gpurar_core.{so,dylib}` e, opcionalmente, `gpurar_cuda.{so,dylib}`, achados ao
+lado do executável, em `native/`, no diretório atual ou via `GPURAR_CORE_DLL`/
+`GPURAR_CUDA_DLL`; também aceita prefixo `lib`). O `build_native_unix.sh` gera
+`gpurar_core.{so,dylib}`, `gpurar-native` e, com nvcc + CCCL, também
+`gpurar_cuda.{so,dylib}` (`cargo check --target x86_64-unknown-linux-gnu` e
+`--target aarch64-apple-darwin` passam; execução nativa é exercitada no CI
+Linux/macOS em `tests/test_core_nativo.py`).
 No motor `auto`, `.gpurar` usa CUDA para entrada ≥ 1 MiB comprimindo e
 ≥ 256 KiB descomprimindo; `--motor cuda` força e `--motor cpu` desliga.
 Medido em 4 MiB (parede, inclui startup; mediana de 7): `.gpurar` alg2 CPU
 7,0–9,5 MiB/s comprimindo e 7,1–10,6 MiB/s descomprimindo; Deflate nativo
 9,4–47,2 MiB/s comprimindo (0,2–5,5% abaixo do zlib6 em razão) e inflate
 128–255 MiB/s; ZIP praticamente igual ao Deflate (+5–10 ms). Ainda faltam na
-Fase 3: distribuir o binário Rust + `gpurar_core.dll`/`gpurar_cuda.dll` nos
-pacotes por SO, versão Unix do CLI Rust (hoje usa `LoadLibraryA`) e fuzz de
-zip bombs/inflate.
+Fase 3: fuzz de zip bombs/inflate, build CUDA em CI (exige toolkit/driver) e
+empacotamento automatizado de wheel/portátil para Linux/macOS (hoje o CI
+publica os `.so`/`.dylib` + `gpurar-native` como artefatos).
 
 ## Etapas implementadas
 

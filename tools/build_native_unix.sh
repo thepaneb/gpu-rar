@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Compila os módulos nativos em Linux/macOS (sem admin).
 #
-# - lz77_cpu (C++ puro) é sempre compilado com $CXX (c++/g++/clang++).
+# - lz77_cpu e gpurar_core (C++ puro) são sempre compilados com $CXX
+#   (c++/g++/clang++); gpurar_core = codec .gpurar alg1/alg2 + Deflate/ZIP.
+# - A CLI nativa Rust (gpurar-native) é compilada com cargo, se disponível,
+#   carregando gpurar_core.{so,dylib} e gpurar_cuda.{so,dylib} via dlopen.
 # - Se nvcc estiver no PATH (ou NVCC=<caminho>), compila também rans_native,
-#   inflate_native, lz77_native e deflate_pack como .so/.dylib.
-#   Para CUB/CCCL (lz77_native/deflate_pack) aponte CCCL_INC para a pasta
+#   inflate_native, lz77_native, deflate_pack e gpurar_cuda (alg1/alg2 CUDA
+#   sem torch) como .so/.dylib. Para CUB/CCL aponte CCCL_INC para a pasta
 #   include/cccl do CUDA/CCCL (default: $CUDA_HOME/include/cccl).
 #
 # Uso:
@@ -25,6 +28,12 @@ echo "[gpurar_core] $CXX -> native/gpurar_core.$EXT"
 $CXX $CXXFLAGS "$RAIZ/native/gpurar_core.cpp" -o "$RAIZ/native/gpurar_core.$EXT"
 echo "[lz77_cpu] $CXX -> native/lz77_cpu.$EXT"
 $CXX $CXXFLAGS "$RAIZ/native/lz77_cpu.cpp" -o "$RAIZ/native/lz77_cpu.$EXT"
+
+if command -v cargo >/dev/null 2>&1; then
+    bash "$RAIZ/tools/build_cli_rust.sh"
+else
+    echo "cargo não encontrado: CLI nativa Rust não compilada (só bibliotecas)." >&2
+fi
 
 NVCC="${NVCC:-nvcc}"
 if ! command -v "$NVCC" >/dev/null 2>&1; then
@@ -54,8 +63,9 @@ if [ ! -d "$CCCL_INC" ]; then
     exit 0
 fi
 CUBFLAGS=("${NVFLAGS[@]}" "-I$CCCL_INC" "-I$(dirname "$CCCL_INC")")
-echo "[lz77/pack] $NVCC -> native/*.cu (CUB: $CCCL_INC)"
+echo "[lz77/pack/gpurar_cuda] $NVCC -> native/*.cu (CUB: $CCCL_INC)"
 "$NVCC" "${CUBFLAGS[@]}" "$RAIZ/native/lz77_native.cu" -o "$RAIZ/native/lz77_native.$EXT"
 "$NVCC" "${CUBFLAGS[@]}" "$RAIZ/native/deflate_pack.cu" -o "$RAIZ/native/deflate_pack.$EXT"
+"$NVCC" "${CUBFLAGS[@]}" -Xcompiler -fPIC "$RAIZ/native/gpurar_cuda.cu" -o "$RAIZ/native/gpurar_cuda.$EXT"
 
 echo "ok: native/*.$EXT gerados em $RAIZ/native"

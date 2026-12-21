@@ -257,26 +257,32 @@ progresso, cancelar e log consumindo o daemon; `tests/test_daemon.py`)*
   persistentes, autenticação/token se escutar além de localhost e testes de
   carga com múltiplos clientes.
 
-**Fase 3 — núcleo nativo portátil, binários leves** *(em andamento — caminho
-CPU + CUDA alg2 completos: `native/gpurar_core.cpp` (~200 KB, C++ puro) com
-`.gpurar` alg1/alg2 byte-idêntico ao Python (BWT/MTF/RLE/Huffman/CRC32) **e**
-Deflate RFC 1951 (dinâmico/fixo/stored + inflate próprio, validado contra
-zlib); `native/gpurar_cuda.cu` → `gpurar_cuda.dll` (~563 KB, sem torch)
+**Fase 3 — núcleo nativo portátil, binários leves** *(essencial concluído —
+`native/gpurar_core.cpp` (~200 KB, C++ puro) com `.gpurar` alg1/alg2
+byte-idêntico ao Python (BWT/MTF/RLE/Huffman/CRC32) **e** Deflate RFC 1951
+(dinâmico/fixo/stored + inflate próprio, validado contra zlib);
+`native/gpurar_cuda.cu` → `gpurar_cuda.{dll,so,dylib}` (~563 KB, sem torch)
 acelera alg1/alg2 em kernels CUDA próprios (BWT prefix-doubling com CUB
 radix sort, MTF em blocos, RLE, unique/inv, Huffman encode/decode, BWT decode
 LF+pointer doubling), **byte-idêntico ao CPU**, com fallback CPU automático
 para chunks > 8 MiB/erro CUDA — 62–91 MiB/s comp e 75–90 MiB/s decomp em
 processo (6,9–9,3× o core CPU), 2,4–2,7× na CLI com init CUDA;
-`native/cli_rust/` gera `gpurar-native.exe` (~245 KB, **startup 6,6 ms
-[medido]**) sem Python/torch com `compress`/`decompress`/`deflate`/`inflate`/
-`zip`/`unzip`/`--motor auto|cpu|cuda`/`--json`; medido em 4 MiB: `.gpurar`
-CPU 7,0–9,5 MiB/s comp, 7,1–10,6 MiB/s decomp; Deflate 9,4–47,2 MiB/s comp
-(0,2–5,5% abaixo do zlib6), inflate 128–255 MiB/s; ZIP +5–10 ms; testado em
-`tests/test_core_nativo.py`; build Unix inclui o core)*
-- Falta: distribuir o binário Rust + `gpurar_core.dll`/`gpurar_cuda.dll` nos
-  pacotes por SO, versão Unix do CLI Rust (hoje carrega DLLs via
-  `LoadLibraryA`), CUDA em Linux (`build_native_unix.sh` ainda não compila
-  `gpurar_cuda.cu`) e fuzz de zip bombs/inflate.
+`native/cli_rust/` gera `gpurar-native.exe`/`gpurar-native` (~245 KB,
+**startup 6,6 ms [medido]**) multiplataforma — `LoadLibraryA` no Windows,
+`dlopen`/`dlsym` no Unix/Linux/macOS — sem Python/torch com `compress`/
+`decompress`/`deflate`/`inflate`/`zip`/`unzip`/`--motor auto|cpu|cuda`/
+`--json`; medido em 4 MiB: `.gpurar` CPU 7,0–9,5 MiB/s comp, 7,1–10,6 MiB/s
+decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6), inflate
+128–255 MiB/s; ZIP +5–10 ms; testado em `tests/test_core_nativo.py`;
+`build_native_unix.sh` gera core, CLI Rust (cargo), kernels CUDA e
+`gpurar_cuda` (nvcc+CCCL); wheel Windows ~890 KB com 7 DLLs +
+`gpurar-native.exe` em `gpurar/native/`, e `dist/gpurar-portatil/` leva
+`gpurar-native.exe` na raiz e em `native/` (testado com CUDA e com
+`-SemDeps` ~237 MB); `cargo check` para Linux x86_64 e macOS aarch64 passa)*
+- Falta (opcional): fuzz de zip bombs/inflate e limites de expansão, build
+  CUDA em CI (exige toolkit/driver), empacotamento automatizado de
+  wheel/portátil para Linux/macOS (CI publica `.so`/`.dylib` + `gpurar-native`
+  como artefatos).
 
 ## 6. Arquivos relacionados
 

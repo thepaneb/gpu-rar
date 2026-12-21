@@ -35,9 +35,11 @@ class build_py(_build_py):
             return
         destino = Path(self.build_lib) / "gpurar" / "native"
         destino.mkdir(parents=True, exist_ok=True)
-        for padrao in ("*.dll", "*.so", "*.dylib"):
+        # bibliotecas nativas (core C++, CUDA alg2, Deflate/LZ77 etc.) + CLI Rust
+        for padrao in ("*.dll", "*.so", "*.dylib", "gpurar-native", "gpurar-native.exe"):
             for arq in sorted(origem.glob(padrao)):
-                self.copy_file(str(arq), str(destino / arq.name))
+                if arq.is_file():
+                    self.copy_file(str(arq), str(destino / arq.name))
 
 
 setup(cmdclass={"build_py": build_py, "bdist_wheel": bdist_wheel})

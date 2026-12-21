@@ -73,4 +73,5 @@ jobs:
             native/*.exe
             native/*.so
             native/*.dylib
+            native/gpurar-native
           if-no-files-found: ignore
