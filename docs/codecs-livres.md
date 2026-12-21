@@ -985,8 +985,20 @@ detalhado.
 operações de codec (payload/frame), contêiner standalone e tar/untar no
 backend Rust e na GUI, seletor de formato, checkbox de frame, catálogo
 completo de algoritmos e detecção automática por extensão. `cargo test
---release` 3 ok e release regenerada. Próximo passo possível: revisar a
-entrega ou avaliar 7z/CAB (Faixa B).
+--release` 3 ok e release regenerada.
+
+**Assinatura Authenticode e instaladores Windows** concluídos em 2026-12-21:
+release completa regenerada com Tauri NSIS (`gpu-rar_0.2.0_x64-setup.exe`,
+2,57 MB), Tauri MSI/WiX (`gpu-rar_0.2.0_x64_en-US.msi`, 4,27 MB) e Inno Setup
+7.1.1 (`gpurar-desktop-setup-0.2.0.exe`, 4,38 MB), além de wheel/ZIPs/
+CHANGELOG/SHA256SUMS. Pipeline Authenticode validado com
+`tools/testar_assinatura.ps1` em cópias de NSIS, MSI, Inno e
+`gpurar-desktop.exe` (certificado self-signed temporário, signtool SHA256 +
+timestamp, verificação por `Get-AuthenticodeSignature` e remoção do
+certificado). A release local sai sem assinatura por não haver certificado de
+CA no ambiente; definir `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD` e
+rodar `tools/gerar_release.ps1` assina os `.exe`/`.msi`. Próximo passo
+possível: revisar a entrega ou avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

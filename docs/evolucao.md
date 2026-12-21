@@ -926,6 +926,16 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   reconhecimento automático por extensão e log com formato/motor.
   `cargo test --release` 3 ok (incluindo roundtrip real via CLI para codec,
   container e tar/untar), `node --check` ok e release local regenerada.
+- **Assinatura Authenticode e instaladores Windows (concluída em
+  2026-12-21)**: release regenerada sem pular Tauri/Inno, gerando Tauri
+  NSIS (2,57 MB), Tauri MSI/WiX (4,27 MB) e Inno Setup 7.1.1 (4,38 MB) além
+  de wheel/ZIPs/CHANGELOG/SHA256SUMS. Pipeline `tools/assinar_windows.ps1`
+  validado com `tools/testar_assinatura.ps1` em cópias de NSIS, MSI, Inno e
+  `gpurar-desktop.exe` usando certificado self-signed temporário (signtool
+  SHA256+timestamp, verificação por `Get-AuthenticodeSignature`, remoção do
+  certificado). Sem certificado de CA no ambiente a release sai sem
+  assinatura; com `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD` o passo
+  [6/7] de `tools/gerar_release.ps1` assina os `.exe`/`.msi`.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

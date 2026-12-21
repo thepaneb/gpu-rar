@@ -2807,3 +2807,41 @@ Data: **2026-12-21**.
   testes ok**.
 - **18 suites Python verdes**; release local regenerada com desktop Tauri
   atualizado (exe + UI embutida + gpurar_cuda.dll 3.991.552 B).
+
+## Fase 6 - Assinatura Authenticode e instaladores Windows
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **Release Windows completa com instaladores** (`tools/gerar_release.ps1`
+  sem `-PularTauri`/`-PularInno`):
+  - Tauri NSIS (`npx --yes @tauri-apps/cli@2.13.1 build --bundles nsis,msi`,
+    usando NSIS 3.13/WixTools 3.14 locais): `gpu-rar_0.2.0_x64-setup.exe`
+    (2,57 MB) e `gpu-rar_0.2.0_x64_en-US.msi` (4,27 MB);
+  - Inno Setup 7.1.1 (`tools/compilar_instalador.ps1 -Tipo desktop`):
+    `gpurar-desktop-setup-0.2.0.exe` (4,38 MB);
+  - alem de wheel, ZIPs desktop/CLI nativa, CHANGELOG.md e SHA256SUMS.txt.
+- **Pipeline Authenticode validado ponta a ponta** com
+  `tools/testar_assinatura.ps1` em copias de **4 tipos de artefato**:
+  instalador NSIS, MSI (WiX), instalador Inno Setup e `gpurar-desktop.exe`.
+  O teste gera certificado self-signed temporario em `CurrentUser\My`,
+  exporta PFX, define `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD`,
+  chama `tools/assinar_windows.ps1` (signtool do Windows SDK, SHA256 +
+  timestamp DigiCert), verifica `Get-AuthenticodeSignature` e remove o
+  certificado. Resultado: `SignerCertificate`/Subject/Thumbprint conferem;
+  `Status=UnknownError` e esperado por ser self-signed fora da raiz confiavel.
+- **Assinatura real**: a release local atual permanece **sem assinatura**
+  porque nao ha certificado de CA no ambiente; basta definir
+  `WINDOWS_CERT_PFX_BASE64` + `WINDOWS_CERT_PASSWORD` (PFX de code signing)
+  no ambiente e rodar `tools/gerar_release.ps1` para `tools/assinar_windows.ps1`
+  assinar todos os `.exe`/`.msi` da pasta de saida. Para confianca SmartScreen
+  e necessario certificado OV/EV emitido por CA confiavel (nao incluido no
+  repositorio).
+- **Validacao**: `testar_assinatura.ps1` ok nos 4 artefatos; `test_hardening.py`
+  ok com a release completa (8 arquivos na pasta de release); 18 suites
+  Python verdes; `cargo test --release` 3 ok.
+- **Limitacoes**: instaladores gerados sem assinatura de CA; MSI/NSIS/Inno
+  nao foram instalados silenciosamente nesta rodada (apenas compilados com
+  sucesso/verificacao do empacotador); portatil Python (`-ComPortatil`) nao
+  foi regenerado.

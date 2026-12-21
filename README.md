@@ -939,6 +939,17 @@ LZP 16, LZVN 25, Huffman 29), deteccao automatica por extensao (`.tar.*`,
 `cargo test --release` 3 ok (roundtrip real via CLI de codec/container/tar/
 untar), `node --check` ok. Release local regenerada.
 
+**Assinatura Authenticode e instaladores Windows (concluido em 2026-12-21)**:
+release completa regenerada com **Tauri NSIS** (`gpu-rar_0.2.0_x64-setup.exe`,
+2,57 MB), **Tauri MSI** (`gpu-rar_0.2.0_x64_en-US.msi`, 4,27 MB) e **Inno Setup**
+(`gpurar-desktop-setup-0.2.0.exe`, 4,38 MB), alem de wheel/ZIPs/CHANGELOG/
+SHA256SUMS. Pipeline Authenticode validado com certificado self-signed
+temporario em copias de NSIS, MSI, Inno e `gpurar-desktop.exe` (signtool
+SHA256 + timestamp, verificacao por `Get-AuthenticodeSignature` e remocao do
+certificado). A release sai sem assinatura por nao haver certificado de CA no
+ambiente; definir `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD` e rodar
+`tools/gerar_release.ps1` assina todos os `.exe`/`.msi`.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |
