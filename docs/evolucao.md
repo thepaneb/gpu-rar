@@ -789,6 +789,27 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   wrapper em `test_produto.py`; demais codecs modernos
   (Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density) seguem CPU-only por serem
   sequenciais em range/entropia/modelo/estado.
+- **Onda CUDA moderna 2 — filtros e CRC em GPU (concluída em 2026-12-21)**:
+  kernels em `native/gpurar_cuda.cu` para delta (CUB `InclusiveSum<uint8_t>`
+  no decode), shuffle4 (tiles em shared memory) e BCJ x86 (compactação de
+  candidatos E8/E9 com CUB scan + seleção gulosa no host + kernel de
+  transformação), além de CRC32 (zlib) e CRC64 (CRC-64/XZ) paralelos por
+  segmentos de 512 B com combinação GF(2) (matriz fixa + combine na cauda).
+  API C `gpurar_cuda_filtro_gpu`/`gpurar_cuda_crc32_gpu`/
+  `gpurar_cuda_crc64_gpu`; hooks por `GPURAR_CUDA_BUILD` em
+  `codec_aplicar_filtro_otimizado`/`reverter` (codecs modernos, >=256 KiB),
+  `gpurar_xz_digest` (CRC32/CRC64 >=256 KiB) e `crc32_buf` (CRC32 >=256 KiB,
+  chunks `.gpurar` grandes/API `crc32`). SHA-256 fica no CPU (sequencial).
+  Benchmark 4 MiB: delta 1474→1585 MiB/s, BCJ 1325→1558, shuffle 1995→1618
+  (CPU mais rápido em buffer host); CRC32 541→2500-4630 MiB/s (4,5-8,6x),
+  CRC64 548→2926 (5,3x); `.gpurar` LZVN chunk 1 MiB descomprime a
+  405-413 MiB/s com CRC32 GPU (CPU 311 na mesma rodada). Testes novos em
+  `test_codecs_modern.py` (filtros + CRC32/CRC64 vs referências) e
+  `test_produto.py` (wrapper CUDA com Zstd filtros, xz CRC64/LZMA2 + stdlib
+  `lzma`, xz+BCJ, `.gpurar` 1 MiB); 18 suítes verdes. Limitações: filtros
+  em host limitados por H2D/D2H (só com CUDA opt-in); BCJ cai no CPU acima
+  de ~12,5% de candidatos; entradas >2 GiB (filtro) / >4 GiB (CRC) caem no
+  CPU.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

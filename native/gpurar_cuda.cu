@@ -2332,6 +2332,528 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
     g_ultimo_gpu = algum_gpu;
     return true;
 }
+// ---------------------------------------------------------------------------
+// Filtros reversiveis e checksums em CUDA (delta/BCJ/shuffle4, CRC32/CRC64)
+// ---------------------------------------------------------------------------
+__global__ void k_filtro_delta_enc(const uint8_t* __restrict__ in,
+                                   uint8_t* __restrict__ out, uint32_t n) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    out[i] = (i == 0) ? in[0] : (uint8_t)(in[i] - in[i - 1]);
+}
+
+__global__ void k_filtro_shuffle4_enc(const uint8_t* __restrict__ in,
+                                      uint8_t* __restrict__ out, uint32_t q) {
+    __shared__ uint8_t sm[256 * 5];
+    uint32_t g0 = blockIdx.x * 256u;
+    if (g0 >= q) return;
+    uint32_t rem = q - g0;
+    if (rem > 256u) rem = 256u;
+    for (uint32_t k = threadIdx.x; k < rem * 4u; k += blockDim.x) {
+        uint32_t g = k >> 2, lane = k & 3u;
+        sm[g * 5u + lane] = in[(size_t)(g0 + g) * 4u + lane];
+    }
+    __syncthreads();
+    uint32_t tid = threadIdx.x;
+    if (tid < rem) {
+        for (uint32_t lane = 0; lane < 4u; ++lane)
+            out[(size_t)lane * q + g0 + tid] = sm[tid * 5u + lane];
+    }
+}
+
+__global__ void k_filtro_shuffle4_dec(const uint8_t* __restrict__ in,
+                                      uint8_t* __restrict__ out, uint32_t q) {
+    __shared__ uint8_t sm[4 * 256];
+    uint32_t g0 = blockIdx.x * 256u;
+    if (g0 >= q) return;
+    uint32_t rem = q - g0;
+    if (rem > 256u) rem = 256u;
+    for (uint32_t lane = 0; lane < 4u; ++lane)
+        for (uint32_t t = threadIdx.x; t < rem; t += blockDim.x)
+            sm[lane * 256u + t] = in[(size_t)lane * q + g0 + t];
+    __syncthreads();
+    uint32_t total = rem * 4u;
+    for (uint32_t o = threadIdx.x; o < total; o += blockDim.x) {
+        uint32_t g = o >> 2, lane = o & 3u;
+        out[(size_t)(g0 + g) * 4u + lane] = sm[lane * 256u + g];
+    }
+}
+
+__device__ __forceinline__ bool dev_bcj_cand(const uint8_t* in, uint32_t n, uint32_t i) {
+    return ((uint64_t)i + 5ull <= (uint64_t)n) && (in[i] == 0xE8u || in[i] == 0xE9u);
+}
+
+__global__ void k_bcj_count(const uint8_t* __restrict__ in, uint32_t n,
+                            uint32_t* __restrict__ counts) {
+    uint32_t tid = threadIdx.x;
+    uint32_t b = blockIdx.x;
+    uint32_t i = b * 256u + tid;
+    bool cand = dev_bcj_cand(in, n, i);
+    unsigned mask = __ballot_sync(0xFFFFFFFFu, cand);
+    __shared__ uint32_t wc[8];
+    if ((tid & 31u) == 0) wc[tid >> 5] = (uint32_t)__popc(mask);
+    __syncthreads();
+    if (tid == 0) {
+        uint32_t s = 0;
+        for (int k = 0; k < 8; ++k) s += wc[k];
+        counts[b] = s;
+    }
+}
+
+__global__ void k_bcj_scatter(const uint8_t* __restrict__ in, uint32_t n,
+                              const uint32_t* __restrict__ incl_offsets,
+                              uint32_t* __restrict__ cand_pos) {
+    uint32_t tid = threadIdx.x;
+    uint32_t b = blockIdx.x;
+    uint32_t i = b * 256u + tid;
+    bool cand = dev_bcj_cand(in, n, i);
+    unsigned mask = __ballot_sync(0xFFFFFFFFu, cand);
+    uint32_t lane = tid & 31u, warp = tid >> 5;
+    __shared__ uint32_t wc[8], wp[8];
+    if (lane == 0) wc[warp] = (uint32_t)__popc(mask);
+    __syncthreads();
+    if (tid == 0) {
+        uint32_t s = 0;
+        for (int k = 0; k < 8; ++k) { wp[k] = s; s += wc[k]; }
+    }
+    __syncthreads();
+    if (cand) {
+        uint32_t base = (b == 0) ? 0u : incl_offsets[b - 1];
+        uint32_t rank = wp[warp] + (uint32_t)__popc(mask & ((1u << lane) - 1u));
+        cand_pos[base + rank] = i;
+    }
+}
+
+__global__ void k_bcj_apply(const uint8_t* __restrict__ in, uint8_t* __restrict__ out,
+                            const uint32_t* __restrict__ pos, uint32_t cnt, int reverter) {
+    uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= cnt) return;
+    uint32_t i = pos[idx];
+    uint32_t rel = (uint32_t)in[i + 1] | ((uint32_t)in[i + 2] << 8) |
+                   ((uint32_t)in[i + 3] << 16) | ((uint32_t)in[i + 4] << 24);
+    uint32_t val = reverter ? (rel - (i + 5u)) : (rel + (i + 5u));
+    out[i + 1] = (uint8_t)val;
+    out[i + 2] = (uint8_t)(val >> 8);
+    out[i + 3] = (uint8_t)(val >> 16);
+    out[i + 4] = (uint8_t)(val >> 24);
+}
+
+__global__ void k_crc32_segments(const uint8_t* __restrict__ data, uint32_t nseg,
+                                 uint32_t* __restrict__ crcs) {
+    __shared__ uint32_t tab[256];
+    uint32_t tid = threadIdx.x;
+    if (tid < 256u) {
+        uint32_t c = tid;
+        for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        tab[tid] = c;
+    }
+    __syncthreads();
+    uint32_t idx = blockIdx.x * blockDim.x + tid;
+    if (idx >= nseg) return;
+    uint64_t start = (uint64_t)idx * 512ull;
+    uint32_t c = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < 512u; ++i)
+        c = tab[(c ^ data[start + i]) & 0xFFu] ^ (c >> 8);
+    crcs[idx] = c ^ 0xFFFFFFFFu;
+}
+
+__global__ void k_crc64_segments(const uint8_t* __restrict__ data, uint32_t nseg,
+                                 uint64_t* __restrict__ crcs) {
+    __shared__ uint64_t tab[256];
+    uint32_t tid = threadIdx.x;
+    if (tid < 256u) {
+        uint64_t c = tid;
+        for (int k = 0; k < 8; ++k)
+            c = (c & 1ull) ? (0xC96C5795D7870F42ull ^ (c >> 1)) : (c >> 1);
+        tab[tid] = c;
+    }
+    __syncthreads();
+    uint32_t idx = blockIdx.x * blockDim.x + tid;
+    if (idx >= nseg) return;
+    uint64_t start = (uint64_t)idx * 512ull;
+    uint64_t c = ~0ull;
+    for (uint32_t i = 0; i < 512u; ++i)
+        c = tab[(c ^ data[start + i]) & 0xFFull] ^ (c >> 8);
+    crcs[idx] = c ^ ~0ull;
+}
+
+struct Crc32TabLocal {
+    uint32_t t[256];
+    Crc32TabLocal() {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint32_t c = i;
+            for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+            t[i] = c;
+        }
+    }
+};
+struct Crc64TabLocal {
+    uint64_t t[256];
+    Crc64TabLocal() {
+        for (uint32_t i = 0; i < 256; ++i) {
+            uint64_t c = i;
+            for (int k = 0; k < 8; ++k)
+                c = (c & 1ull) ? (0xC96C5795D7870F42ull ^ (c >> 1)) : (c >> 1);
+            t[i] = c;
+        }
+    }
+};
+
+static uint32_t crc32_cpu_bytes(const uint8_t* d, size_t n) {
+    static const Crc32TabLocal tab;
+    uint32_t c = 0xFFFFFFFFu;
+    for (size_t i = 0; i < n; ++i) c = tab.t[(c ^ d[i]) & 0xFFu] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+static uint64_t crc64_cpu_bytes(const uint8_t* d, size_t n) {
+    static const Crc64TabLocal tab;
+    uint64_t c = ~0ull;
+    for (size_t i = 0; i < n; ++i) c = tab.t[(c ^ d[i]) & 0xFFull] ^ (c >> 8);
+    return c ^ ~0ull;
+}
+
+template <int W>
+static inline uint64_t gf2_times_w(const uint64_t* mat, uint64_t vec) {
+    uint64_t sum = 0;
+    int i = 0;
+    while (vec && i < W) {
+        if (vec & 1ull) sum ^= mat[i];
+        vec >>= 1;
+        ++i;
+    }
+    return sum;
+}
+static void gf2_square32(uint32_t* sq, const uint32_t* m) {
+    for (int i = 0; i < 32; ++i) {
+        uint32_t v = m[i], sum = 0;
+        int k = 0;
+        while (v && k < 32) {
+            if (v & 1u) sum ^= m[k];
+            v >>= 1;
+            ++k;
+        }
+        sq[i] = sum;
+    }
+}
+static void gf2_square64(uint64_t* sq, const uint64_t* m) {
+    for (int i = 0; i < 64; ++i) sq[i] = gf2_times_w<64>(m, m[i]);
+}
+static uint32_t gf2_times32(const uint32_t* m, uint32_t v) {
+    uint32_t sum = 0;
+    int i = 0;
+    while (v && i < 32) {
+        if (v & 1u) sum ^= m[i];
+        v >>= 1;
+        ++i;
+    }
+    return sum;
+}
+
+struct Crc32Mat512 {
+    uint32_t m[32];
+    Crc32Mat512() {
+        uint32_t cur[32], nxt[32];
+        cur[0] = 0xEDB88320u;
+        uint32_t row = 1;
+        for (int i = 1; i < 32; ++i) { cur[i] = row; row <<= 1; }
+        for (int k = 0; k < 12; ++k) { gf2_square32(nxt, cur); std::memcpy(cur, nxt, sizeof(cur)); }
+        std::memcpy(m, cur, sizeof(m));
+    }
+};
+struct Crc64Mat512 {
+    uint64_t m[64];
+    Crc64Mat512() {
+        uint64_t cur[64], nxt[64];
+        cur[0] = 0xC96C5795D7870F42ull;
+        uint64_t row = 1;
+        for (int i = 1; i < 64; ++i) { cur[i] = row; row <<= 1; }
+        for (int k = 0; k < 12; ++k) { gf2_square64(nxt, cur); std::memcpy(cur, nxt, sizeof(cur)); }
+        std::memcpy(m, cur, sizeof(m));
+    }
+};
+
+static uint32_t crc32_combine_generic(uint32_t crc1, uint32_t crc2, uint64_t len2) {
+    if (len2 == 0) return crc1;
+    uint32_t odd[32], even[32];
+    odd[0] = 0xEDB88320u;
+    uint32_t row = 1;
+    for (int i = 1; i < 32; ++i) { odd[i] = row; row <<= 1; }
+    gf2_square32(even, odd);
+    gf2_square32(odd, even);
+    do {
+        gf2_square32(even, odd);
+        if (len2 & 1ull) crc1 = gf2_times32(even, crc1);
+        len2 >>= 1;
+        if (len2 == 0) break;
+        gf2_square32(odd, even);
+        if (len2 & 1ull) crc1 = gf2_times32(odd, crc1);
+        len2 >>= 1;
+    } while (len2 != 0);
+    return crc1 ^ crc2;
+}
+
+static uint64_t crc64_combine_generic(uint64_t crc1, uint64_t crc2, uint64_t len2) {
+    if (len2 == 0) return crc1;
+    uint64_t odd[64], even[64];
+    odd[0] = 0xC96C5795D7870F42ull;
+    uint64_t row = 1;
+    for (int i = 1; i < 64; ++i) { odd[i] = row; row <<= 1; }
+    gf2_square64(even, odd);
+    gf2_square64(odd, even);
+    do {
+        gf2_square64(even, odd);
+        if (len2 & 1ull) crc1 = gf2_times_w<64>(even, crc1);
+        len2 >>= 1;
+        if (len2 == 0) break;
+        gf2_square64(odd, even);
+        if (len2 & 1ull) crc1 = gf2_times_w<64>(odd, crc1);
+        len2 >>= 1;
+    } while (len2 != 0);
+    return crc1 ^ crc2;
+}
+
+struct FiltroDev {
+    uint8_t *in = nullptr, *out = nullptr;
+    size_t cap_in = 0, cap_out = 0;
+    void* tmp = nullptr;
+    size_t cap_tmp = 0;
+    uint32_t *counts = nullptr, *offsets = nullptr, *cand = nullptr, *sel = nullptr;
+    size_t cap_counts = 0, cap_offsets = 0, cap_cand = 0, cap_sel = 0;
+    uint8_t* crc_in = nullptr;
+    size_t cap_crc_in = 0;
+    uint32_t* crc32r = nullptr;
+    size_t cap_crc32r = 0;
+    uint64_t* crc64r = nullptr;
+    size_t cap_crc64r = 0;
+};
+static FiltroDev g_fd;
+
+static bool grow_dev(void** p, size_t& cap, size_t need) {
+    if (need == 0) need = 1;
+    if (*p && need <= cap) return true;
+    if (*p) {
+        cudaFree(*p);
+        *p = nullptr;
+        cap = 0;
+    }
+    if (cudaMalloc(p, need) != cudaSuccess) {
+        cudaGetLastError();
+        *p = nullptr;
+        cap = 0;
+        return false;
+    }
+    cap = need;
+    return true;
+}
+
+static bool bcj_gpu_host(bool reverter, uint32_t n) {
+    if (n < 5u) {
+        if (cudaMemcpyAsync(g_fd.out, g_fd.in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        return true;
+    }
+    if (n > 0xFFFFFFFFu - 256u) return false;
+    uint32_t nblocks = (n + 255u) / 256u;
+    if (nblocks > 0x7FFFFFFFu) return false;
+    if (!grow_dev((void**)&g_fd.counts, g_fd.cap_counts, (size_t)nblocks * sizeof(uint32_t)))
+        return false;
+    if (!grow_dev((void**)&g_fd.offsets, g_fd.cap_offsets, (size_t)nblocks * sizeof(uint32_t)))
+        return false;
+    k_bcj_count<<<nblocks, 256>>>(g_fd.in, n, g_fd.counts);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    size_t tmp_bytes = 0;
+    if (cub::DeviceScan::InclusiveSum(nullptr, tmp_bytes, g_fd.counts, g_fd.offsets,
+                                      (int)nblocks, 0) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    if (!grow_dev(&g_fd.tmp, g_fd.cap_tmp, tmp_bytes ? tmp_bytes : 1)) return false;
+    if (cub::DeviceScan::InclusiveSum(g_fd.tmp, tmp_bytes, g_fd.counts, g_fd.offsets,
+                                      (int)nblocks, 0) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    uint32_t total = 0;
+    if (cudaMemcpy(&total, g_fd.offsets + (nblocks - 1u), sizeof(uint32_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    if (total == 0) {
+        if (cudaMemcpyAsync(g_fd.out, g_fd.in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        return true;
+    }
+    if (total > n / 8u + 64u) return false;  // patologico: cai no CPU
+    if (!grow_dev((void**)&g_fd.cand, g_fd.cap_cand, (size_t)total * sizeof(uint32_t)))
+        return false;
+    k_bcj_scatter<<<nblocks, 256>>>(g_fd.in, n, g_fd.offsets, g_fd.cand);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    std::vector<uint32_t> h_cand(total);
+    if (cudaMemcpy(h_cand.data(), g_fd.cand, (size_t)total * sizeof(uint32_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    std::vector<uint32_t> h_sel;
+    h_sel.reserve(total / 2u + 1u);
+    uint64_t next = 0;
+    for (uint32_t k = 0; k < total; ++k) {
+        uint32_t p = h_cand[k];
+        if ((uint64_t)p >= next) {
+            h_sel.push_back(p);
+            next = (uint64_t)p + 5ull;
+        }
+    }
+    if (h_sel.empty()) {
+        if (cudaMemcpyAsync(g_fd.out, g_fd.in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        return true;
+    }
+    uint32_t nsel = (uint32_t)h_sel.size();
+    if (!grow_dev((void**)&g_fd.sel, g_fd.cap_sel, (size_t)nsel * sizeof(uint32_t)))
+        return false;
+    if (cudaMemcpy(g_fd.sel, h_sel.data(), (size_t)nsel * sizeof(uint32_t),
+                   cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    if (cudaMemcpyAsync(g_fd.out, g_fd.in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    uint32_t blocks = (nsel + 255u) / 256u;
+    k_bcj_apply<<<blocks, 256>>>(g_fd.in, g_fd.out, g_fd.sel, nsel, reverter ? 1 : 0);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    return true;
+}
+
+bool filtro_gpu_host(int filtro, bool reverter, const uint8_t* in, uint8_t* out, size_t n) {
+    if (!in || !out || n == 0 || n > 0x7FFFFFFFull) return false;
+    if (filtro < 1 || filtro > 3) return false;
+    if (!grow_dev((void**)&g_fd.in, g_fd.cap_in, n)) return false;
+    if (!grow_dev((void**)&g_fd.out, g_fd.cap_out, n)) return false;
+    if (cudaMemcpy(g_fd.in, in, n, cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    uint32_t nn = (uint32_t)n;
+    bool ok = false;
+    if (filtro == 1) {
+        if (!reverter) {
+            uint32_t blocks = (nn + 255u) / 256u;
+            k_filtro_delta_enc<<<blocks, 256>>>(g_fd.in, g_fd.out, nn);
+            ok = cudaGetLastError() == cudaSuccess;
+        } else {
+            size_t bytes = 0;
+            cudaError_t e = cub::DeviceScan::InclusiveSum(nullptr, bytes, g_fd.in, g_fd.out,
+                                                          (int)nn, 0);
+            if (e == cudaSuccess && grow_dev(&g_fd.tmp, g_fd.cap_tmp, bytes ? bytes : 1)) {
+                e = cub::DeviceScan::InclusiveSum(g_fd.tmp, bytes, g_fd.in, g_fd.out, (int)nn, 0);
+                ok = e == cudaSuccess;
+            }
+            if (!ok) cudaGetLastError();
+        }
+    } else if (filtro == 2) {
+        ok = bcj_gpu_host(reverter, nn);
+    } else {
+        uint32_t q = nn / 4u, r = nn % 4u;
+        if (q > 0) {
+            uint32_t blocks = (q + 255u) / 256u;
+            if (!reverter)
+                k_filtro_shuffle4_enc<<<blocks, 256>>>(g_fd.in, g_fd.out, q);
+            else
+                k_filtro_shuffle4_dec<<<blocks, 256>>>(g_fd.in, g_fd.out, q);
+            ok = cudaGetLastError() == cudaSuccess;
+            if (ok && r > 0 &&
+                cudaMemcpyAsync(g_fd.out + (size_t)4u * q, g_fd.in + (size_t)4u * q, r,
+                                cudaMemcpyDeviceToDevice) != cudaSuccess) {
+                cudaGetLastError();
+                ok = false;
+            }
+        } else {
+            ok = cudaMemcpyAsync(g_fd.out, g_fd.in, r, cudaMemcpyDeviceToDevice) == cudaSuccess;
+            if (!ok) cudaGetLastError();
+        }
+    }
+    if (!ok) return false;
+    if (cudaMemcpy(out, g_fd.out, n, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    return true;
+}
+
+bool crc32_gpu_host(const uint8_t* in, size_t n, uint32_t& out) {
+    if (!in || n < 512 || n > 0xFFFFFFFFull) return false;
+    uint32_t nseg = (uint32_t)(n / 512u);
+    if (nseg == 0 || nseg > 0x7FFFFFFFu) return false;
+    if (!grow_dev((void**)&g_fd.crc_in, g_fd.cap_crc_in, n)) return false;
+    if (!grow_dev((void**)&g_fd.crc32r, g_fd.cap_crc32r, (size_t)nseg * sizeof(uint32_t)))
+        return false;
+    if (cudaMemcpy(g_fd.crc_in, in, n, cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    uint32_t blocks = (nseg + 255u) / 256u;
+    k_crc32_segments<<<blocks, 256>>>(g_fd.crc_in, nseg, g_fd.crc32r);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    std::vector<uint32_t> segs(nseg);
+    if (cudaMemcpy(segs.data(), g_fd.crc32r, (size_t)nseg * sizeof(uint32_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    static const Crc32Mat512 mat;
+    uint32_t acc = 0;
+    for (uint32_t i = 0; i < nseg; ++i) acc = gf2_times32(mat.m, acc) ^ segs[i];
+    size_t tail = n - (size_t)nseg * 512u;
+    if (tail) {
+        uint32_t tc = crc32_cpu_bytes(in + (size_t)nseg * 512u, tail);
+        acc = crc32_combine_generic(acc, tc, tail);
+    }
+    out = acc;
+    return true;
+}
+
+bool crc64_gpu_host(const uint8_t* in, size_t n, uint64_t& out) {
+    if (!in || n < 512 || n > 0xFFFFFFFFull) return false;
+    uint32_t nseg = (uint32_t)(n / 512u);
+    if (nseg == 0 || nseg > 0x7FFFFFFFu) return false;
+    if (!grow_dev((void**)&g_fd.crc_in, g_fd.cap_crc_in, n)) return false;
+    if (!grow_dev((void**)&g_fd.crc64r, g_fd.cap_crc64r, (size_t)nseg * sizeof(uint64_t)))
+        return false;
+    if (cudaMemcpy(g_fd.crc_in, in, n, cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    uint32_t blocks = (nseg + 255u) / 256u;
+    k_crc64_segments<<<blocks, 256>>>(g_fd.crc_in, nseg, g_fd.crc64r);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    std::vector<uint64_t> segs(nseg);
+    if (cudaMemcpy(segs.data(), g_fd.crc64r, (size_t)nseg * sizeof(uint64_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    static const Crc64Mat512 mat;
+    uint64_t acc = 0;
+    for (uint32_t i = 0; i < nseg; ++i) acc = gf2_times_w<64>(mat.m, acc) ^ segs[i];
+    size_t tail = n - (size_t)nseg * 512u;
+    if (tail) {
+        uint64_t tc = crc64_cpu_bytes(in + (size_t)nseg * 512u, tail);
+        acc = crc64_combine_generic(acc, tc, tail);
+    }
+    out = acc;
+    return true;
+}
+
 }  // namespace gpurar_gpu
 
 // ---------------------------------------------------------------------------
@@ -3042,5 +3564,74 @@ GPURAR_EXPORT const char* gpurar_cuda_nome() {
 }
 
 GPURAR_EXPORT const char* gpurar_cuda_ultimo_motor() { return g_ultimo_gpu ? "gpu" : "cpu"; }
+
+GPURAR_EXPORT int gpurar_cuda_filtro_gpu(int32_t filtro, int32_t reverter, const uint8_t* in,
+                                         uint64_t n, uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (n > 0xFFFFFFFFull) throw std::runtime_error("entrada grande demais para filtro CUDA");
+        static const uint8_t vazio = 0;
+        const uint8_t* src = n ? in : &vazio;
+        std::vector<uint8_t> res((size_t)n);
+        if (n > 0) {
+            bool ok = gpurar_gpu::filtro_gpu_host((int)filtro, reverter != 0, src, res.data(),
+                                                  (size_t)n);
+            if (!ok) {
+                if (reverter)
+                    codec_reverter_filtro((int)filtro, src, res.data(), (size_t)n);
+                else
+                    codec_aplicar_filtro((int)filtro, src, res.data(), (size_t)n);
+            }
+        }
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int gpurar_cuda_crc32_gpu(const uint8_t* in, uint64_t n, uint32_t* out_crc) {
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (!out_crc) throw std::runtime_error("saida nula");
+        if (n > 0xFFFFFFFFull) throw std::runtime_error("entrada grande demais para CRC32 CUDA");
+        uint32_t r = 0;
+        if (n > 0 && !gpurar_gpu::crc32_gpu_host(in, (size_t)n, r))
+            r = gpurar_gpu::crc32_cpu_bytes(in, (size_t)n);
+        *out_crc = r;
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int gpurar_cuda_crc64_gpu(const uint8_t* in, uint64_t n, uint64_t* out_crc) {
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (!out_crc) throw std::runtime_error("saida nula");
+        if (n > 0xFFFFFFFFull) throw std::runtime_error("entrada grande demais para CRC64 CUDA");
+        uint64_t r = 0;
+        if (n > 0 && !gpurar_gpu::crc64_gpu_host(in, (size_t)n, r))
+            r = gpurar_gpu::crc64_cpu_bytes(in, (size_t)n);
+        *out_crc = r;
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
 
 }  // extern "C"

@@ -435,6 +435,21 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   ZPAQ/Density) permanecem CPU-only por serem sequenciais em range/entropia/
   modelo/estado; aceleram apenas por chunks/workers em CPU.
 
+- **Onda CUDA moderna 2 - filtros e CRC em GPU (concluída em 2026-12-21)**:
+  kernels CUDA para delta (CUB `InclusiveSum<uint8_t>` no decode), shuffle4
+  (tiles em shared), BCJ x86 (compactação de candidatos E8/E9 + CUB scan +
+  seleção gulosa + kernel de transformação) e CRC32/CRC64 (segmentos de
+  512 B em shared + combinação GF(2)). API C `gpurar_cuda_filtro_gpu`,
+  `gpurar_cuda_crc32_gpu`, `gpurar_cuda_crc64_gpu`; hooks em builds CUDA
+  para filtros de codecs modernos (>=256 KiB), `gpurar_xz_digest`
+  (CRC32/CRC64) e `crc32_buf` (chunks `.gpurar` grandes). Benchmark 4 MiB:
+  delta/BCJ 1,05-1,18x mais rápidos, shuffle ~0,72-0,81x (H2D/D2H domina),
+  CRC32 4,5-8,6x e CRC64 5,3x mais rápidos. Testes CUDA em
+  `test_codecs_modern.py` e `test_produto.py` (Zstd filtros, xz/LZMA2 CRC64
+  vs stdlib `lzma`, `.gpurar` chunk 1 MiB). Limitações: SHA-256 segue CPU
+  (sequencial); filtros só com CUDA opt-in; BCJ cai no CPU com >~12,5% de
+  bytes E8/E9.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -772,8 +787,15 @@ CPU em 32 KiB/64 KiB/1 MiB; descompressão GPU fica ~10-20% atrás do CPU;
 stream ~5-9% maior em chunks pequenos. Escolha guiada por viabilidade: LZVN
 é LZ simples e paralelizável; Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density têm
 estágios sequenciais dominantes (FSE/range/modelo) e permanecem CPU-only,
-sem promessa de aceleração GPU. Próximo passo possível: kernels de
-filtros/CRC em GPU ou avaliar 7z/CAB (Faixa B).
+sem promessa de aceleração GPU.
+
+**Onda CUDA moderna 2 (filtros e CRC em GPU)** concluída em 2026-12-21:
+filtros delta/shuffle4/BCJ x86 e CRC32/CRC64 em kernels CUDA com hooks nos
+codecs modernos (filtros >=256 KiB) e em xz/LZMA2/CRC32 de chunks `.gpurar`.
+CRC32/CRC64 têm ganho de 4,5-8,6x/5,3x; delta/BCJ leve ganho e shuffle mais
+lento em buffer host por causa de H2D/D2H (ficam atrás de opt-in CUDA);
+SHA-256 permanece CPU por ser sequencial. Próximo passo possível: revisar a
+entrega ou avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

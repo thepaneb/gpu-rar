@@ -271,11 +271,21 @@ static size_t gpurar_xz_check_size(int chk) {
 
 static void gpurar_xz_digest(int chk, const uint8_t* data, size_t n, uint8_t* out) {
     if (chk == 1) {
-        uint32_t crc = CrcCalc(data, n);
+        uint32_t crc = 0;
+        bool ok = false;
+#ifdef GPURAR_CUDA_BUILD
+        if (n >= (256u << 10)) ok = gpurar_gpu::crc32_gpu_host(data, n, crc);
+#endif
+        if (!ok) crc = CrcCalc(data, n);
         out[0] = (uint8_t)crc; out[1] = (uint8_t)(crc >> 8);
         out[2] = (uint8_t)(crc >> 16); out[3] = (uint8_t)(crc >> 24);
     } else if (chk == 4) {
-        uint64_t crc = CRC64_GET_DIGEST(Crc64Update(CRC64_INIT_VAL, data, n));
+        uint64_t crc = 0;
+        bool ok = false;
+#ifdef GPURAR_CUDA_BUILD
+        if (n >= (256u << 10)) ok = gpurar_gpu::crc64_gpu_host(data, n, crc);
+#endif
+        if (!ok) crc = CRC64_GET_DIGEST(Crc64Update(CRC64_INIT_VAL, data, n));
         for (int i = 0; i < 8; ++i) out[i] = (uint8_t)(crc >> (8 * i));
     } else if (chk == 10) {
         CSha256 sha;

@@ -123,6 +123,9 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
                              const std::vector<size_t>& lens,
                              const std::vector<uint64_t>& expected,
                              std::vector<std::vector<uint8_t>>& outs);
+bool filtro_gpu_host(int filtro, bool reverter, const uint8_t* in, uint8_t* out, size_t n);
+bool crc32_gpu_host(const uint8_t* in, size_t n, uint32_t& out);
+bool crc64_gpu_host(const uint8_t* in, size_t n, uint64_t& out);
 }  // namespace gpurar_gpu
 #endif
 
@@ -214,6 +217,12 @@ struct CrcTab {
 };
 
 uint32_t crc32_buf(const uint8_t* d, size_t n) {
+#ifdef GPURAR_CUDA_BUILD
+    if (n >= (256u << 10)) {
+        uint32_t r = 0;
+        if (gpurar_gpu::crc32_gpu_host(d, n, r)) return r;
+    }
+#endif
     static const CrcTab tab;
     uint32_t c = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; ++i) c = tab.t[(c ^ d[i]) & 0xFF] ^ (c >> 8);

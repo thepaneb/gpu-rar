@@ -222,6 +222,26 @@ void codec_reverter_filtro(int filtro, const uint8_t* in, uint8_t* out, size_t n
     }
 }
 
+// Versoes usadas pelo payload generico (codecs modernos): em builds CUDA,
+// filtros de buffers grandes rodam nos kernels da GPU quando disponiveis.
+void codec_aplicar_filtro_otimizado(int filtro, const uint8_t* in, uint8_t* out, size_t n) {
+#ifdef GPURAR_CUDA_BUILD
+    if (n >= (256u << 10) && filtro >= 1 && filtro <= 3 &&
+        gpurar_gpu::filtro_gpu_host(filtro, false, in, out, n))
+        return;
+#endif
+    codec_aplicar_filtro(filtro, in, out, n);
+}
+
+void codec_reverter_filtro_otimizado(int filtro, const uint8_t* in, uint8_t* out, size_t n) {
+#ifdef GPURAR_CUDA_BUILD
+    if (n >= (256u << 10) && filtro >= 1 && filtro <= 3 &&
+        gpurar_gpu::filtro_gpu_host(filtro, true, in, out, n))
+        return;
+#endif
+    codec_reverter_filtro(filtro, in, out, n);
+}
+
 // ---------------------------------------------------------------------------
 // 12 - RLE (PackBits): h 0..127 = h+1 literais; h 129..255 = (257-h) copias
 // do proximo byte (2..128); h=128 = no-op.
@@ -1186,7 +1206,7 @@ std::vector<uint8_t> codec_encode_payload(int id, const uint8_t* in, size_t n, i
     const uint8_t* src = in;
     if (filtro != GPURAR_FILTRO_NENHUM && n > 0) {
         filtrado.resize(n);
-        codec_aplicar_filtro(filtro, in, filtrado.data(), n);
+        codec_aplicar_filtro_otimizado(filtro, in, filtrado.data(), n);
         src = filtrado.data();
     }
     std::vector<uint8_t> corpo = codec_encode_body(id, src, n, nivel);
@@ -1212,6 +1232,6 @@ std::vector<uint8_t> codec_decode_payload(int id, const uint8_t* p, size_t len,
         throw std::runtime_error("tamanho decodificado nao confere");
     if (m.filtro == GPURAR_FILTRO_NENHUM) return dec;
     std::vector<uint8_t> out(dec.size());
-    codec_reverter_filtro(m.filtro, dec.data(), out.data(), dec.size());
+    codec_reverter_filtro_otimizado(m.filtro, dec.data(), out.data(), dec.size());
     return out;
 }

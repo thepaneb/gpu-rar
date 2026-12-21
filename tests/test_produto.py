@@ -23,6 +23,7 @@ import contextlib
 import ctypes
 import io
 import json
+import lzma
 import sys
 import tempfile
 import threading
@@ -176,6 +177,53 @@ def main() -> int:
             ok_cu = False
             print(f"    wrapper usar_cuda=True: {e}")
         checa(ok_cu, "wrapper codecs usar_cuda=True (LZVN em lote) CPU/CUDA roundtrip")
+        # filtros e CRC na GPU para codecs modernos (buffers >= 256 KiB)
+        dados_f = (b"gpu-rar filtros e CRC na GPU: delta, BCJ x86, shuffle4; Zstd, LZMA2/xz; "
+                   b"texto repetitivo e estruturado. " * 4000)
+        dados_f = (dados_f + bytes(range(256)) * 800 +
+                   b"\x90\xE8\x10\x00\x00\x00\xE9\xF0\xFF\xFF\xFF\x90" * 1200)[:320000]
+        try:
+            ok_filtros = True
+            for f in (0, 1, 2, 3):
+                p_cpu = codecs.comprimir_payload(17, dados_f, nivel=3, filtro=f,
+                                                 usar_cuda=False)
+                p_gpu = codecs.comprimir_payload(17, dados_f, nivel=3, filtro=f,
+                                                 usar_cuda=True)
+                d_gpu = codecs.descomprimir_payload(17, p_gpu, max_out=len(dados_f),
+                                                    usar_cuda=True)
+                if p_cpu != p_gpu or d_gpu != dados_f:
+                    ok_filtros = False
+                    break
+            checa(ok_filtros, "wrapper CUDA: Zstd + filtros delta/BCJ/shuffle = CPU "
+                              "(bytes identicos e roundtrip)")
+            p20_cpu = codecs.comprimir_payload(20, dados_f, nivel=6, filtro=0,
+                                               usar_cuda=False)
+            p20_gpu = codecs.comprimir_payload(20, dados_f, nivel=6, filtro=0,
+                                               usar_cuda=True)
+            d20_gpu = codecs.descomprimir_payload(20, p20_gpu, max_out=len(dados_f),
+                                                  usar_cuda=True)
+            d20_cpu = codecs.descomprimir_payload(20, p20_cpu, max_out=len(dados_f),
+                                                  usar_cuda=False)
+            checa(p20_cpu == p20_gpu and d20_gpu == dados_f and d20_cpu == dados_f and
+                  lzma.decompress(p20_gpu[16:]) == dados_f,
+                  "wrapper CUDA: xz/LZMA2 CRC64 GPU == CPU e stdlib lzma decodifica")
+            p20_f_cpu = codecs.comprimir_payload(20, dados_f, nivel=6, filtro=2,
+                                                 usar_cuda=False)
+            p20_f_gpu = codecs.comprimir_payload(20, dados_f, nivel=6, filtro=2,
+                                                 usar_cuda=True)
+            checa(p20_f_cpu == p20_f_gpu and
+                  codecs.descomprimir_payload(20, p20_f_gpu, max_out=len(dados_f),
+                                              usar_cuda=True) == dados_f,
+                  "wrapper CUDA: xz/LZMA2 + filtro BCJ (GPU) == CPU")
+            # .gpurar chunk 1 MiB: CRC32 de chunks >= 256 KiB via GPU
+            b_g = codecs.comprimir_gpurar(dados_f, 1 << 20, algoritmo=25,
+                                          usar_cuda=True)
+            checa(codecs.descomprimir_gpurar(b_g, usar_cuda=True) == dados_f and
+                  codecs.descomprimir_gpurar(b_g) == dados_f,
+                  "wrapper CUDA: .gpurar LZVN chunk 1 MiB com CRC32 GPU roundtrip")
+        except Exception as e:  # noqa: BLE001
+            print(f"    wrapper CUDA filtros/CRC: {e}")
+            checa(False, "wrapper CUDA: filtros e CRC32/CRC64 em codecs modernos")
     else:
         print("  OK  wrapper usar_cuda=True pulado (gpurar_cuda/device ausente)")
 

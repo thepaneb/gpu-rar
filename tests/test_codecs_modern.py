@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -515,6 +516,48 @@ def main() -> int:
                 cudalib.gpurar_cuda_free(p)
                 return out
 
+            cudalib.gpurar_cuda_filtro_gpu.argtypes = [
+                ctypes.c_int32, ctypes.c_int32, ctypes.c_char_p, ctypes.c_uint64,
+                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64),
+            ]
+            cudalib.gpurar_cuda_filtro_gpu.restype = ctypes.c_int
+            cudalib.gpurar_cuda_crc32_gpu.argtypes = [
+                ctypes.c_char_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint32),
+            ]
+            cudalib.gpurar_cuda_crc32_gpu.restype = ctypes.c_int
+            cudalib.gpurar_cuda_crc64_gpu.argtypes = [
+                ctypes.c_char_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64),
+            ]
+            cudalib.gpurar_cuda_crc64_gpu.restype = ctypes.c_int
+
+            def cuda_filtro(f: int, rev: bool, dados: bytes) -> bytes:
+                p = ctypes.c_void_p()
+                n = ctypes.c_uint64(0)
+                rc = cudalib.gpurar_cuda_filtro_gpu(
+                    f, 1 if rev else 0, dados if dados else b"\x00", len(dados),
+                    ctypes.byref(p), ctypes.byref(n))
+                if rc != 0:
+                    raise RuntimeError(f"cuda_filtro: {cuda_erro()}")
+                out = ctypes.string_at(p, n.value)
+                cudalib.gpurar_cuda_free(p)
+                return out
+
+            def cuda_crc32(dados: bytes) -> int:
+                c = ctypes.c_uint32(0)
+                rc = cudalib.gpurar_cuda_crc32_gpu(
+                    dados if dados else b"\x00", len(dados), ctypes.byref(c))
+                if rc != 0:
+                    raise RuntimeError(f"cuda_crc32: {cuda_erro()}")
+                return int(c.value)
+
+            def cuda_crc64(dados: bytes) -> int:
+                c = ctypes.c_uint64(0)
+                rc = cudalib.gpurar_cuda_crc64_gpu(
+                    dados if dados else b"\x00", len(dados), ctypes.byref(c))
+                if rc != 0:
+                    raise RuntimeError(f"cuda_crc64: {cuda_erro()}")
+                return int(c.value)
+
             def cpu_gpurar(dados: bytes, chunk: int) -> bytes:
                 p = ctypes.c_void_p()
                 n = ctypes.c_uint64(0)
@@ -659,6 +702,60 @@ def main() -> int:
                       o.read_bytes() == dados_gpu and o_cpu.read_bytes() == dados_gpu and
                       oc.read_bytes() == dados_gpu and od.read_bytes() == dados_gpu,
                       "CLI CUDA LZVN: GPU->GPU, GPU->CPU, CPU->GPU e filtro delta em lote")
+
+            print("[GPU: filtros delta/BCJ/shuffle e CRC32/CRC64 em CUDA]")
+            rng_f = random.Random(20261225)
+            bcj_gpu_data = (b"texto com chamadas e8/e9 " * 4000 + bytes(range(256)) * 200)
+            bcj_gpu_data = bytearray(bcj_gpu_data)
+            for pos in range(500, len(bcj_gpu_data) - 5, 997):
+                bcj_gpu_data[pos] = 0xE8 if (pos // 997) % 2 else 0xE9
+                bcj_gpu_data[pos + 1:pos + 5] = (pos * 17).to_bytes(4, "little")
+            bcj_gpu_data = bytes(bcj_gpu_data)
+            amostras_f = [b"", b"a", b"abc", b"abcd", bytes(range(256)) * 3,
+                          rng_f.randbytes(5000), texto, bcj_gpu_data]
+            for f, fname in ((1, "delta"), (2, "bcj"), (3, "shuffle")):
+                ok_f = True
+                for dados_f in amostras_f:
+                    exp_e = filtro_enc(f, dados_f)
+                    exp_d = filtro_dec(f, exp_e)
+                    got_e = cuda_filtro(f, False, dados_f)
+                    got_d = cuda_filtro(f, True, exp_e)
+                    rev = cuda_filtro(f, True, got_e)
+                    if got_e != exp_e or got_d != dados_f or rev != dados_f or exp_d != dados_f:
+                        ok_f = False
+                        break
+                checa(ok_f, f"CUDA filtro {fname}: enc/dec byte-identicos a referencia "
+                            f"({len(amostras_f)} amostras, {len(bcj_gpu_data)} B bcj)")
+            crc32_ok = True
+            for n_c in (0, 1, 7, 511, 512, 513, 4096, 300000, 1 << 20):
+                dados_c = rng_f.randbytes(n_c) if n_c not in (300000, 1 << 20) else \
+                    (b"abc123" * (n_c // 6 + 1))[:n_c]
+                if cuda_crc32(dados_c) != (zlib.crc32(dados_c) & 0xFFFFFFFF):
+                    crc32_ok = False
+                    break
+            checa(crc32_ok, "CUDA CRC32: 9 tamanhos (0..1 MiB) == zlib.crc32")
+
+            # referencia CRC-64/XZ (polinomio refletido 0xC96C5795D7870F42)
+            tab64 = []
+            for _i in range(256):
+                c = _i
+                for _k in range(8):
+                    c = (0xC96C5795D7870F42 ^ (c >> 1)) if (c & 1) else (c >> 1)
+                tab64.append(c)
+
+            def ref_crc64(dados_c: bytes) -> int:
+                c = (1 << 64) - 1
+                for _b in dados_c:
+                    c = tab64[(c ^ _b) & 0xFF] ^ (c >> 8)
+                return c ^ ((1 << 64) - 1)
+
+            crc64_ok = cuda_crc64(b"123456789") == 0x995DC9BBDF1939FA
+            for n_c in (0, 1, 8, 511, 512, 513, 4096, 50000):
+                dados_c = rng_f.randbytes(n_c)
+                if cuda_crc64(dados_c) != ref_crc64(dados_c):
+                    crc64_ok = False
+                    break
+            checa(crc64_ok, "CUDA CRC64: vetor 123456789 + 8 tamanhos == referencia XZ")
 
     print("tudo certo" if falhas == 0 else f"{falhas} falha(s)")
     return 0 if falhas == 0 else 1

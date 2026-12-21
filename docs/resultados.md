@@ -2137,3 +2137,89 @@ MiB/s (mediana de 7, aquecimento 1) e tamanho do `.gpurar` gerado:
   Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density não foram levados à GPU nesta
   onda por serem sequenciais em range/entropia/modelo/estado no nível de
   bloco/fluxo (paralelizam apenas entre chunks via `workers`/threads).
+
+## Fase 6 - Onda CUDA moderna 2 (filtros e CRC em GPU)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **Kernels CUDA de filtros** em `native/gpurar_cuda.cu` (`namespace
+  gpurar_gpu`):
+  - `delta`: encode paralelo (`out[i]=in[i]-in[i-1]`) e decode via
+    `cub::DeviceScan::InclusiveSum<uint8_t>` (soma mod 256).
+  - `shuffle4`: `k_filtro_shuffle4_enc`/`dec` com transposição em shared
+    memory por tile de 256 grupos; cauda `n%4` copiada por D2D.
+  - `BCJ x86`: compactação de candidatos `E8/E9` (`k_bcj_count`,
+    `cub::DeviceScan::InclusiveSum` das contagens por bloco de 256 B,
+    `k_bcj_scatter` com ballot/rank), seleção gulosa no host sobre os
+    candidatos (garante espaçamento >=5; fallback CPU se candidatos >
+    n/8) e `k_bcj_apply` (1 thread por match selecionado) sobre cópia
+    D2D do buffer; encode/revert byte-idênticos ao loop CPU.
+- **CRC32 e CRC64 em GPU**: `k_crc32_segments`/`k_crc64_segments` (1 thread
+  por segmento de 512 B, tabela em shared memory) + combinação GF(2) com
+  matriz fixa de 512 B e `combine` genérico para a cauda; polinômios
+  zlib `0xEDB88320` (CRC32) e CRC-64/XZ `0xC96C5795D7870F42` (CRC64).
+  Cauda <512 B calculada em CPU com a mesma tabela.
+- **API C exportada** em `gpurar_cuda.dll`: `gpurar_cuda_filtro_gpu`
+  (encode/decode), `gpurar_cuda_crc32_gpu` e `gpurar_cuda_crc64_gpu`
+  (host pointers; incluem H2D/D2H; fallback CPU para entradas pequenas).
+- **Integração nos codecs modernos** (somente quando a DLL CUDA está em
+  uso, ex.: `usar_cuda=True` no wrapper Python ou `--motor cuda`):
+  `codec_aplicar_filtro_otimizado`/`codec_reverter_filtro_otimizado`
+  chamam a GPU para delta/BCJ/shuffle em buffers >=256 KiB;
+  `gpurar_xz_digest` usa CRC32/CRC64 GPU em dados >=256 KiB (CRC64/XZ
+  default e CRC32 aceito no decode); `crc32_buf` usa CRC32 GPU >=256 KiB,
+  acelerando também os chunks `.gpurar` >=256 KiB (ex.: chunk 1 MiB) e a
+  API `crc32` nas builds CUDA. `SHA-256` permanece CPU (Merkle-Damgard
+  sequencial por mensagem; Gpu não traria ganho em fluxo único).
+- **Buffers persistentes** de dispositivo (entrada/saída, tmp CUB,
+  contagens/offsets/candidatos/selecionados, buffers de CRC) para evitar
+  alocação por chamada.
+
+### Benchmark (4 MiB misto com chamadas E8/E9, host API, mediana de 7-9)
+
+Filtros/CRC via API C (GPU inclui H2D + kernel + D2H; CPU em C++/O2 com os
+mesmos loops do core):
+
+| operação | CPU | GPU | razão |
+|---|---:|---:|---:|
+| delta encode | 2,71 ms (1474 MiB/s) | 2,52 ms (1585 MiB/s) | 1,07x |
+| delta decode | 2,65 ms (1509 MiB/s) | 2,53 ms (1580 MiB/s) | 1,05x |
+| BCJ encode | 3,02 ms (1325 MiB/s) | 2,57 ms (1558 MiB/s) | 1,18x |
+| BCJ decode | 3,02 ms (1325 MiB/s) | 2,60 ms (1541 MiB/s) | 1,16x |
+| shuffle4 encode | 2,01 ms (1995 MiB/s) | 2,47 ms (1618 MiB/s) | 0,81x (CPU mais rapido) |
+| shuffle4 decode | 1,79 ms (2237 MiB/s) | 2,50 ms (1599 MiB/s) | 0,72x (CPU mais rapido) |
+| CRC32 | 7,39 ms (541 MiB/s) | 0,86-1,65 ms (2,5-4,6 GiB/s) | 4,5-8,6x |
+| CRC64 | 7,29 ms (548 MiB/s) | 1,37 ms (2926 MiB/s) | 5,3x |
+
+Leitura: filtros em buffer host são limitados pela cópia H2D/D2H; delta e
+BCJ têm ganho pequeno (5-18%), shuffle fica ~20-40% mais lento que o CPU
+quando o buffer está no host (o kernel existe/é testado, mas o hook só é
+ativo com CUDA explícito); CRC32/CRC64 têm ganho grande (4,5-8,6x) e
+compensam a transferência. Em `.gpurar` LZVN com chunk 1 MiB, o CRC32 GPU
+reduziu a descompressão GPU de ~15,4 ms para ~9,7 ms (405-413 MiB/s contra
+311-312 MiB/s do CPU na mesma rodada; compressão GPU 191 MiB/s contra
+118 MiB/s do CPU). Nos codecs modernos (Zstd/xz), os testes confirmam que
+os filtros/CRC GPU produzem bytes idênticos aos do CPU (inclusive xz
+decodificado pela stdlib `lzma`).
+
+### Validação e testes
+
+- `tests/test_codecs_modern.py`: seção `[GPU: filtros delta/BCJ/shuffle e
+  CRC32/CRC64 em CUDA]` - 8 amostras (vazio a 151 KiB com padrão BCJ) por
+  filtro contra `filtro_enc`/`filtro_dec` de referência; CRC32 em 9 tamanhos
+  (0..1 MiB) contra `zlib.crc32`; CRC64 contra vetor `123456789` =
+  `0x995DC9BBDF1939FA` e referência Python em 8 tamanhos - **tudo certo**.
+- `tests/test_produto.py`: wrapper `usar_cuda=True` com Zstd + filtros
+  delta/BCJ/shuffle byte-idênticos ao CPU, xz/LZMA2 com CRC64 GPU
+  byte-idêntico e decodificado pela stdlib `lzma`, xz + filtro BCJ e
+  `.gpurar` LZVN chunk 1 MiB com CRC32 GPU - **tudo certo**.
+- **18 suítes Python verdes**; builds `gpurar_core.dll` (2.283.008 B) e
+  `gpurar_cuda.dll` (3.759.104 B + guarda de tamanho) ok.
+- **Limitações**: SHA-256 segue CPU (sequencial); shuffle/BCJ/delta em
+  buffer host têm ganho limitado ou negativo por causa das cópias (delta/BCJ
+  levemente mais rápidos, shuffle mais lento; filtros só rodam na GPU com
+  DLL CUDA/opt-in); BCJ em dados com >~12,5% de bytes E8/E9 cai no CPU;
+  buffers >2 GiB no filtro e >4 GiB em CRC caem no CPU; kernels são usados
+  somente em builds com `GPURAR_CUDA_BUILD` (core CPU puro permanece igual).

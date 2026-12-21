@@ -766,6 +766,34 @@ novos em `tests/test_codecs_modern.py` (GPU LZVN, chunks 32/64/128 KiB) e
 (Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density) seguem CPU-only (sequenciais em
 range/entropia/modelo/estado).
 
+**Onda CUDA moderna 2 - filtros e CRC em GPU (concluida em 2026-12-21)**:
+kernels CUDA em `native/gpurar_cuda.cu` para filtros reversiveis **delta**
+(encode paralelo; decode por `cub::DeviceScan::InclusiveSum<uint8_t>`),
+**shuffle4** (transposicao por tile em shared memory) e **BCJ x86**
+(compactacao de candidatos E8/E9 + CUB scan + selecao gulosa no host +
+kernel de transformacao por match) e para **CRC32** (zlib, tabela
+`0xEDB88320`) e **CRC64** (CRC-64/XZ, `0xC96C5795D7870F42`) com kernels
+de segmentos de 512 B em shared memory + combinacao GF(2) (matriz fixa de
+512 B e combine generico na cauda). API C: `gpurar_cuda_filtro_gpu`,
+`gpurar_cuda_crc32_gpu`, `gpurar_cuda_crc64_gpu`. Integracao por hooks nas
+builds CUDA: `codec_aplicar/reverter_filtro_otimizado` (codecs modernos,
+buffers >=256 KiB), `gpurar_xz_digest` (CRC32/CRC64 >=256 KiB, usado no
+xz/LZMA2 default) e `crc32_buf` (CRC32 >=256 KiB, inclui chunks `.gpurar`
+grandes e API `crc32`). SHA-256 permanece CPU (sequencial). Benchmark 4 MiB
+(API C, CPU x GPU com H2D+D2H): delta 1474 -> 1585 MiB/s, BCJ 1325 -> 1558,
+shuffle 1995 -> 1618 (CPU mais rapido em buffer host), CRC32 541 -> 2500-4630
+e CRC64 548 -> 2926 MiB/s (4,5-8,6x e 5,3x). Em `.gpurar` LZVN chunk 1 MiB
+a descompressao GPU caiu para ~9,7 ms (405-413 MiB/s) contra 12,8 ms
+(311 MiB/s) do CPU na mesma rodada. Testes CUDA novos em
+`tests/test_codecs_modern.py` (filtros e CRC32/CRC64 contra referencias
+Python/zlib; CRC64 check `123456789` = `0x995DC9BBDF1939FA`) e
+`tests/test_produto.py` (Zstd filtros GPU = CPU bytes identicos, xz/LZMA2
+CRC64 GPU = CPU e stdlib `lzma`, xz+BCJ e `.gpurar` chunk 1 MiB). **18
+suites Python verdes**. Limitacoes: filtros em buffer host sao limitados
+por H2D/D2H (delta/BCJ leve ganho, shuffle ~20-40% mais lento que CPU;
+so ativam com CUDA opt-in); BCJ cai no CPU com >~12,5% de bytes E8/E9;
+SHA-256 segue CPU.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |
