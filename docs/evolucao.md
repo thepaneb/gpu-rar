@@ -110,9 +110,9 @@ mercado estão marcadas como **[estimado]**.
   CLI Rust (cargo) e módulos CUDA (`gpurar_cuda`, `lz77_native`,
   `deflate_pack`, `inflate_native`, `rans_native`) se houver `nvcc`+CCCL;
   `tools/gerar_release_unix.sh` gera wheel da plataforma e tarball da CLI +
-  bibliotecas. Validado no CI Linux/macOS (execução e testes das 11 suítes).
+  bibliotecas. Validado no CI Linux/macOS (execução e testes das 12 suítes).
 - **CI**: `.github/workflows/ci.yml` roda em `windows-latest`,
-  `ubuntu-latest` e `macos-latest`, compila os nativos CPU, roda as 11 suítes
+  `ubuntu-latest` e `macos-latest`, compila os nativos CPU, roda as 12 suítes
   e publica artefatos (`native/*.dll|exe|so|dylib` e `native/gpurar-native`);
   `cuda.yml` (workflow_dispatch, runner self-hosted GPU) compila/testa CUDA;
   `fuzz.yml` roda fuzz noturno com seeds; `release.yml` publica GitHub Release
@@ -554,8 +554,30 @@ em ordem recomendada:
   `empacotar_windows.ps1` + `compilar_instalador.ps1 -Tipo portatil` (a release
   automática inclui o `-SemDeps` de 34,97 MB).
 
-**Fase 6 - codecs livres e de patentes expiradas (planejada; plano completo em
-`docs/codecs-livres.md`)**
+**Fase 6 - codecs livres e de patentes expiradas (em andamento; Onda 0 concluída;
+plano completo em `docs/codecs-livres.md`)**
+- **Onda 0 (concluída em 2026-12-20; `tests/test_codecs.py`, 12ª suíte)**:
+  `native/gpurar_codec_api.h` com IDs 0–31, struct `gpurar_codec_info` e
+  mini-header de payload de 16 bytes (`versao, codec_id, nivel, filtro, flags,
+  reservado[3], tamanho_original`); registro/catálogo com 31 entradas;
+  implementados **rle (12, PackBits)**, **lzss (13, janela 4 KiB/match 3–18)**,
+  **lzw (14, 9–16 bits MSB, clear=256/end=257)**, **lzrw (15, LZRW1-like)**,
+  **lzp (16, hash 4 B/64K, min 8)**, **huffman (29, canônico estático por
+  bytes)** e **deflate (30, RFC 1951 raw)** em `native/gpurar_codecs_impl.h`
+  (incluído no core/CUDA); filtros reversíveis **delta**, **bcj_x86** (variante
+  própria com skip de 5 B) e **shuffle4**; API C `codec_total/info/id_por_nome/
+  comprimir/descomprimir` + `gpurar_compress_ex_progresso`; CLI Rust
+  `codecs [--json]`, `compress --algoritmo <nome|id>`, `--nivel`,
+  `--filtro none|delta|bcj|shuffle`; alg1/alg2 byte-idênticos preservados;
+  codecs novos em CPU com fallback CPU quando `gpurar_cuda` está presente
+  (`--motor cuda`). Harness de referência em Python puro (RLE/LZSS/LZW/LZRW/
+  LZP/Huffman/filtros + zlib raw Deflate) valida os dois sentidos, truncamentos,
+  `max_out`, CLI, JSON e progresso; `fuzz_target.cpp` exercita os 7 codecs com
+  mini-header sintetizado (ASan standalone ok); `THIRD_PARTY_NOTICES.md` criado
+  (nenhum código de terceiros vendorizado); `test_codecs.py` adicionado a
+  `ci.yml` e `cuda.yml`. Resultados em `docs/resultados.md` (4 MiB misto, CLI,
+  mediana de 7, CPU). Decisões: Onda 0 primeiro, estratégia híbrida, somente
+  Faixa A por enquanto.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
@@ -581,10 +603,11 @@ em ordem recomendada:
   detecção por magic); 5 produto/hardening (CLI/GUI, benchmarks, fuzz, release).
   Esforço total estimado ~20–40 semanas de um desenvolvedor; gates por onda e
   CPU primeiro (GPU opcional e byte-idêntica).
-- **Decisões abertas**: iniciar pela Onda 0; estratégia híbrida (próprio nos
-  simples/GPU + referência permissiva vendorizada nos complexos) vs clean-room
-  total; incluir ou não LZO clean-room e decoders LZX/MS-XCA; contêineres além
-  de `.gpurar` + streams abertos.
+- **Decisões tomadas (2026-12-20)**: Onda 0 primeiro; estratégia híbrida
+  (próprio nos simples/GPU + referência permissiva vendorizada nos complexos);
+  somente Faixa A por enquanto (LZO clean-room e decoders LZX/MS-XCA ficam fora;
+  contêineres legados só serão reavaliados na Onda 4). Próximo passo: Onda 1
+  (LZ rápidos: LZ4, Snappy, LZF, FastLZ, LZAV, LZJB, LZFX, Lizard).
 
 ## 6. Arquivos relacionados
 
@@ -595,11 +618,14 @@ em ordem recomendada:
   `gpurar/daemon.py`, `gpurar/daemon_client.py`; GUI tkinter: `gpurar/gui.py`;
   libs portáteis: `gpurar/_libpath.py`.
 - Núcleo nativo sem torch: `native/gpurar_core.cpp` (`.gpurar` + Deflate/ZIP
-  + APIs de progresso/limite), `native/gpurar_cuda.cu` (alg2 + Deflate/ZIP
-  CUDA + DP paralelo), `native/lz77_native.cu`, `native/deflate_pack.cu`,
-  `native/inflate_native.cu`, `native/lz77_cpu.cpp`, `native/fuzz_target.cpp`
-  (alvo libFuzzer/ASan); CLI Rust: `native/cli_rust/src/main.rs` (`--motor`,
-  `--progresso`, `--limite-mib`, `--parsing/--podar/--iteracoes/--workers`).
+  + APIs de progresso/limite), `native/gpurar_codec_api.h` e
+  `native/gpurar_codecs_impl.h` (registro/API e codecs da Onda 0),
+  `native/gpurar_cuda.cu` (alg2 + Deflate/ZIP CUDA + DP paralelo),
+  `native/lz77_native.cu`, `native/deflate_pack.cu`, `native/inflate_native.cu`,
+  `native/lz77_cpu.cpp`, `native/fuzz_target.cpp` (alvo libFuzzer/ASan); CLI
+  Rust: `native/cli_rust/src/main.rs` (`codecs`, `--algoritmo nome|id`,
+  `--nivel`, `--filtro`, `--motor`, `--progresso`, `--limite-mib`,
+  `--parsing/--podar/--iteracoes/--workers`).
 - Desktop Tauri v2: `desktop/` (`desktop/README.md`, `desktop/ui/`,
   `desktop/src-tauri/src/main.rs`, `jobs.rs`, `tauri.conf.json`, `icons/`).
 - Build e distribuição: `tools/build_gpurar_core.ps1`,
@@ -612,13 +638,13 @@ em ordem recomendada:
   `tools/build_fuzz_asan.ps1`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
 - CI/workflows: `.github/workflows/ci.yml`, `release.yml`, `cuda.yml`,
   `fuzz.yml` (fuzz Python, ASan/libFuzzer e lint), `.github/actionlint.yaml`.
-- Testes (11 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
+- Testes (12 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
   `test_mtf_par.py`, `test_native.py`, `test_zip_deflate.py`, `test_cli.py`,
   `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,
-  `test_progresso_workers.py`, `test_fuzz_nativo.py`; backend desktop:
-  `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
+  `test_progresso_workers.py`, `test_fuzz_nativo.py`, `test_codecs.py`;
+  backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
 - Catálogo/plano de codecs livres e de patentes expiradas (Fase 6):
-  `docs/codecs-livres.md`.
+  `docs/codecs-livres.md`; avisos de licenças: `THIRD_PARTY_NOTICES.md`.
 - Resultados que embasam os números: `docs/resultados.md`,
   `results/*.txt|csv`; artefatos de release locais em `dist/release/v0.2.0/`
   (ignorados pelo git).

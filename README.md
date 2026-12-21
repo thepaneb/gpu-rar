@@ -40,8 +40,10 @@ native/
   inflate_native.cu  # inflate Deflate/RFC1951 em CUDA (1 thread por stream)
   lz77_native.cu     # LZ77 guloso + fronteira de Pareto (para o DP) em CUDA
   lz77_cpu.cpp       # LZ77 guloso + DP de parsing otimo em CPU (C++/MSVC)
-  fuzz_target.cpp    # alvo libFuzzer/ASan dos decoders .gpurar e Deflate
+  fuzz_target.cpp    # alvo libFuzzer/ASan dos decoders .gpurar, Deflate e codecs da Onda 0
   deflate_pack.cu    # tokens (varredura+histogramas) e bit-packing (CUB+atomicOr)
+  gpurar_codec_api.h # API/IDs dos codecs da Fase 6 e layout do mini-header (16 B)
+  gpurar_codecs_impl.h # codecs livres da Onda 0 (RLE/LZSS/LZW/LZRW/LZP/Huffman/Deflate) + filtros
   gpurar_core.cpp    # núcleo .gpurar alg1/alg2 + Deflate/ZIP em C++ puro (sem Python/torch)
   gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch), fallback CPU
   cli_rust/          # CLI nativa em Rust (Cargo, sem deps) sobre gpurar_core/CUDA dlls
@@ -58,6 +60,7 @@ tests/
   test_cuda_deflate.py
   test_progresso_workers.py
   test_fuzz_nativo.py
+  test_codecs.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   codecs-livres.md    # plano da Fase 6: codecs livres/patentes expiradas (matriz legal, ondas, arquitetura)
@@ -124,6 +127,7 @@ python tests/test_core_nativo.py # núcleo C++ puro, CUDA alg2 e CLI nativa Rust
 python tests/test_cuda_deflate.py # Deflate/ZIP CUDA nativo (guloso/ótimo) + CLI Rust (pula sem DLL/GPU)
 python tests/test_progresso_workers.py # --progresso (eventos JSON) e workers>1 paralelo byte-idêntico
 python tests/test_fuzz_nativo.py # fuzz determinístico + hardening (mutações/truncados/zip bombs/limites; GPURAR_FUZZ_SEED)
+python tests/test_codecs.py      # Fase 6/Onda 0: registry, RLE/LZSS/LZW/LZRW/LZP/Huffman/Deflate, filtros (referências Python) e CLI
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CUDA + CLI Rust)
@@ -488,13 +492,36 @@ release compila sem CUDA (sem toolkit redist no runner); para incluir
   `README.md`, `docs/evolucao.md` (seção Fase 5) e `docs/resultados.md`
   atualizados; 11 suítes Python + testes Rust do desktop continuam verdes.
 
-**Fase 6 - codecs livres e de patentes expiradas (planejada)**: plano completo
-em `docs/codecs-livres.md`, resumido em `docs/evolucao.md` (seção Fase 6).
-Cobre a inclusão de todos os algoritmos não proprietários ou com patentes
-expiradas em 6 ondas (fundação/registro; LZ rápidos; modernos e entropia; alto
-razão; legado/contêineres; produto/hardening), com matriz legal por faixa
-(A/B/C), IDs de `alg` no `.gpurar`, API `gpurar_codec_api.h`/módulo
-`gpurar_codecs`, CPU primeiro e GPU opcional byte-idêntica.
+**Fase 6 - codecs livres e de patentes expiradas (em andamento; Onda 0
+concluída)**: plano completo em `docs/codecs-livres.md`, resumido em
+`docs/evolucao.md` (seção Fase 6). Decisões de 2026-12-20: Onda 0 primeiro,
+estratégia híbrida (próprio nos simples/GPU + referência permissiva vendorizada
+nos complexos) e somente Faixa A por enquanto (LZO clean-room e decoders
+LZX/MS-XCA ficam fora). Entregues na Onda 0:
+- `native/gpurar_codec_api.h` (IDs 0–31, struct `gpurar_codec_info`, mini-header
+  de 16 B) e registro com 31 codecs (implementados: `alg1`, `alg2`, `rle=12`,
+  `lzss=13`, `lzw=14`, `lzrw=15`, `lzp=16`, `huffman=29`, `deflate=30`; demais
+  planejados/fora do escopo) em `native/gpurar_codecs_impl.h`;
+- codecs próprios RLE PackBits, LZSS (janela 4 KiB/match 3–18), LZW 9–16 bits
+  MSB (clear=256/end=257), LZRW1-like, LZP (hash 4 B/64K, min 8), Huffman
+  canônico estático por bytes e Deflate RFC 1951 raw reutilizando o core;
+  filtros reversíveis **delta**, **bcj_x86** (variante própria com skip de 5 B)
+  e **shuffle4** registrados no mini-header;
+- API C `codec_total/info/id_por_nome/comprimir/descomprimir` +
+  `gpurar_compress_ex_progresso`; CLI Rust `gpurar-native codecs [--json]`,
+  `compress --algoritmo <nome|id>`, `--nivel` e `--filtro none|delta|bcj|shuffle`
+  (alg1/alg2 continuam byte-idênticos; codecs novos rodam em CPU, com fallback
+  CPU quando `gpurar_cuda` está presente e `--motor cuda` é passado);
+- `tests/test_codecs.py` (12ª suíte) valida nos dois sentidos com referências
+  Python puras (RLE/LZSS/LZW/LZRW/LZP/Huffman/filtros + zlib raw Deflate),
+  truncamentos, `max_out`, CLI, JSON e progresso; `fuzz_target.cpp` exercita os
+  7 codecs com mini-header sintetizado (ASan standalone ok); CI ganhou a suíte;
+  `THIRD_PARTY_NOTICES.md` criado (nenhum código de terceiros vendorizado).
+  Medido em 4 MiB misto na CLI (CPU, mediana de 7, chunk 1 MiB): razão LZP
+  12,4×, Deflate 13,2×, LZSS 5,3×, LZRW 4,8×, LZW 3,7×, Huffman 1,4×, RLE 1,0×
+  (stored); detalhes em `docs/resultados.md`. Ondas 1–5 permanecem planejadas
+  (LZ4/Snappy/LZF/..., Zstd/FSE/LZFSE, LZMA2/bzip2/Brotli/PPMd/ZPAQ, legado e
+  produto).
 
 ## Etapas implementadas
 

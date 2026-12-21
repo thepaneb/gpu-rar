@@ -31,6 +31,8 @@
 #include <utility>
 #include <vector>
 
+#include "gpurar_codec_api.h"
+
 #ifdef _WIN32
 #define GPURAR_EXPORT __declspec(dllexport)
 #else
@@ -610,7 +612,14 @@ const uint64_t GPURAR_MAX_CHUNK = 16ull << 20;
 const uint64_t GPURAR_MAX_SAIDA_PADRAO = 1ull << 30;
 const uint64_t GPURAR_MAX_SAIDA_ABS = 1ull << 32;
 
-std::vector<uint8_t> encode_payload(const uint8_t* ch, size_t n, int alg) {
+// Codecs livres da Fase 6 (Onda 0) + registro/capacidades.
+#include "gpurar_codecs_impl.h"
+
+std::vector<uint8_t> encode_payload(const uint8_t* ch, size_t n, int alg, int nivel = 0,
+                                    int filtro = 0) {
+    if (alg != 1 && alg != 2) return codec_encode_payload(alg, ch, n, nivel, filtro);
+    if (nivel != 0 || filtro != GPURAR_FILTRO_NENHUM)
+        throw std::runtime_error("alg1/alg2 nao aceitam --nivel/--filtro (use um codec novo)");
 #ifdef GPURAR_CUDA_BUILD
     {
         std::vector<uint8_t> saida;
@@ -648,6 +657,8 @@ std::vector<uint8_t> encode_payload(const uint8_t* ch, size_t n, int alg) {
 std::vector<uint8_t> decode_payload(const uint8_t* p, size_t len, int alg, uint64_t expected_len) {
     if (expected_len > GPURAR_MAX_CHUNK)
         throw std::runtime_error("chunk grande demais (limite 16 MiB)");
+    if (alg != 1 && alg != 2)
+        return codec_decode_payload(alg, p, len, expected_len, expected_len);
 #ifdef GPURAR_CUDA_BUILD
     {
         std::vector<uint8_t> saida;
@@ -694,8 +705,19 @@ std::vector<uint8_t> decode_payload(const uint8_t* p, size_t len, int alg, uint6
 }
 
 std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chunk_size, int alg,
-                                         gpurar_cb_progresso cb = nullptr, void* user = nullptr) {
-    if (alg != 1 && alg != 2) throw std::runtime_error("algoritmo invalido (use 1 ou 2)");
+                                         gpurar_cb_progresso cb = nullptr, void* user = nullptr,
+                                         int nivel = 0, int filtro = 0) {
+    if (alg == 1 || alg == 2) {
+        if (nivel != 0 || filtro != 0)
+            throw std::runtime_error("alg1/alg2 nao aceitam --nivel/--filtro (use um codec novo)");
+    } else {
+        const CodecDef* def = codec_por_id(alg);
+        if (!def) throw std::runtime_error("algoritmo invalido (use 1, 2 ou um codec de 'gpurar-native codecs')");
+        if (!def->implementado)
+            throw std::runtime_error(std::string("codec ") + def->nome +
+                                     " ainda nao implementado nesta build");
+        codec_validar_opcoes(*def, nivel, filtro);
+    }
     if (chunk_size == 0) chunk_size = 1 << 20;
     if ((uint64_t)chunk_size > GPURAR_MAX_CHUNK)
         throw std::runtime_error("chunk_size invalido (maximo 16 MiB no nucleo nativo)");
@@ -709,7 +731,7 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
     for (uint64_t ci = 0; ci < nchunks; ++ci) {
         size_t off = (size_t)(ci * chunk_size);
         size_t clen = std::min(chunk_size, n - off);
-        std::vector<uint8_t> payload = encode_payload(in + off, clen, alg);
+        std::vector<uint8_t> payload = encode_payload(in + off, clen, alg, nivel, filtro);
         const uint8_t* pdata = payload.data();
         size_t plen = payload.size();
         uint8_t alg_chunk = (uint8_t)alg;
@@ -758,7 +780,7 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
         if (alg_chunk == 0) {
             if (comp != clen) throw std::runtime_error("chunk corrompido (tamanho)");
             dec.assign(payload, payload + (size_t)comp);
-        } else if (alg_chunk == 1 || alg_chunk == 2) {
+        } else if (alg_chunk == 1 || alg_chunk == 2 || codec_existe_implementado(alg_chunk)) {
             dec = decode_payload(payload, (size_t)comp, (int)alg_chunk, clen);
         } else {
             throw std::runtime_error("algoritmo de chunk nao suportado");
@@ -1437,6 +1459,20 @@ bool copiar_saida(const std::vector<uint8_t>& v, uint8_t** out, uint64_t* out_le
     return true;
 }
 
+void codec_preencher_info(const CodecDef& d, gpurar_codec_info* out) {
+    std::memset(out, 0, sizeof(*out));
+    out->id = d.id;
+    std::snprintf(out->nome, sizeof(out->nome), "%s", d.nome);
+    std::snprintf(out->descricao, sizeof(out->descricao), "%s", d.descricao);
+    std::snprintf(out->licenca, sizeof(out->licenca), "%s", d.licenca);
+    out->faixa = d.faixa;
+    out->implementado = d.implementado;
+    out->gpu = d.gpu;
+    out->nivel_min = d.nivel_min;
+    out->nivel_max = d.nivel_max;
+    out->filtros = d.filtros;
+}
+
 }  // namespace
 
 extern "C" {
@@ -1658,6 +1694,111 @@ GPURAR_EXPORT int GPURAR_API(deflate_decompress_limit_progresso)(
     try {
         if (n > 0 && !in) throw std::runtime_error("entrada nula");
         std::vector<uint8_t> res = deflate_decompress_cpp(in, (size_t)n, max_out, cb, user);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Registro/API dos codecs da Fase 6 (Onda 0). Header: gpurar_codec_api.h.
+// ---------------------------------------------------------------------------
+GPURAR_EXPORT int GPURAR_API(codec_total)() { return (int)kCodecsTotal; }
+
+GPURAR_EXPORT int GPURAR_API(codec_info_por_indice)(int idx, gpurar_codec_info* out) {
+    if (!out) {
+        g_erro = "info nula";
+        return 1;
+    }
+    if (idx < 0 || (size_t)idx >= kCodecsTotal) {
+        g_erro = "indice de codec invalido";
+        return 1;
+    }
+    codec_preencher_info(kCodecs[(size_t)idx], out);
+    return 0;
+}
+
+GPURAR_EXPORT int GPURAR_API(codec_info_por_id)(int id, gpurar_codec_info* out) {
+    if (!out) {
+        g_erro = "info nula";
+        return 1;
+    }
+    const CodecDef* d = codec_por_id(id);
+    if (!d) {
+        g_erro = "codec desconhecido";
+        return 1;
+    }
+    codec_preencher_info(*d, out);
+    return 0;
+}
+
+GPURAR_EXPORT int GPURAR_API(codec_id_por_nome)(const char* nome) {
+    const CodecDef* d = codec_por_nome(nome);
+    return d ? d->id : -1;
+}
+
+GPURAR_EXPORT int GPURAR_API(codec_comprimir)(int id, const uint8_t* in, uint64_t n,
+                                              int32_t nivel, int32_t filtro,
+                                              gpurar_cb_progresso cb, void* user,
+                                              uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (id < 3) throw std::runtime_error("codec_comprimir generico cobre IDs >= 3; use gpurar_compress para alg1/alg2");
+        static const uint8_t vazio = 0;
+        const uint8_t* ptr = in ? in : &vazio;
+        if (cb && n > 0) cb(0, n, user);
+        std::vector<uint8_t> res = codec_encode_payload(id, ptr, (size_t)n, (int)nivel, (int)filtro);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        if (cb) cb(n, n, user);
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int GPURAR_API(codec_descomprimir)(int id, const uint8_t* in, uint64_t n,
+                                                  uint64_t max_out, gpurar_cb_progresso cb,
+                                                  void* user, uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (id < 3) throw std::runtime_error("codec_descomprimir generico cobre IDs >= 3; use gpurar_decompress para alg1/alg2");
+        if (max_out > GPURAR_MAX_SAIDA_ABS) max_out = GPURAR_MAX_SAIDA_ABS;
+        if (cb && n > 0) cb(0, n, user);
+        std::vector<uint8_t> res = codec_decode_payload(id, in, (size_t)n, UINT64_MAX, max_out);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        if (cb) cb(n, n, user);
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int GPURAR_API(gpurar_compress_ex_progresso)(
+    const uint8_t* in, uint64_t n, uint64_t chunk_size, int32_t algoritmo, int32_t nivel,
+    int32_t filtro, gpurar_cb_progresso cb, void* user, uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        std::vector<uint8_t> res = gpurar_compress_cpp(
+            in, (size_t)n, (size_t)chunk_size, (int)algoritmo, cb, user, (int)nivel, (int)filtro);
         if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
         return 0;
     } catch (const std::exception& e) {

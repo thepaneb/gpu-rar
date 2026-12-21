@@ -15,7 +15,9 @@
 //   - .gpurar (framing/CRC32/alg1/alg2/BWT+MTF+RLE+Huffman) com limite 1 MiB e 64 B;
 //   - Deflate cru (stored/fixo/dinâmico) com limite 1 MiB e 64 B;
 //   - decode_payload direto (alg1/alg2) com comprimento esperado derivado
-//     dos dois primeiros bytes (sem framing/CRC).
+//     dos dois primeiros bytes (sem framing/CRC);
+//   - codecs da Fase 6/Onda 0 (RLE, LZSS, LZW, LZRW, LZP, Huffman, Deflate)
+//     via codec_decode_payload com mini-header sintetizado e teto de 4096 B.
 // Qualquer exceção é esperada e absorvida; erros de memória são detectados
 // pelo ASan. As entradas são limitadas para manter o fuzz rápido.
 
@@ -26,6 +28,8 @@
 #include <vector>
 
 #include "gpurar_core.cpp"
+
+static const int GPURAR_FUZZ_CODECS[] = {12, 13, 14, 15, 16, 29, 30};
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (!data) return 0;
@@ -54,6 +58,28 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         } catch (...) {
         }
     }
+    // Codecs da Fase 6/Onda 0: corpo = dados fuzz; mini-header valido sintetizado.
+    uint64_t orig = size >= 2 ? ((uint64_t)data[0] | ((uint64_t)data[1] << 8)) % 4096 : 0;
+    int filtro = size >= 1 ? (int)(data[0] & 3u) : 0;
+    std::vector<uint8_t> buf(16 + size);
+    for (size_t i = 0; i < 16; ++i) buf[i] = 0;
+    buf[0] = 1;  // versao do payload
+    buf[2] = 0;  // nivel
+    buf[3] = (uint8_t)filtro;
+    buf[8] = (uint8_t)orig;
+    buf[9] = (uint8_t)(orig >> 8);
+    for (size_t i = 0; i < size; ++i) buf[16 + i] = data[i];
+    for (int cid : GPURAR_FUZZ_CODECS) {
+        buf[1] = (uint8_t)cid;
+        try {
+            (void)codec_decode_payload(cid, buf.data(), buf.size(), UINT64_MAX, 4096);
+        } catch (...) {
+        }
+        try {
+            (void)codec_decode_payload(cid, buf.data(), buf.size(), orig, orig);
+        } catch (...) {
+        }
+    }
     return 0;
 }
 
@@ -79,6 +105,32 @@ int main(int argc, char** argv) {
     LLVMFuzzerTestOneInput(gp_vazio, sizeof(gp_vazio));
     const uint8_t def_vazio[] = {0x03, 0x00};
     LLVMFuzzerTestOneInput(def_vazio, sizeof(def_vazio));
+    // sementes: corpos validos dos codecs novos (sem mini-header) + mutacoes
+    // e truncamentos, para o ASan percorrer caminhos profundos dos decoders.
+    {
+        std::vector<uint8_t> amostra;
+        for (int i = 0; i < 4096; ++i) amostra.push_back((uint8_t)((i * 37 + (i >> 3)) & 0xFF));
+        for (int i = 0; i < 512; ++i) amostra.push_back((uint8_t)(i & 7));
+        for (int cid : GPURAR_FUZZ_CODECS) {
+            try {
+                std::vector<uint8_t> payload = codec_encode_payload(cid, amostra.data(),
+                                                                   amostra.size(), 0, 1);
+                if (payload.size() <= 16) continue;
+                std::vector<uint8_t> corpo(payload.begin() + 16, payload.end());
+                LLVMFuzzerTestOneInput(corpo.data(), corpo.size());
+                for (int k = 0; k < 150; ++k) {
+                    std::vector<uint8_t> mut = corpo;
+                    if (k % 3 == 0 && mut.size() > 1) mut.resize((size_t)(proximo(s) % mut.size()));
+                    else if (!mut.empty()) {
+                        size_t pos = (size_t)(proximo(s) % mut.size());
+                        mut[pos] ^= (uint8_t)(1u << (proximo(s) & 7u));
+                    }
+                    LLVMFuzzerTestOneInput(mut.data(), mut.size());
+                }
+            } catch (...) {
+            }
+        }
+    }
     for (int it = 0; it < iteracoes; ++it) {
         size_t n = (size_t)(proximo(s) % 600);
         buf.resize(n);

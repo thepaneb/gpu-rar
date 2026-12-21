@@ -20,6 +20,54 @@ com:
 > uma distribuição comercial, revisar a matriz da seção 4 com assessoria legal,
 > principalmente os itens da Faixa B (seção 4.2).
 
+## 0. Status de execução
+
+Decisões tomadas em **2026-12-20**: iniciar pela **Onda 0**; estratégia
+**híbrida** (próprio nos codecs simples/GPU + referência permissiva vendorizada
+nos complexos); escopo **somente Faixa A** por enquanto (LZO clean-room e
+decoders LZX/MS-XCA ficam fora; contêineres legados só serão reavaliados na
+Onda 4).
+
+**Onda 0 — concluída** (`tests/test_codecs.py`, 12ª suíte):
+
+- `native/gpurar_codec_api.h` (IDs 0–31, filtros, struct `gpurar_codec_info` e
+  layout do mini-header de 16 bytes) e registro/catálogo com 31 entradas
+  (implementados nesta build: IDs 1, 2, 12, 13, 14, 15, 16, 29, 30; demais
+  planejados/fora do escopo).
+- Mini-header `versao/codec_id/nivel/filtro/flags/reservado/tamanho_original`
+  aplicado aos codecs novos; alg1/alg2 seguem sem mini-header e byte-idênticos.
+- Codecs próprios implementados em `native/gpurar_codecs_impl.h` (incluído no
+  core e no CUDA): **12 rle** (PackBits), **13 lzss** (janela 4 KiB, match
+  3–18), **14 lzw** (9–16 bits MSB, clear=256/end=257), **15 lzrw**
+  (LZRW1-like), **16 lzp** (hash 4 bytes/64K, min match 8), **29 huffman**
+  (canônico estático por bytes) e **30 deflate** (RFC 1951 raw, reutilizando
+  `deflate_compress_cpp`/`deflate_decompress_cpp`). O codificador
+  aritmético/range clássico e o módulo separado `gpurar_codecs` (para bibliotecas
+  vendorizadas das ondas seguintes) ficam para as Ondas 2–3; nesta onda os
+  codecs pequenos entram no próprio `gpurar_core`/`gpurar_cuda`.
+- Filtros reversíveis **delta**, **bcj_x86** (variante própria com skip de 5
+  bytes) e **shuffle4** aplicados antes/depois do codec e registrados no
+  mini-header.
+- API C: `codec_total`, `codec_info_por_indice`, `codec_info_por_id`,
+  `codec_id_por_nome`, `codec_comprimir`, `codec_descomprimir` e
+  `gpurar_compress_ex_progresso` (nível/filtro), exportadas no core e no CUDA.
+- CLI Rust: `gpurar-native codecs [--json]`, `compress --algoritmo <nome|id>`,
+  `--nivel`, `--filtro none|delta|bcj|shuffle`; `.gpurar` antigo continua
+  decodificando igual e `alg1/alg2` continuam funcionando; codecs novos usam
+  CPU (com `gpurar_cuda` presente, `--motor cuda` cai para CPU).
+- Harness de referência em `tests/test_codecs.py`: encoders/decoders Python
+  puros para RLE PackBits, LZSS, LZW, LZRW, LZP, Huffman, filtros e zlib raw
+  Deflate, validando **nos dois sentidos** (core ↔ referência), truncamentos,
+  `max_out`, CLI, JSON, progresso em vários chunks e erros esperados.
+- Fuzz/ASan: `native/fuzz_target.cpp` agora sintetiza mini-header e exercita os
+  7 corpos de codec (com teto 4096 B), incluindo sementes válidas mutadas no
+  modo standalone; `tools/build_fuzz_asan.ps1` validado sem erros.
+- `THIRD_PARTY_NOTICES.md` criado (nenhum código de terceiros vendorizado nesta
+  onda); CI ganhou `tests/test_codecs.py` em `ci.yml` e `cuda.yml`.
+
+Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
+`docs/resultados.md`. Ondas 1–5 permanecem planejadas.
+
 ## 1. Escopo
 
 ### 1.1 Dentro do escopo
@@ -285,7 +333,7 @@ benchmarks em `docs/resultados.md` e commit próprio.
 
 | Onda | Foco | Codecs/entregas | GPU | Esforço estimado |
 |---|---|---|---|---:|
-| **0 — Fundação** | registro, contrato e oráculos | `gpurar_codec_api.h`, tabela de IDs, `gpurar codecs`, mini-header de payload, harness de referência (zlib/bz2/lzma; oráculos externos opcionais), `THIRD_PARTY_NOTICES.md`, RLE, LZSS, LZRW, LZP, LZW/LZC, Huffman/range estático, filtros delta/BCJ/shuffle | filtros em GPU (opcional) | 1–2 semanas |
+| **0 — Fundação (concluída)** | registro, contrato e oráculos | `gpurar_codec_api.h`, tabela de IDs, `gpurar codecs`, mini-header de payload, harness de referência (zlib/bz2/lzma; oráculos externos opcionais), `THIRD_PARTY_NOTICES.md`, RLE, LZSS, LZRW, LZP, LZW/LZC, Huffman estático, Deflate raw, filtros delta/BCJ/shuffle (range/aritmético e módulo `gpurar_codecs` ficam nas Ondas 2–3) | filtros em GPU (opcional; adiado) | 1–2 semanas (feito) |
 | **1 — LZ rápidos** | throughput e compatibilidade de frame | LZ4 block/frame/legacy + HC, Snappy raw/framing, LZF, FastLZ, LZAV, LZJB, LZFX, Lizard/LZ5, LZO clean-room (se aprovado), Density | LZ4/Snappy/LZF/FastLZ/LZAV em lote; demais CPU | 2–4 semanas |
 | **2 — Modernos + entropia** | FSE/tANS, frames e razão média | FSE/tANS/rANS (primitivas e `.gpurar`), Zstd (decode → encode níveis 1–3/19, dicionários opcionais, frame RFC 8878), LZFSE/LZVN, LZHAM (domínio público), Density se não entrar na 1 | FSE/rANS em lote; blocos Zstd/LZFSE | 4–8 semanas |
 | **3 — Alto razão** | formatos de referência e modelagem | LZMA/LZMA2 + contêiner `.xz`/`.lzma` + filtros BCJ/delta, bzip2 (reaproveitando BWT/MTF/RLE/Huffman), Brotli (RFC 7932, dicionário estático, CPU primeiro), PPMd var.H/I, ZPAQ/PAQ (CM) | bzip2 (BWT/MTF/Huffman existentes); resto CPU | 6–12 semanas |

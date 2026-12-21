@@ -67,9 +67,36 @@ unsafe fn abrir_biblioteca(caminho: &str) -> *mut c_void {
 }
 
 type FnProgressoCb = unsafe extern "C" fn(u64, u64, *mut c_void);
-type FnCompProg = unsafe extern "C" fn(
-    *const u8, u64, u64, i32, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+type FnCompExProg = unsafe extern "C" fn(
+    *const u8, u64, u64, i32, i32, i32, Option<FnProgressoCb>, *mut c_void, *mut *mut u8,
+    *mut u64,
 ) -> i32;
+type FnCodecTotal = unsafe extern "C" fn() -> i32;
+type FnCodecInfo = unsafe extern "C" fn(i32, *mut CodecInfo) -> i32;
+type FnCodecIdPorNome = unsafe extern "C" fn(*const c_char) -> i32;
+
+#[repr(C)]
+struct CodecInfo {
+    id: i32,
+    nome: [u8; 24],
+    descricao: [u8; 96],
+    licenca: [u8; 32],
+    faixa: i32,
+    implementado: i32,
+    gpu: i32,
+    nivel_min: i32,
+    nivel_max: i32,
+    filtros: i32,
+}
+
+fn campo_cstr(buf: &[u8]) -> String {
+    let fim = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    String::from_utf8_lossy(&buf[..fim]).to_string()
+}
+
+fn codec_info_vazia() -> CodecInfo {
+    unsafe { std::mem::zeroed() }
+}
 type FnDecompLimitProg = unsafe extern "C" fn(
     *const u8, u64, u64, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
 ) -> i32;
@@ -89,10 +116,14 @@ type FnErro = unsafe extern "C" fn() -> *const c_char;
 type FnVer = unsafe extern "C" fn() -> *const c_char;
 
 struct Core {
-    comp: FnCompProg,
+    comp_ex: FnCompExProg,
     decomp: FnDecompLimitProg,
     def_comp: FnDefCompExProg,
     def_decomp: FnDefDecompLimitProg,
+    codec_total: FnCodecTotal,
+    codec_info_indice: FnCodecInfo,
+    codec_info_id: FnCodecInfo,
+    codec_id_por_nome: FnCodecIdPorNome,
     crc: FnCrc,
     free: FnFree,
     erro: FnErro,
@@ -155,7 +186,7 @@ type FnDisponivel = unsafe extern "C" fn() -> i32;
 
 /// Motor CUDA opcional (gpurar_cuda.dll): acelera .gpurar alg1/alg2.
 struct CudaMotor {
-    comp: FnCompProg,
+    comp_ex: FnCompExProg,
     decomp: FnDecompLimitProg,
     def_comp: FnDefCompExProg,
     inflate_batch: FnInflateBatch,
@@ -178,8 +209,8 @@ impl CudaMotor {
             let r = unsafe {
                 (|| -> Result<CudaMotor, String> {
                     let dll = arq.as_str();
-                    let comp: FnCompProg = std::mem::transmute(resolve(
-                        m, "gpurar_cuda_gpurar_compress_progresso", dll)?);
+                    let comp_ex: FnCompExProg = std::mem::transmute(resolve(
+                        m, "gpurar_cuda_gpurar_compress_ex_progresso", dll)?);
                     let decomp: FnDecompLimitProg = std::mem::transmute(resolve(
                         m,
                         "gpurar_cuda_gpurar_decompress_limit_progresso",
@@ -199,7 +230,7 @@ impl CudaMotor {
                     let disponivel: FnDisponivel =
                         std::mem::transmute(resolve(m, "gpurar_cuda_disponivel", dll)?);
                     Ok(CudaMotor {
-                        comp,
+                        comp_ex,
                         decomp,
                         def_comp,
                         inflate_batch,
@@ -240,12 +271,14 @@ impl CudaMotor {
         out
     }
 
-    fn comprimir(&self, dados: &[u8], chunk: u64, alg: i32, progresso: bool) -> Result<Vec<u8>, String> {
+    fn comprimir_ex(&self, dados: &[u8], chunk: u64, alg: i32, nivel: i32, filtro: i32,
+                    progresso: bool) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
         let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
         let rc = unsafe {
-            (self.comp)(dados.as_ptr(), dados.len() as u64, chunk, alg, cb, std::ptr::null_mut(), &mut ptr, &mut len)
+            (self.comp_ex)(dados.as_ptr(), dados.len() as u64, chunk, alg, nivel, filtro, cb,
+                           std::ptr::null_mut(), &mut ptr, &mut len)
         };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
@@ -307,8 +340,8 @@ impl Core {
         }
         unsafe {
             let dll = arq.as_str();
-            let comp: FnCompProg = std::mem::transmute(resolve(
-                modulo, "gpurar_core_gpurar_compress_progresso", dll)?);
+            let comp_ex: FnCompExProg = std::mem::transmute(resolve(
+                modulo, "gpurar_core_gpurar_compress_ex_progresso", dll)?);
             let decomp: FnDecompLimitProg = std::mem::transmute(resolve(
                 modulo,
                 "gpurar_core_gpurar_decompress_limit_progresso",
@@ -321,11 +354,21 @@ impl Core {
                 "gpurar_core_deflate_decompress_limit_progresso",
                 dll,
             )?);
+            let codec_total: FnCodecTotal =
+                std::mem::transmute(resolve(modulo, "gpurar_core_codec_total", dll)?);
+            let codec_info_indice: FnCodecInfo = std::mem::transmute(resolve(
+                modulo, "gpurar_core_codec_info_por_indice", dll)?);
+            let codec_info_id: FnCodecInfo = std::mem::transmute(resolve(
+                modulo, "gpurar_core_codec_info_por_id", dll)?);
+            let codec_id_por_nome: FnCodecIdPorNome = std::mem::transmute(resolve(
+                modulo, "gpurar_core_codec_id_por_nome", dll)?);
             let crc: FnCrc = std::mem::transmute(resolve(modulo, "gpurar_core_crc32", dll)?);
             let free: FnFree = std::mem::transmute(resolve(modulo, "gpurar_core_free", dll)?);
             let erro: FnErro = std::mem::transmute(resolve(modulo, "gpurar_core_ultimo_erro", dll)?);
             let ver: FnVer = std::mem::transmute(resolve(modulo, "gpurar_core_versao", dll)?);
-            Ok(Core { comp, decomp, def_comp, def_decomp, crc, free, erro, ver })
+            Ok(Core { comp_ex, decomp, def_comp, def_decomp, codec_total,
+                      codec_info_indice, codec_info_id, codec_id_por_nome,
+                      crc, free, erro, ver })
         }
     }
 
@@ -349,12 +392,14 @@ impl Core {
         out
     }
 
-    fn comprimir(&self, dados: &[u8], chunk: u64, alg: i32, progresso: bool) -> Result<Vec<u8>, String> {
+    fn comprimir_ex(&self, dados: &[u8], chunk: u64, alg: i32, nivel: i32, filtro: i32,
+                    progresso: bool) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
         let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
         let rc = unsafe {
-            (self.comp)(dados.as_ptr(), dados.len() as u64, chunk, alg, cb, std::ptr::null_mut(), &mut ptr, &mut len)
+            (self.comp_ex)(dados.as_ptr(), dados.len() as u64, chunk, alg, nivel, filtro, cb,
+                           std::ptr::null_mut(), &mut ptr, &mut len)
         };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
@@ -456,8 +501,9 @@ fn ajuda() -> &'static str {
 
 Uso:
   gpurar-native --version | --help
-  gpurar-native compress <entrada> [-o saida] [--chunk-mib N] [--algoritmo 1|2] [--motor auto|cpu|cuda] [--json]
+  gpurar-native compress <entrada> [-o saida] [--chunk-mib N] [--algoritmo nome|id] [--nivel N] [--filtro none|delta|bcj|shuffle] [--motor auto|cpu|cuda] [--json]
   gpurar-native decompress <entrada> [-o saida] [--motor auto|cpu|cuda] [--json]
+  gpurar-native codecs [--json]
   gpurar-native deflate <entrada> [-o saida] [--chunk-mib N] [--parsing guloso|otimo] [--podar N] [--iteracoes N] [--workers N] [--motor auto|cpu|cuda] [--json]
   gpurar-native inflate <entrada> [-o saida] [--motor auto|cpu|cuda] [--limite-mib N] [--json]
   gpurar-native zip <arquivos...> [-o saida.zip] [--metodo auto|deflate|stored] [--chunk-mib N] [--parsing guloso|otimo] [--podar N] [--iteracoes N] [--workers N] [--motor auto|cpu|cuda] [--json]
@@ -467,11 +513,16 @@ Comandos:
   compress/decompress  formato .gpurar (alg 2 = bwt+mtf+rle+huf, padrão)
   deflate/inflate      Deflate cru (RFC 1951), compatível com zlib
   zip/unzip            contêiner ZIP com o Deflate nativo
+  codecs               lista o catálogo de codecs/IDs do .gpurar (disponíveis e planejados)
 
 Opções:
   -o, --saida <caminho>  arquivo (ou pasta no unzip) de saída
   --chunk-mib <N>        tamanho do chunk em MiB (default 1.0)
-  --algoritmo <1|2>      algoritmo do .gpurar (default 2)
+  --algoritmo <nome|id>  codec do .gpurar (default 2/alg2; veja 'codecs';
+                           ex.: 1, 2, rle, lzss, lzw, lzrw, lzp, huffman, deflate)
+  --nivel <N>            nivel do codec (default 0; codecs da Onda 0 s� aceitam 0)
+  --filtro <none|delta|bcj|shuffle>  filtro revers�vel antes do codec
+                           (somente codecs novos; default none)
   --metodo <auto|deflate|stored>  método do zip (default auto)
   --parsing <guloso|otimo>  parsing do Deflate (default guloso)
   --podar <N>            DP ótimo: comprimentos por segmento (default 3; 0=exato)
@@ -498,6 +549,9 @@ struct Args {
     saida: Option<String>,
     chunk_mib: f64,
     algoritmo: i32,
+    algoritmo_nome: Option<String>,
+    nivel: i32,
+    filtro: i32,
     metodo: String,
     motor: String,
     parsing: String,
@@ -522,13 +576,16 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         return Err("__version__".to_string());
     }
     let comando = argv[0].clone();
-    if !matches!(comando.as_str(), "compress" | "decompress" | "deflate" | "inflate" | "zip" | "unzip") {
+    if !matches!(comando.as_str(), "compress" | "decompress" | "deflate" | "inflate" | "zip" | "unzip" | "codecs") {
         return Err(format!("comando desconhecido: {comando} (use --help)"));
     }
     let mut pos: Vec<String> = Vec::new();
     let mut saida = None;
     let mut chunk_mib = 1.0f64;
     let mut algoritmo = 2i32;
+    let mut algoritmo_nome: Option<String> = None;
+    let mut nivel = 0i32;
+    let mut filtro = 0i32;
     let mut metodo = "auto".to_string();
     let mut motor = "auto".to_string();
     let mut parsing = "guloso".to_string();
@@ -554,7 +611,27 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--algoritmo" => {
                 i += 1;
                 if i >= argv.len() { return Err("faltou valor para --algoritmo".to_string()); }
-                algoritmo = argv[i].parse().map_err(|_| "algoritmo inválido".to_string())?;
+                match argv[i].parse::<i32>() {
+                    Ok(n) => { algoritmo = n; algoritmo_nome = None; }
+                    Err(_) => { algoritmo_nome = Some(argv[i].clone()); }
+                }
+            }
+            "--nivel" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --nivel".to_string()); }
+                nivel = argv[i].parse().map_err(|_| "nivel inválido".to_string())?;
+                if nivel < 0 { return Err("nivel deve ser >= 0".to_string()); }
+            }
+            "--filtro" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --filtro".to_string()); }
+                filtro = match argv[i].as_str() {
+                    "none" | "nenhum" => 0,
+                    "delta" => 1,
+                    "bcj" | "bcj_x86" => 2,
+                    "shuffle" | "shuffle4" => 3,
+                    v => return Err(format!("filtro desconhecido: {v} (use none, delta, bcj ou shuffle)")),
+                };
             }
             "--metodo" => {
                 i += 1;
@@ -608,19 +685,21 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         }
         i += 1;
     }
-    if comando == "zip" {
+    if comando == "codecs" {
+        if !pos.is_empty() { return Err("codecs nao aceita arquivos de entrada".to_string()); }
+    } else if comando == "zip" {
         if pos.is_empty() { return Err("informe ao menos um arquivo para o zip".to_string()); }
     } else if pos.len() != 1 {
         return Err("informe exatamente um arquivo de entrada".to_string());
     }
-    if algoritmo != 1 && algoritmo != 2 { return Err("algoritmo deve ser 1 ou 2".to_string()); }
     if !(chunk_mib > 0.0) { return Err("chunk-mib deve ser > 0".to_string()); }
     if chunk_mib > 16.0 { return Err("chunk-mib deve ser <= 16 (limite do núcleo nativo)".to_string()); }
     if podar < 0 { return Err("podar deve ser >= 0".to_string()); }
     if iteracoes < 1 { return Err("iteracoes deve ser >= 1".to_string()); }
     if workers < 0 { return Err("workers deve ser >= 0".to_string()); }
-    Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, metodo, motor,
-              parsing, podar, iteracoes, workers, limite_mib, progresso, json })
+    Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, algoritmo_nome,
+              nivel, filtro, metodo, motor, parsing, podar, iteracoes, workers,
+              limite_mib, progresso, json })
 }
 
 fn emitir_final(
@@ -647,6 +726,69 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
     let parsing_i: i32 = if args.parsing == "otimo" { 1 } else { 0 };
     if args.progresso {
         definir_comando_progresso(&args.comando);
+    }
+    let alg_id = if let Some(nome) = &args.algoritmo_nome {
+        let c = CString::new(nome.as_str()).map_err(|_| "algoritmo inválido".to_string())?;
+        let id = unsafe { (core.codec_id_por_nome)(c.as_ptr()) };
+        if id < 0 {
+            return Err(format!("algoritmo desconhecido: {nome} (use 'gpurar-native codecs')"));
+        }
+        id
+    } else {
+        args.algoritmo
+    };
+    if args.comando == "codecs" {
+        let total = unsafe { (core.codec_total)() };
+        let mut itens: Vec<String> = Vec::new();
+        for idx in 0..total {
+            let mut info = codec_info_vazia();
+            let rc = unsafe { (core.codec_info_indice)(idx, &mut info) };
+            if rc != 0 {
+                return Err(core.ultimo_erro());
+            }
+            let nome = campo_cstr(&info.nome);
+            let desc = campo_cstr(&info.descricao);
+            let lic = campo_cstr(&info.licenca);
+            let estado = if info.implementado != 0 {
+                "implementado"
+            } else if info.id == 0 {
+                "reservado"
+            } else if info.faixa == (b'B' as i32) {
+                "fora-escopo"
+            } else {
+                "planejado"
+            };
+            let faixa = if info.faixa > 0 && info.faixa < 128 {
+                ((info.faixa as u8) as char).to_string()
+            } else {
+                "?".to_string()
+            };
+            if args.json {
+                itens.push(format!(
+                    "{{\"id\": {}, \"nome\": \"{}\", \"estado\": \"{}\", \"faixa\": \"{}\", \"implementado\": {}, \"gpu\": {}, \"nivel_min\": {}, \"nivel_max\": {}, \"filtros\": {}, \"licenca\": \"{}\", \"descricao\": \"{}\"}}",
+                    info.id, json_esc(&nome), estado, faixa,
+                    if info.implementado != 0 { "true" } else { "false" },
+                    if info.gpu != 0 { "true" } else { "false" },
+                    info.nivel_min, info.nivel_max, info.filtros,
+                    json_esc(&lic), json_esc(&desc)
+                ));
+            } else {
+                println!(
+                    "{:>3}  {:<10} {:<12} faixa={} gpu={} filtros=0x{:x}  {}  - {}",
+                    info.id, nome, estado, faixa,
+                    if info.gpu != 0 { "sim" } else { "nao" },
+                    info.filtros, lic, desc
+                );
+            }
+        }
+        if args.json {
+            println!(
+                "{{\"ok\": true, \"comando\": \"codecs\", \"total\": {}, \"codecs\": [{}]}}",
+                total,
+                itens.join(", ")
+            );
+        }
+        return Ok(());
     }
     // --motor cuda força a GPU; auto escolhe pelo limiar de cada comando.
     let escolher_cuda = |comando: &str, tamanho: u64| -> Result<Option<CudaMotor>, String> {
@@ -690,15 +832,52 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             if args.comando == "inflate" && args.motor == "cuda" {
                 return Err("inflate CUDA é em lote (unzip); use --motor auto/cpu para stream única".to_string());
             }
+            if args.comando == "compress" {
+                if alg_id < 1 {
+                    return Err("algoritmo 0 (stored) não pode ser usado para comprimir".to_string());
+                }
+                let mut info = codec_info_vazia();
+                let rc = unsafe { (core.codec_info_id)(alg_id, &mut info) };
+                if rc != 0 {
+                    return Err(format!("algoritmo inválido: {alg_id} (use 'gpurar-native codecs')"));
+                }
+                let nome = campo_cstr(&info.nome);
+                if info.implementado == 0 {
+                    return Err(format!(
+                        "codec {nome} (id {alg_id}) não está implementado nesta build (veja 'gpurar-native codecs')"
+                    ));
+                }
+                if (alg_id == 1 || alg_id == 2) && (args.nivel != 0 || args.filtro != 0) {
+                    return Err("alg1/alg2 não aceitam --nivel/--filtro; use um codec novo (rle, lzss, lzw, lzrw, lzp, huffman, deflate)".to_string());
+                }
+                if args.nivel < info.nivel_min || args.nivel > info.nivel_max {
+                    return Err(format!(
+                        "codec {nome} aceita nível {}..{} (padrão 0)",
+                        info.nivel_min, info.nivel_max
+                    ));
+                }
+                if args.filtro < 0 || (args.filtro != 0 && (info.filtros & (1 << args.filtro)) == 0) {
+                    return Err(format!("codec {nome} não suporta o filtro selecionado"));
+                }
+            }
             let cuda = if args.comando == "inflate" {
                 None
+            } else if args.comando == "compress" && alg_id > 2 {
+                None
+            } else if args.comando == "decompress" {
+                let novo = dados.len() >= 8 && &dados[..6] == b"GPURAR" && dados[7] > 2;
+                if novo {
+                    None
+                } else {
+                    escolher_cuda(&args.comando, dados.len() as u64)?
+                }
             } else {
                 escolher_cuda(&args.comando, dados.len() as u64)?
             };
             let out = match args.comando.as_str() {
                 "compress" => match &cuda {
-                    Some(g) => g.comprimir(&dados, chunk, args.algoritmo, args.progresso)?,
-                    None => core.comprimir(&dados, chunk, args.algoritmo, args.progresso)?,
+                    Some(g) => g.comprimir_ex(&dados, chunk, alg_id, args.nivel, args.filtro, args.progresso)?,
+                    None => core.comprimir_ex(&dados, chunk, alg_id, args.nivel, args.filtro, args.progresso)?,
                 },
                 "decompress" => match &cuda {
                     Some(g) => g.descomprimir(&dados, limite_bytes, args.progresso)?,
@@ -763,7 +942,7 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             };
             let extra = format!(
                 "\"entrada\": \"{}\", \"algoritmo\": {}, \"chunk_mib\": {}",
-                json_esc(entrada), args.algoritmo, args.chunk_mib
+                json_esc(entrada), alg_id, args.chunk_mib
             );
             let motor_json = if cuda.is_some() {
                 format!("nativo_cuda_core_{versao_core}")

@@ -1250,3 +1250,73 @@ paralelo. No 5700X (4 núcleos físicos/8 lógicos), 4 e 8 threads empatam.
   release automática inclui o `-SemDeps` de 34,97 MB).
 
 
+
+## Fase 6 — Onda 0 (codecs livres: registro, RLE/LZSS/LZW/LZRW/LZP/Huffman/Deflate e filtros)
+
+Data: 2026-12-20. Escopo entregue (detalhes em `docs/codecs-livres.md` e
+`docs/evolucao.md`): `native/gpurar_codec_api.h`, mini-header de payload de
+16 bytes, registro com 31 codecs (9 implementados: alg1, alg2, rle=12, lzss=13,
+lzw=14, lzrw=15, lzp=16, huffman=29, deflate=30), codecs próprios em
+`native/gpurar_codecs_impl.h`, filtros delta/bcj_x86/shuffle4, API C
+(`codec_total/info/id_por_nome/comprimir/descomprimir`, compressão ex com
+nível/filtro), CLI Rust (`codecs`, `--algoritmo nome|id`, `--nivel`,
+`--filtro`), `THIRD_PARTY_NOTICES.md` e a 12ª suíte `tests/test_codecs.py`.
+Algoritmos são **CPU** nesta onda (GPU opcional fica para ondas seguintes;
+`gpurar_cuda` presente com `--motor cuda` usa fallback CPU e reporta motor CPU).
+
+### Benchmark (4 MiB misto, CLI `gpurar-native`, CPU, chunk 1 MiB, mediana de 7)
+
+Dataset determinístico: 4 MiB de texto repetitivo + bytes 0..255 repetidos +
+300 KiB pseudoaleatórios (seed 20261220), recortado em 4 MiB; cada execução
+inclui startup da CLI e escrita em disco. Compressão e descompressão testadas
+com roundtrip validado por hash; mediana de 7 execuções (Ryzen 7 5700X).
+
+| codec | ID | razão | compressão (MiB/s) | descompressão (MiB/s) | observação |
+|---|---:|---:|---:|---:|---|
+| `rle` | 12 | 1,00× | 129,4 | 175,0 | PackBits; 4 chunks caíram em stored (payload >= chunk) |
+| `lzss` | 13 | 5,26× | 141,7 | 133,4 | janela 4 KiB, match 3–18, hash chain 32 |
+| `lzw` | 14 | 3,72× | 63,1 | 124,0 | 9–16 bits MSB-first; dicionário até 65.536 |
+| `lzrw` | 15 | 4,75× | 143,0 | 152,8 | LZRW1-like, hash 12 bits de entrada única |
+| `lzp` | 16 | 12,39× | 152,9 | 116,1 | contexto 4 B, tabela 64K, min match 8 |
+| `huffman` | 29 | 1,42× | 64,3 | 63,1 | Huffman canônico estático por bytes (freqs u32) |
+| `deflate` | 30 | 13,20× | 92,2 | 128,4 | Deflate RFC 1951 raw existente por chunk |
+
+Saída do `rle` = 4.194.412 bytes (4 MiB + headers de chunks/arquivo) porque os
+chunks foram armazenados sem compressão; as demais saídas foram gravadas em
+diretório temporário da execução. Razões/tempos servem de linha de base para as
+Ondas 1–3; números de outros datasets podem variar.
+
+### Validação e testes
+
+- `tests/test_codecs.py` (12ª suíte): **tudo certo** — registry/API C (31
+  entradas, 9 implementados), mini-header, roundtrip e interoperabilidade nos
+  dois sentidos com encoders/decoders Python puros para RLE PackBits, LZSS,
+  LZW, LZRW, LZP, Huffman canônico e filtros delta/bcj/shuffle, mais Deflate
+  contra `zlib` raw (`-15`), inclusive vazio, 1 byte, repetitivo, texto,
+  estruturado, aleatório e BCJ; `max_out` menor rejeitado; 7 truncamentos por
+  codec rejeitados sem crash; amostra de 118.240 B roundtrip; CLI `codecs`
+  texto/JSON, `--algoritmo` por nome e número, `--filtro` via CLI, progresso
+  em 3 chunks monotônico até 100%, erros esperados (lz4 planejado, nível
+  inválido, filtro em alg1/alg2, nome desconhecido), alg1/alg2 preservados e
+  fallback CPU com `gpurar_cuda` presente.
+- **12 suítes Python verdes** (`test_roundtrip`, `test_arquivo`, `test_mtf_par`,
+  `test_native`, `test_zip_deflate`, `test_cli`, `test_daemon`,
+  `test_core_nativo`, `test_cuda_deflate`, `test_progresso_workers`,
+  `test_fuzz_nativo`, `test_codecs`); `cargo test --release` do desktop: 3 ok.
+- **Fuzz/ASan**: `native/fuzz_target.cpp` ampliado para sintetizar mini-header
+  válido e chamar `codec_decode_payload` nos 7 codecs (teto 4096 B) e, no modo
+  standalone, semear corpos válidos + 150 mutações/truncamentos por codec;
+  `tools/build_fuzz_asan.ps1` compilou com MSVC `/fsanitize=address` e rodou
+  seed 42 com 600 iterações + sementes: `fuzz standalone ok`, sem erros.
+- **Builds afetados**: `gpurar_core.dll` (320.512 bytes), `gpurar_cuda.dll`
+  (1.318.912 bytes), `gpurar-native.exe` (268.288 bytes) recompilados;
+  `ci.yml` e `cuda.yml` executam `test_codecs.py`. Ação lint/YAML revalidada
+  com actionlint/PyYAML.
+- **Limitações assumidas na Onda 0**: codecs novos ainda sem aceleração GPU,
+  sem níveis (`--nivel` só 0) e sem `workers>1` dentro do codec; `.gpurar`
+  antigo (alg1/alg2) e Deflate/ZIP existentes permanecem inalterados; release
+  local `dist/release/v0.2.0/` não foi regenerada nesta onda (fica para a
+  Onda 5/produto); Python CLI/daemon/GUI ainda não expõem `--algoritmo` dos
+  codecs novos (Onda 5).
+
+
