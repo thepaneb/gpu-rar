@@ -500,15 +500,59 @@ em ordem recomendada:
     libFuzzer/ASan ainda como evolução futura (hoje fuzz determinístico
     Python). `--workers` não paraleliza o matching guloso CUDA.
 
-Estado final da Fase 4: **4A, 4B, 4C e 4D concluídas** em 2026-12-20. O CI
-principal (`.github/workflows/ci.yml`) segue CPU-only em 3 SOs; CUDA roda em
-`.github/workflows/cuda.yml` com runner self-hosted (GPU/driver + CUDA
-Toolkit); releases são geradas por `release.yml`/`tools/gerar_release*` com
-assinatura Authenticode opcional via secrets (`tools/assinar_windows.ps1`).
-Riscos/pendências assumidos: workflow CUDA/release ainda não executado em
-GitHub Actions real; certificado de assinatura real ausente; instalador do
-portátil Python (`tools/gpurar.iss`) não compilado; fuzz contínuo é
-determinístico em Python (libFuzzer/ASan como evolução futura).
+**Fase 5 — qualidade contínua e distribuição ampliada (opcional, concluída)**
+*(feito no ciclo 2026-12-20)*
+
+- **libFuzzer/ASan dos decoders C++**: `native/fuzz_target.cpp` inclui
+  `gpurar_core.cpp` no mesmo TU e exercita, para cada entrada, `.gpurar` com
+  limites de saída 1 MiB e 64 B, Deflate cru (1 MiB e 64 B) e `decode_payload`
+  direto (alg1/alg2, comprimento esperado derivado dos 2 primeiros bytes, sem
+  framing/CRC); exceções são absorvidas e erros de memória são detectados pelo
+  ASan. Modo standalone (`-DGPURAR_FUZZ_STANDALONE`, PRNG xorshift determinístico
+  + casos vazios estruturados) e modo libFuzzer (`LLVMFuzzerTestOneInput`).
+  `tools/build_fuzz_asan.ps1` compila com MSVC `/fsanitize=address` e roda o
+  lote (testado localmente: seeds 12648430 com 3000 iterações e 42 com 1500,
+  sem erros). `.github/workflows/fuzz.yml` ganhou o job `asan` (clang++
+  `-fsanitize=fuzzer,address`: ASan standalone 5000 iterações + libFuzzer 45 s
+  com corpus semeado por `.gpurar`/Deflate reais gerados pelo CLI) além da
+  matriz de seeds do fuzz Python.
+- **Instalador do portátil Python compilado**: `tools/gerar_release.ps1` aceita
+  `-ComPortatil` e, após o desktop, executa `empacotar_windows.ps1 -SemDeps`
+  (Python embutido + wheel + CLI nativa, ~237 MB de pasta) e
+  `compilar_instalador.ps1 -Tipo portatil` (`tools/gpurar.iss`), copiando
+  `gpurar-setup-0.2.0.exe` (**34,97 MB**) para a pasta de release.
+  `.github/workflows/release.yml` passa `-ComPortatil` e verifica o artefato.
+  Testado localmente: instalação silenciosa em pasta temporária ok;
+  `gpurar.cmd --version` → `gpurar 0.2.0`; `gpurar-native.exe --version` →
+  `gpurar-native 0.2.0 (core 0.2.0)`; desinstalação limpa.
+- **Validação do pipeline de assinatura**: `tools/testar_assinatura.ps1` cria
+  certificado code-signing self-signed temporário em `CurrentUser\My`, exporta
+  PFX (base64/senha) para as variáveis de ambiente de `tools/assinar_windows.ps1`,
+  assina uma cópia de `gpurar-desktop.exe` via `signtool` (Windows Kits), valida
+  `SignerCertificate`/Subject/Thumbprint com `Get-AuthenticodeSignature`
+  (Status `UnknownError` esperado para self-signed, sem tocar na raiz confiável
+  para evitar prompt) e remove certificado/arquivos temporários. Saída local:
+  `Successfully signed` + `Subject=CN=gpu-rar teste local`. O workflow usa os
+  mesmos secrets (`WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD`) antes dos
+  checksums.
+- **Lint de workflows**: `.github/actionlint.yaml` declara `self-hosted-runner`
+  label `gpu`; **actionlint 1.7.12** passou com 0 erros em `ci.yml`,
+  `release.yml`, `cuda.yml` e `fuzz.yml`; job `lint` adicionado ao `fuzz.yml`
+  (docker `rhysd/actionlint`); PyYAML confirma os 4 workflows.
+- **Validação local final**: `tools/gerar_release.ps1 -ComPortatil` gerou
+  `dist/release/v0.2.0/` com 9 arquivos (wheel 1,15 MB, CLI zip 0,69 MB,
+  desktop zip 2,00 MB, NSIS 1,60 MB, MSI 2,37 MB, Inno desktop 3,42 MB,
+  Inno portátil 34,97 MB, CHANGELOG.md, SHA256SUMS.txt); SHA-256 de todos os
+  arquivos conferido; instalação silenciosa do instalador portátil ok;
+  assinatura testada com certificado temporário; ASan standalone ok; 11 suítes
+  Python + 3 testes Rust do desktop + diretório `desktop/` verdes.
+- **Pendências externas assumidas**: workflows `release.yml`/`cuda.yml`/parte
+  `asan`/`lint` do `fuzz.yml` ainda não executados no GitHub Actions real
+  (runner self-hosted GPU e secrets de CA exigem infraestrutura externa);
+  certificado de CA real para assinatura; portátil com dependências completas
+  (torch/CUDA, ~3,3 GB) pode ser gerado localmente com
+  `empacotar_windows.ps1` + `compilar_instalador.ps1 -Tipo portatil` (a release
+  automática inclui o `-SemDeps` de 34,97 MB).
 
 ## 6. Arquivos relacionados
 
@@ -521,9 +565,9 @@ determinístico em Python (libFuzzer/ASan como evolução futura).
 - Núcleo nativo sem torch: `native/gpurar_core.cpp` (`.gpurar` + Deflate/ZIP
   + APIs de progresso/limite), `native/gpurar_cuda.cu` (alg2 + Deflate/ZIP
   CUDA + DP paralelo), `native/lz77_native.cu`, `native/deflate_pack.cu`,
-  `native/inflate_native.cu`, `native/lz77_cpu.cpp`; CLI Rust:
-  `native/cli_rust/src/main.rs` (`--motor`, `--progresso`, `--limite-mib`,
-  `--parsing/--podar/--iteracoes/--workers`).
+  `native/inflate_native.cu`, `native/lz77_cpu.cpp`, `native/fuzz_target.cpp`
+  (alvo libFuzzer/ASan); CLI Rust: `native/cli_rust/src/main.rs` (`--motor`,
+  `--progresso`, `--limite-mib`, `--parsing/--podar/--iteracoes/--workers`).
 - Desktop Tauri v2: `desktop/` (`desktop/README.md`, `desktop/ui/`,
   `desktop/src-tauri/src/main.rs`, `jobs.rs`, `tauri.conf.json`, `icons/`).
 - Build e distribuição: `tools/build_gpurar_core.ps1`,
@@ -532,9 +576,10 @@ determinístico em Python (libFuzzer/ASan como evolução futura).
   `tools/empacotar_windows.ps1`, `tools/gerar_release.ps1`,
   `tools/gerar_release_unix.sh`, `tools/compilar_instalador.ps1`,
   `tools/gpurar-desktop.iss`, `tools/gpurar.iss`,
-  `tools/assinar_windows.ps1`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
+  `tools/assinar_windows.ps1`, `tools/testar_assinatura.ps1`,
+  `tools/build_fuzz_asan.ps1`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
 - CI/workflows: `.github/workflows/ci.yml`, `release.yml`, `cuda.yml`,
-  `fuzz.yml`.
+  `fuzz.yml` (fuzz Python, ASan/libFuzzer e lint), `.github/actionlint.yaml`.
 - Testes (11 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
   `test_mtf_par.py`, `test_native.py`, `test_zip_deflate.py`, `test_cli.py`,
   `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,

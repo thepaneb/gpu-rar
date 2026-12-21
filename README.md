@@ -40,6 +40,7 @@ native/
   inflate_native.cu  # inflate Deflate/RFC1951 em CUDA (1 thread por stream)
   lz77_native.cu     # LZ77 guloso + fronteira de Pareto (para o DP) em CUDA
   lz77_cpu.cpp       # LZ77 guloso + DP de parsing otimo em CPU (C++/MSVC)
+  fuzz_target.cpp    # alvo libFuzzer/ASan dos decoders .gpurar e Deflate
   deflate_pack.cu    # tokens (varredura+histogramas) e bit-packing (CUB+atomicOr)
   gpurar_core.cpp    # núcleo .gpurar alg1/alg2 + Deflate/ZIP em C++ puro (sem Python/torch)
   gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch), fallback CPU
@@ -87,6 +88,8 @@ tools/
   compilar_instalador.ps1 # compila gpurar-desktop.iss / gpurar.iss (ISCC; -BaixarInno)
   gpurar-desktop.iss     # instalador Inno Setup do desktop nativo
   assinar_windows.ps1    # template Authenticode (secrets WINDOWS_CERT_PFX_BASE64/SENHA)
+  testar_assinatura.ps1  # valida a assinatura com certificado self-signed temporário
+  build_fuzz_asan.ps1    # compila/roda alvo standalone ASan (MSVC) dos decoders
   empacotar_windows.ps1  # wheel + pasta portátil Windows (Python/site-packages/DLLs)
   gpurar.iss             # template Inno Setup do instalador Windows
   build_deflate_pack.ps1 # compila native/deflate_pack.cu -> native/deflate_pack.dll
@@ -421,7 +424,9 @@ compila Windows/Linux/macOS, agrega os artefatos, gera changelog/checksums
 globais e publica no GitHub Release; assinatura Authenticode é opcional via
 secrets `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD`
 (`tools/assinar_windows.ps1`, template). Validação local (Windows): release
-completa em `dist/release/v0.2.0/` (8 arquivos), checksums conferidos,
+completa em `dist/release/v0.2.0/` (9 arquivos, incluindo o instalador do
+portátil Python `gpurar-setup-0.2.0.exe` ~34,97 MB gerado com `-ComPortatil`),
+checksums conferidos,
 instaladores Inno e NSIS instalados silenciosamente em pasta temporária com
 startup ok (incluindo bundle NSIS com `resources/gpurar-native.exe`). O CI de
 release compila sem CUDA (sem toolkit redist no runner); para incluir
@@ -452,7 +457,35 @@ release compila sem CUDA (sem toolkit redist no runner); para incluir
   monotônico/100%, stdout limpo, workers 0/4/8 byte-idênticos em CPU/CUDA,
   opções inválidas) — agora **11 suítes verdes**; README, `desktop/README.md`,
   `docs/evolucao.md` e `docs/resultados.md` atualizados. Fase 4 concluída
-  (4A–4D).
+  (4A-4D).
+
+**Fase 5 — qualidade contínua e distribuição ampliada (opcional, concluída)**:
+- **libFuzzer/ASan dos decoders C++**: `native/fuzz_target.cpp` exercita
+  `.gpurar` (limites 1 MiB/64 B), Deflate (1 MiB/64 B) e `decode_payload`
+  direto (alg1/alg2); `tools/build_fuzz_asan.ps1` compila/roda o alvo
+  standalone ASan no Windows/MSVC (`/fsanitize=address`); o workflow
+  `.github/workflows/fuzz.yml` ganhou o job `asan` (clang++
+  `-fsanitize=fuzzer,address`, ASan standalone 5000 iterações, libFuzzer 45 s
+  com corpus de `.gpurar`/Deflate reais) e o job `lint` (actionlint). Validação
+  local: standalone ASan 3000 e 1500 iterações (seeds 12648430 e 42) sem erros.
+- **Instalador do portátil Python compilado**: `tools/gerar_release.ps1
+  -ComPortatil` chama `empacotar_windows.ps1 -SemDeps` + `compilar_instalador.ps1
+  -Tipo portatil`; `gpurar-setup-0.2.0.exe` (**34,97 MB**) entra na release e
+  o `release.yml` passa `-ComPortatil` e verifica o artefato. Testado
+  silenciosamente em pasta temporária: `gpurar.cmd --version` → `gpurar 0.2.0`,
+  `gpurar-native.exe --version` → `0.2.0 (core 0.2.0)`; desinstalado limpo.
+- **Assinatura validada com certificado de teste**: `tools/testar_assinatura.ps1`
+  gera certificado self-signed temporário (`CurrentUser\My`), exporta PFX em
+  base64/senha, chama `tools/assinar_windows.ps1`, verifica
+  `Get-AuthenticodeSignature` (SignerCertificate/Subject/Thumbprint; Status
+  `UnknownError` esperado por não alterar a raiz confiável) e limpa tudo.
+  O caminho de secrets reais (`WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD`)
+  é o mesmo.
+- **Lint de workflows**: `.github/actionlint.yaml` declara o label
+  self-hosted `gpu`; **actionlint 1.7.12** passou sem erros em `ci.yml`,
+  `release.yml`, `cuda.yml` e `fuzz.yml`; YAML validado com PyYAML.
+  `README.md`, `docs/evolucao.md` (seção Fase 5) e `docs/resultados.md`
+  atualizados; 11 suítes Python + testes Rust do desktop continuam verdes.
 
 ## Etapas implementadas
 

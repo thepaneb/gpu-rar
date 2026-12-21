@@ -19,7 +19,8 @@ param(
     [switch]$PularTauri,
     [switch]$PularInno,
     [switch]$BaixarInno,
-    [switch]$SemMeta
+    [switch]$SemMeta,
+    [switch]$ComPortatil
 )
 $ErrorActionPreference = "Stop"
 $raiz = Split-Path -Parent $PSScriptRoot
@@ -100,6 +101,21 @@ if (-not $PularInno) {
         Write-Host "aviso: instalador Inno Setup não compilado: $($_.Exception.Message)" -ForegroundColor Yellow
     }
 } else { Write-Host "Inno Setup pulado (-PularInno)" }
+
+if ($ComPortatil) {
+    Write-Host "== portátil Python (-SemDeps) + instalador Inno Setup =="
+    & powershell -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "empacotar_windows.ps1") -SemDeps
+    if ($LASTEXITCODE -ne 0) { throw "empacotar_windows falhou ($LASTEXITCODE)" }
+    $argsPort = @("-ExecutionPolicy","Bypass","-File",(Join-Path $PSScriptRoot "compilar_instalador.ps1"),"-Tipo","portatil")
+    if ($BaixarInno) { $argsPort += "-BaixarInno" }
+    & powershell @argsPort
+    $setupPort = Join-Path $raiz "dist\gpurar-setup-$Versao.exe"
+    if (Test-Path $setupPort) {
+        Copy-Item $setupPort (Join-Path $Saida "gpurar-setup-$Versao.exe") -Force
+    } else {
+        Write-Host "aviso: instalador do portátil (gpurar-setup-$Versao.exe) não gerado" -ForegroundColor Yellow
+    }
+}
 
 Write-Host "== [6/7] assinatura (opcional) =="
 if ($env:WINDOWS_CERT_PFX_BASE64 -and $env:WINDOWS_CERT_PASSWORD) {

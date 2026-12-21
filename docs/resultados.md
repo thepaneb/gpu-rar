@@ -1117,6 +1117,7 @@ argumentos de todas as operações, executa em processo filho com
 | `gpu-rar_0.2.0_x64-setup.exe` | 1,60 MB | bundle Tauri NSIS com `resources/` embutidos |
 | `gpu-rar_0.2.0_x64_en-US.msi` | 2,37 MB | bundle Tauri MSI (WiX) |
 | `gpurar-desktop-setup-0.2.0.exe` | 3,42 MB | instalador Inno Setup compilado (`gpurar-desktop.iss`) |
+| `gpurar-setup-0.2.0.exe` | 34,97 MB | instalador Inno Setup do portátil Python `-SemDeps` (Fase 5) |
 | `CHANGELOG.md` | — | git log desde a tag anterior (ou últimas 60 mudanças) |
 | `SHA256SUMS.txt` | — | SHA-256 de todos os arquivos da release |
 
@@ -1210,5 +1211,42 @@ paralelo. No 5700X (4 núcleos físicos/8 lógicos), 4 e 8 threads empatam.
   autodetecção de CUDA Toolkit padrão não exercitada localmente (só redist);
   fuzz contínuo é determinístico em Python (libFuzzer/ASan como evolução
   futura); `workers` não paraleliza o guloso CUDA.
+
+
+
+## Fase 5 (opcional) — libFuzzer/ASan, portátil Python compilado, assinatura testada e lint
+
+- **libFuzzer/ASan**: `native/fuzz_target.cpp` exercita por entrada `.gpurar`
+  (limites 1 MiB/64 B), Deflate cru (1 MiB/64 B) e `decode_payload` (alg1/alg2)
+  sem framing/CRC; exceções absorvidas, erros de memória detectados pelo ASan.
+  `tools/build_fuzz_asan.ps1` (MSVC `/fsanitize=address` standalone) validado
+  localmente: seed 12648430 com 3000 iterações e seed 42 com 1500 iterações,
+  ambos `fuzz standalone ok` sem erros. `.github/workflows/fuzz.yml` agora tem
+  job `asan` (clang++ `-fsanitize=fuzzer,address`: standalone ASan 5000
+  iterações + libFuzzer 45 s com corpus `.gpurar`/Deflate reais) e job `lint`.
+- **Portátil Python compilado**: `tools/gerar_release.ps1 -ComPortatil` gerou
+  `gpurar-setup-0.2.0.exe` (34,97 MB; pasta portátil `-SemDeps` ~237 MB +
+  LZMA2, compilação ISCC 29,6 s). Instalado silenciosamente em pasta temporária:
+  `gpurar.cmd --version` → `gpurar 0.2.0`; `gpurar-native.exe --version` →
+  `gpurar-native 0.2.0 (core 0.2.0)`; removido pelo desinstalador. A release
+  final local `dist/release/v0.2.0/` tem 9 arquivos (+ CHANGELOG/SHA256SUMS) e
+  todos os SHA-256 conferem; `release.yml` passa `-ComPortatil` e verifica o
+  artefato.
+- **Assinatura com certificado de teste**: `tools/testar_assinatura.ps1` cria
+  certificado code-signing self-signed temporário (`CurrentUser\My`), exporta
+  PFX em base64/senha, chama `tools/assinar_windows.ps1` (signtool do Windows
+  Kits `10.0.26100.0`), verifica `Get-AuthenticodeSignature`
+  (SignerCertificate `CN=gpu-rar teste local`, thumbprint igual ao certificado
+  de teste, Status `UnknownError` esperado por não alterar a raiz confiável) e
+  limpa certificado/arquivos. Saída: `Successfully signed` + verificação ok.
+  (Uma tentativa inicial de importar o certificado em `CurrentUser\Root`
+  mostrou prompt do Windows — removida para manter o teste não interativo.)
+- **Lint**: `.github/actionlint.yaml` (`self-hosted-runner: labels: [gpu]`);
+  actionlint 1.7.12 passou com exit 0 nos 4 workflows; PyYAML ok. O `fuzz.yml`
+  ganhou job `lint` (docker `rhysd/actionlint:latest`).
+- **Pendências externas**: execução real dos workflows de release/CUDA/asan no
+  GitHub Actions (runner self-hosted GPU + secrets de CA); certificado de CA
+  real; portátil com torch/CUDA (~3,3 GB) pode ser gerado localmente (a
+  release automática inclui o `-SemDeps` de 34,97 MB).
 
 

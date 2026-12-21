@@ -1,8 +1,10 @@
 name: fuzz
 
-# Fuzz determinístico noturno (e manual): roda tests/test_fuzz_nativo.py no
-# Linux com várias seeds (GPURAR_FUZZ_SEED) — mutações/truncamentos de
-# .gpurar/Deflate/ZIP, zip bombs, limites e opções da CLI nativa.
+# Fuzz determinístico noturno (e manual) + ASan/libFuzzer dos decoders C++.
+# Matrix de seeds roda tests/test_fuzz_nativo.py no Linux; o job asan compila
+# native/fuzz_target.cpp com clang++ (-fsanitize=fuzzer,address) e roda o
+# libFuzzer com corpus semeado por .gpurar/Deflate reais; o job lint roda
+# actionlint nos workflows.
 on:
   schedule:
     - cron: "23 3 * * *"
@@ -34,3 +36,51 @@ jobs:
         env:
           GPURAR_FUZZ_SEED: ${{ matrix.seed }}
         run: python tests/test_fuzz_nativo.py
+
+  asan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compilar núcleo C++ + CLI Rust (CPU)
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          bash tools/build_native_unix.sh
+      - name: Compilar alvos ASan/libFuzzer dos decoders
+        shell: bash
+        run: |
+          mkdir -p dist
+          clang++ -std=c++17 -O1 -g -DGPURAR_FUZZ_STANDALONE -fsanitize=address \
+            -I native native/fuzz_target.cpp native/lz77_cpu.cpp -pthread -o dist/fuzz_asan
+          clang++ -std=c++17 -O1 -g -fsanitize=fuzzer,address \
+            -I native native/fuzz_target.cpp native/lz77_cpu.cpp -pthread -o dist/fuzz_libfuzzer
+      - name: ASan standalone (5000 iterações)
+        shell: bash
+        run: ./dist/fuzz_asan 12648430 5000
+      - name: libFuzzer com corpus .gpurar/Deflate reais (45 s)
+        shell: bash
+        run: |
+          mkdir -p corpus
+          python -c "import pathlib; pathlib.Path('seed.txt').write_text(('gpu-rar fuzz corpus ' + 'abcd1234'*50 + '\n')*40)"
+          ./native/gpurar-native compress seed.txt -o corpus/seed_gpurar --motor cpu
+          ./native/gpurar-native deflate seed.txt -o corpus/seed_deflate --motor cpu
+          python - <<'PY'
+          import pathlib
+          p = pathlib.Path("seed.txt")
+          p.write_bytes(bytes(range(256)) * 8 + b"banana" * 200)
+          PY
+          ./native/gpurar-native compress seed.txt -o corpus/seed_gpurar2 --motor cpu
+          ./native/gpurar-native deflate seed.txt -o corpus/seed_deflate2 --motor cpu
+          ./dist/fuzz_libfuzzer -max_total_time=45 -max_len=65536 -rss_limit_mb=2048 corpus
+
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: actionlint em todos os workflows
+        shell: bash
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest

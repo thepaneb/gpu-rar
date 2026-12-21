@@ -17,6 +17,8 @@ native/gpurar-native
 native/*.lib
 native/*.exp
 native/*.pdb
+native/*.obj
+native/*.ilk
 native/cli_rust/target/
 desktop/src-tauri/target/
 desktop/src-tauri/gen/

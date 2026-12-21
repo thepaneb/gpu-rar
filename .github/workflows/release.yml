@@ -62,9 +62,9 @@ jobs:
         run: |
           $tag = "$env:TAG_NAME"
           $versao = $tag.TrimStart("v")
-          powershell -ExecutionPolicy Bypass -File tools/gerar_release.ps1 -Versao $versao -Tag $tag -Saida "dist\release" -SemMeta
+          powershell -ExecutionPolicy Bypass -File tools/gerar_release.ps1 -Versao $versao -Tag $tag -Saida "dist\release" -SemMeta -ComPortatil
           $faltando = @()
-          foreach ($pat in @("gpu_rar-*.whl", "gpurar-native-*.zip", "gpurar-desktop-*.zip", "gpurar-desktop-setup-*.exe")) {
+          foreach ($pat in @("gpu_rar-*.whl", "gpurar-native-*.zip", "gpurar-desktop-*.zip", "gpurar-desktop-setup-*.exe", "gpurar-setup-*.exe")) {
             if (-not (Get-ChildItem "dist\release" -Filter $pat -ErrorAction SilentlyContinue)) { $faltando += $pat }
           }
           if ($faltando.Count -gt 0) { throw "artefatos ausentes na release: $($faltando -join ', ')" }
