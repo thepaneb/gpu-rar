@@ -772,16 +772,23 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   `k_gather_lz` (saída byte-idêntica); compressão em lote usa o matcher LZ77
   CUDA (`min_len=4`, `max_len=258`, janela 65535, cadeia 64) e o emissor
   `codec_lzvn_body_from_matches` (literais embutidos, `sml_d`/`lrg_d`,
-  `pre_d`/`sml_m`/`lrg_m`, EOS). Hooks em `gpurar_core.cpp`, CLI Rust
+  `pre_d`/`sml_m`/`lrg_m`, EOS). Otimizações do lote: descompressão com
+  pointer jumping de 4 passos (4^r), buffers de dispositivo persistentes e
+  grupos de até 256 chunks; compressão de chunks <=64 KiB por
+  `k_encode_lzvn_chunks` (1 thread/bloco, hash de 8192 buckets `uint16_t`
+  em shared memory, matches 4..258, janela 65535) numa chamada, e chunks
+  maiores pelo pipeline LZ77+CUB. Hooks em `gpurar_core.cpp`, CLI Rust
   `suporta_gpu_lz` e registro `gpu=1` no ID 25; `gpurar/codecs.py` passou a
   aliasar símbolos `gpurar_cuda_*` para `gpurar_core_*` corrigindo
   `usar_cuda=True`. Benchmark in-process (4 MiB misto, mediana de 7, API C):
-  compressão GPU 42,6/75,1/148,2 MiB/s e CPU 140,0/145,9/146,0 (chunks
-  32 KiB/64 KiB/1 MiB); descompressão GPU 183–210 MiB/s e CPU 315–327;
-  stream GPU ~0,2–0,34% maior que o vendor. Testes CUDA em
-  `test_codecs_modern.py`, wrapper em `test_produto.py`; demais codecs
-  modernos (Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density) seguem CPU-only por
-  serem sequenciais em range/entropia/modelo/estado.
+  compressão GPU 235-240/158/150-154 MiB/s e CPU 139-141/147/146-147 (chunks
+  32 KiB/64 KiB/1 MiB); descompressão GPU 282-290/281-286/259-267 e CPU
+  328-341/327-341/331; stream GPU ~5-9% maior em chunks pequenos (matcher
+  hash) e ~0,2-0,3% em 1 MiB; compressão GPU supera o CPU, descompressão
+  fica ~10-20% atrás. Testes CUDA em `test_codecs_modern.py` (32/64/128 KiB),
+  wrapper em `test_produto.py`; demais codecs modernos
+  (Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density) seguem CPU-only por serem
+  sequenciais em range/entropia/modelo/estado.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

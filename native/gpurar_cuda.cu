@@ -1751,10 +1751,14 @@ __global__ void k_jump_lz(const uint32_t* __restrict__ a, uint32_t* __restrict__
                           uint32_t n, int* __restrict__ flag) {
     uint32_t p = blockIdx.x * blockDim.x + threadIdx.x;
     if (p >= n) return;
+    // Quatro passos de pointer jumping por rodada (4^r): menos rodadas e
+    // menos escritas que o dobramento 2x, mantendo os mesmos destinos raiz.
     uint32_t q = a[p];
     uint32_t r = a[q];
-    b[p] = r;
-    if (a[r] != r) atomicOr(flag, 1);
+    uint32_t s = a[r];
+    uint32_t t = a[s];
+    b[p] = t;
+    if (a[t] != t) atomicOr(flag, 1);
 }
 
 __global__ void k_gather_lz(const uint32_t* __restrict__ root,
@@ -1847,6 +1851,209 @@ inline std::vector<uint8_t> codec_lzvn_body_from_matches(const uint8_t* in, size
     return out;
 }
 
+// ---------------------------------------------------------------------------
+// LZVN: encoder sequencial por chunk na GPU (1 thread/bloco, tabela hash em
+// shared memory) para chunks pequenos (<=64 KiB). Evita o custo por chunk do
+// pipeline LZ77+CUB (sorts/scans/sincronizacoes) quando ha muitos chunks.
+// O stream gerado e LZVN valido; nao e byte-identico ao vendor.
+// ---------------------------------------------------------------------------
+__device__ __forceinline__ uint32_t lzvn_dev_emit_lit(const uint8_t* in, uint32_t from,
+                                                      uint32_t count, uint8_t* out,
+                                                      uint32_t op, uint32_t cap,
+                                                      bool& ok) {
+    const uint8_t* p = in + from;
+    uint32_t L = count;
+    while (L > 15) {
+        uint32_t x = L < 271 ? L : 271;
+        if (op + 2 + x > cap) { ok = false; return op; }
+        out[op++] = 0xE0;
+        out[op++] = (uint8_t)(x - 16);
+        for (uint32_t i = 0; i < x; ++i) out[op++] = p[i];
+        p += x;
+        L -= x;
+    }
+    if (L > 0) {
+        if (op + 1 + L > cap) { ok = false; return op; }
+        out[op++] = (uint8_t)(0xE0 + L);
+        for (uint32_t i = 0; i < L; ++i) out[op++] = p[i];
+    }
+    return op;
+}
+
+__device__ __forceinline__ uint32_t lzvn_dev_emit_match_rest(uint8_t* out, uint32_t op,
+                                                             uint32_t M, uint32_t cap,
+                                                             bool& ok) {
+    while (M > 15) {
+        uint32_t x = M < 271 ? M : 271;
+        if (op + 2 > cap) { ok = false; return op; }
+        out[op++] = 0xF0;
+        out[op++] = (uint8_t)(x - 16);
+        M -= x;
+    }
+    if (M > 0) {
+        if (op + 1 > cap) { ok = false; return op; }
+        out[op++] = (uint8_t)(0xF0 + M);
+    }
+    return op;
+}
+
+__global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t total,
+                                     uint32_t chunk_size, uint32_t nch,
+                                     uint8_t* __restrict__ out,
+                                     uint32_t out_cap, uint32_t* __restrict__ lens) {
+    __shared__ uint16_t tab[8192];
+    for (int b = threadIdx.x; b < 8192; b += blockDim.x) tab[b] = 0xFFFFu;
+    __syncthreads();
+    if (threadIdx.x != 0) return;
+    uint32_t ci = blockIdx.x;
+    if (ci >= nch) return;
+    uint32_t off = ci * chunk_size;
+    uint32_t n = total - off;
+    if (n > chunk_size) n = chunk_size;
+    const uint8_t* src = in + off;
+    uint8_t* dst = out + (size_t)ci * (size_t)out_cap;
+    uint32_t cap = out_cap;
+    uint32_t op = 0;
+    bool ok = true;
+    uint32_t pos = 0, lit_start = 0, prev_d = 0;
+    while (pos + 4 <= n) {
+        uint32_t v = (uint32_t)src[pos] | ((uint32_t)src[pos + 1] << 8) |
+                     ((uint32_t)src[pos + 2] << 16) | ((uint32_t)src[pos + 3] << 24);
+        uint32_t h = (v * 2654435761u) >> 19;  // 8192 buckets
+        uint16_t cand16 = tab[h];
+        tab[h] = (uint16_t)pos;
+        uint32_t best_len = 0, best_dist = 0;
+        if (cand16 != 0xFFFFu) {
+            uint32_t cand = (uint32_t)cand16;
+            if (cand < pos) {
+                uint32_t dist = pos - cand;
+                uint32_t lim = n - pos;
+                if (lim > 258) lim = 258;
+                uint32_t l = 0;
+                while (l < lim && src[cand + l] == src[pos + l]) ++l;
+                if (l >= 4 && dist <= 65535) {
+                    best_len = l;
+                    best_dist = dist;
+                }
+            }
+        }
+        if (best_len >= 4) {
+            uint32_t run = pos - lit_start;
+            uint32_t k = run < 3 ? run : 3;
+            if (run > k) op = lzvn_dev_emit_lit(src, lit_start, run - k, dst, op, cap, ok);
+            if (!ok) break;
+            uint32_t M = best_len, D = best_dist;
+            if (D == prev_d) {
+                if (k > 0) {
+                    uint32_t max0 = 10 - 2 * k;
+                    uint32_t m0 = M < max0 ? M : max0;
+                    if (op + 1 + k > cap) { ok = false; break; }
+                    dst[op++] = (uint8_t)((k << 6) | ((m0 - 3) << 3) | 6);
+                    for (uint32_t i = 0; i < k; ++i) dst[op++] = src[pos - k + i];
+                    M -= m0;
+                }
+                op = lzvn_dev_emit_match_rest(dst, op, M, cap, ok);
+            } else {
+                uint32_t max0 = 10 - 2 * k;
+                uint32_t m0 = M < max0 ? M : max0;
+                uint32_t hdr = (k << 6) | ((m0 - 3) << 3);
+                if (D < 1536) {
+                    if (op + 2 + k > cap) { ok = false; break; }
+                    dst[op++] = (uint8_t)(hdr | ((D >> 8) & 0x07));
+                    dst[op++] = (uint8_t)(D & 0xFF);
+                } else {
+                    if (op + 3 + k > cap) { ok = false; break; }
+                    dst[op++] = (uint8_t)(hdr | 0x07);
+                    dst[op++] = (uint8_t)(D & 0xFF);
+                    dst[op++] = (uint8_t)((D >> 8) & 0xFF);
+                }
+                for (uint32_t i = 0; i < k; ++i) dst[op++] = src[pos - k + i];
+                M -= m0;
+                op = lzvn_dev_emit_match_rest(dst, op, M, cap, ok);
+                if (ok) prev_d = D;
+            }
+            if (!ok) break;
+            pos += best_len;
+            lit_start = pos;
+        } else {
+            ++pos;
+        }
+    }
+    if (ok && lit_start < n)
+        op = lzvn_dev_emit_lit(src, lit_start, n - lit_start, dst, op, cap, ok);
+    if (ok && op + 8 <= cap) {
+        dst[op++] = 0x06;
+        for (int i = 0; i < 7; ++i) dst[op++] = 0;
+        lens[ci] = op;
+    } else {
+        lens[ci] = 0xFFFFFFFFu;
+    }
+}
+
+struct LzvnEncDev {
+    uint8_t *in = nullptr, *out = nullptr;
+    uint32_t* lens = nullptr;
+    size_t cap_in = 0, cap_out = 0, cap_lens = 0;
+};
+static LzvnEncDev g_le;
+
+static bool le_alloc(void** p, size_t& cap, size_t need) {
+    if (need <= cap) return true;
+    if (*p) {
+        cudaFree(*p);
+        *p = nullptr;
+        cap = 0;
+    }
+    if (cudaMalloc(p, need) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    cap = need;
+    return true;
+}
+
+bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size,
+                             std::vector<std::vector<uint8_t>>& bodies) {
+    g_ultimo_gpu = false;
+    if (!in || n == 0 || chunk_size == 0 || chunk_size > 65536 || n > 0xFFFFFFFFull)
+        return false;
+    size_t nch = (n + chunk_size - 1) / chunk_size;
+    if (nch > 0x7FFFFFFFull) return false;
+    uint32_t cap = (uint32_t)(chunk_size + (chunk_size >> 3) + 256);
+    size_t out_bytes = nch * (size_t)cap;
+    if (out_bytes > n * 4 + (1u << 20)) return false;  // chunks minusculos: usa pipeline CUB
+    size_t lens_bytes = nch * sizeof(uint32_t);
+    if (!le_alloc(reinterpret_cast<void**>(&g_le.in), g_le.cap_in, n)) return false;
+    if (!le_alloc(reinterpret_cast<void**>(&g_le.out), g_le.cap_out, out_bytes)) return false;
+    if (!le_alloc(reinterpret_cast<void**>(&g_le.lens), g_le.cap_lens, lens_bytes)) return false;
+    if (cudaMemcpy(g_le.in, in, n, cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    k_encode_lzvn_chunks<<<(unsigned)nch, 256>>>(g_le.in, (uint32_t)n, (uint32_t)chunk_size,
+                                                 (uint32_t)nch, g_le.out, cap, g_le.lens);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    std::vector<uint32_t> h_lens(nch);
+    if (cudaMemcpy(h_lens.data(), g_le.lens, lens_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    for (size_t i = 0; i < nch; ++i)
+        if (h_lens[i] == 0xFFFFFFFFu || h_lens[i] > cap) return false;
+    std::vector<uint8_t> h_out(out_bytes);
+    if (cudaMemcpy(h_out.data(), g_le.out, out_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    bodies.assign(nch, {});
+    for (size_t i = 0; i < nch; ++i) {
+        bodies[i].assign(h_out.begin() + i * (size_t)cap,
+                         h_out.begin() + i * (size_t)cap + (size_t)h_lens[i]);
+    }
+    g_ultimo_gpu = true;
+    return true;
+}
+
 bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_size, int nivel,
                            std::vector<std::vector<uint8_t>>& bodies) {
     (void)nivel;  // GPU usa matching LZ77 proprio (nivel/HC nao alteram o stream GPU)
@@ -1854,6 +2061,8 @@ bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_si
     if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9 || alg == 25)) return false;
     if (!in || n == 0 || chunk_size == 0) return false;
     if (n > 0xFFFFFFFFull) return false;
+    if (alg == 25 && chunk_size <= 65536)
+        return compress_lzvn_small_gpu(in, n, chunk_size, bodies);
     int min_len, max_len, janela, cadeia;
     if (alg == 3 || alg == 4) {
         // max_len moderado (como o Deflate CUDA): o custo do k_cands cresce
@@ -1915,6 +2124,29 @@ bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_si
     return true;
 }
 
+struct LzDecompDev {
+    uint8_t *comp = nullptr, *out = nullptr, *init = nullptr;
+    uint32_t* pool = nullptr;
+    int* flag = nullptr;
+    size_t cap_comp = 0, cap_out = 0, cap_init = 0, cap_pool = 0;
+};
+static LzDecompDev g_dd;
+
+static bool dd_alloc(void** p, size_t& cap, size_t need) {
+    if (*p && need <= cap) return true;
+    if (*p) {
+        cudaFree(*p);
+        *p = nullptr;
+        cap = 0;
+    }
+    if (cudaMalloc(p, need) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    cap = need;
+    return true;
+}
+
 bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
                              const std::vector<size_t>& lens,
                              const std::vector<uint64_t>& expected,
@@ -1945,7 +2177,7 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
             size_t j = pending[idx];
             uint64_t out_try = group_out + expected[j];
             uint64_t comp_try = group_comp + lens[j];
-            if (!group.empty() && (group.size() >= 64 || out_try > LIMITE || comp_try > LIMITE))
+            if (!group.empty() && (group.size() >= 256 || out_try > LIMITE || comp_try > LIMITE))
                 break;
             if (out_try > LIMITE || comp_try > LIMITE) break;
             group.push_back(j);
@@ -1974,46 +2206,43 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
         }
         std::vector<uint8_t> h_out((size_t)group_out);
         std::vector<int32_t> h_tok_n((size_t)n, -1);
-        uint8_t *d_comp = nullptr, *d_out = nullptr, *d_init = nullptr;
-        uint32_t *d_coff = nullptr, *d_clen = nullptr, *d_ooff = nullptr, *d_ocap = nullptr;
-        uint32_t *d_parentA = nullptr, *d_parentB = nullptr;
-        uint32_t *d_tok_desc = nullptr, *d_tok_val = nullptr, *d_tok_start = nullptr;
-        int32_t* d_tok_n = nullptr;
-        int* d_jump_flag = nullptr;
         bool ok = true;
-        auto limpar = [&]() {
-            if (d_comp) cudaFree(d_comp);
-            if (d_out) cudaFree(d_out);
-            if (d_init) cudaFree(d_init);
-            if (d_coff) cudaFree(d_coff);
-            if (d_clen) cudaFree(d_clen);
-            if (d_ooff) cudaFree(d_ooff);
-            if (d_ocap) cudaFree(d_ocap);
-            if (d_parentA) cudaFree(d_parentA);
-            if (d_parentB) cudaFree(d_parentB);
-            if (d_tok_desc) cudaFree(d_tok_desc);
-            if (d_tok_val) cudaFree(d_tok_val);
-            if (d_tok_start) cudaFree(d_tok_start);
-            if (d_tok_n) cudaFree(d_tok_n);
-            if (d_jump_flag) cudaFree(d_jump_flag);
-        };
         size_t comp_alloc = group_comp ? (size_t)group_comp : 1;
         size_t out_alloc = group_out ? (size_t)group_out : 1;
         size_t n32 = (size_t)go;
-        if (cudaMalloc(&d_comp, comp_alloc) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_out, out_alloc) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_init, out_alloc) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_coff, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_clen, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_ooff, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_ocap, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_tok_n, sizeof(int32_t) * (size_t)n) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_parentA, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_parentB, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_tok_desc, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_tok_val, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_tok_start, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_jump_flag, sizeof(int)) != cudaSuccess) ok = false;
+        // Buffers persistentes entre grupos/chamadas: evita dezenas de
+        // cudaMalloc/cudaFree por lote (so cresce quando necessario).
+        if (!dd_alloc(reinterpret_cast<void**>(&g_dd.comp), g_dd.cap_comp, comp_alloc))
+            ok = false;
+        if (ok && !dd_alloc(reinterpret_cast<void**>(&g_dd.out), g_dd.cap_out, out_alloc))
+            ok = false;
+        if (ok && !dd_alloc(reinterpret_cast<void**>(&g_dd.init), g_dd.cap_init, out_alloc))
+            ok = false;
+        size_t need_pool = (5 * n32 + 5 * (size_t)n) * sizeof(uint32_t);
+        if (ok && !dd_alloc(reinterpret_cast<void**>(&g_dd.pool), g_dd.cap_pool, need_pool))
+            ok = false;
+        if (ok && !g_dd.flag) {
+            if (cudaMalloc(reinterpret_cast<void**>(&g_dd.flag), sizeof(int)) != cudaSuccess) {
+                cudaGetLastError();
+                ok = false;
+            }
+        }
+        uint8_t* d_comp = g_dd.comp;
+        uint8_t* d_out = g_dd.out;
+        uint8_t* d_init = g_dd.init;
+        uint32_t* pool = g_dd.pool;
+        uint32_t* d_parentA = pool;
+        uint32_t* d_parentB = pool + n32;
+        uint32_t* d_tok_desc = pool + 2 * n32;
+        uint32_t* d_tok_val = pool + 3 * n32;
+        uint32_t* d_tok_start = pool + 4 * n32;
+        uint32_t* base = pool + 5 * n32;
+        uint32_t* d_coff = base;
+        uint32_t* d_clen = base + (size_t)n;
+        uint32_t* d_ooff = base + 2 * (size_t)n;
+        uint32_t* d_ocap = base + 3 * (size_t)n;
+        int32_t* d_tok_n = reinterpret_cast<int32_t*>(base + 4 * (size_t)n);
+        int* d_jump_flag = g_dd.flag;
         if (ok && cudaMemcpy(d_comp, h_comp.data(), comp_alloc,
                              cudaMemcpyHostToDevice) != cudaSuccess)
             ok = false;
@@ -2090,11 +2319,9 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
                              cudaMemcpyDeviceToHost) != cudaSuccess)
             ok = false;
         if (!ok) {
-            limpar();
             cudaGetLastError();
             return false;
         }
-        limpar();
         for (int k = 0; k < n; ++k) {
             size_t j = group[(size_t)k];
             outs[j].assign(h_out.begin() + h_ooff[(size_t)k],

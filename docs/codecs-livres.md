@@ -417,16 +417,21 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   truncamentos delas no ASan/libFuzzer; CI passou a rodar `test_hardening.py`.
 
 - **Onda CUDA moderna 1 - LZVN (ID 25) em lote (concluída em 2026-12-21)**:
-  `dev_parse_lzvn_tokens` + pointer jumping para descompressão paralela
-  byte-idêntica (semântica vendor completa: literais, matches combinados,
-  `pre_d`, match-only, `nop`, EOS de 8 bytes exatos) e compressão via matcher
-  LZ77 CUDA + emissor próprio `codec_lzvn_body_from_matches` (literais
-  embutidos, `pre_d`/`sml_m`/`lrg_m`, stream válido não byte-idêntico ao
-  vendor). Registro `gpu=1` no ID 25; CLI Rust `--motor cuda`; wrapper
+  `dev_parse_lzvn_tokens` + pointer jumping (4 passos por rodada, buffers de
+  dispositivo persistentes, grupos até 256 chunks) para descompressão
+  paralela byte-idêntica (semântica vendor completa: literais, matches
+  combinados, `pre_d`, match-only, `nop`, EOS de 8 bytes exatos);
+  compressão em chunks <=64 KiB com `k_encode_lzvn_chunks` (1 thread/bloco,
+  hash de 8192 buckets `uint16_t` em shared memory) gerando stream em uma
+  chamada, e chunks >64 KiB via matcher LZ77 CUDA + emissor próprio
+  `codec_lzvn_body_from_matches` (literais embutidos, `pre_d`/`sml_m`/
+  `lrg_m`). Registro `gpu=1` no ID 25; CLI Rust `--motor cuda`; wrapper
   Python `usar_cuda=True` corrigido (alias `gpurar_cuda_*`); testes CUDA em
-  `test_codecs_modern.py` e `test_produto.py`; benchmark em
-  `docs/resultados.md` (GPU ainda mais lenta que CPU nesta máquina, stream
-  ~0,2-0,34% maior). Demais codecs modernos (Zstd/Brotli/LZMA/LZHAM/PPMd/
+  `test_codecs_modern.py` (32/64/128 KiB) e `test_produto.py`; benchmark em
+  `docs/resultados.md`: compressão GPU 235-240/158/150-154 MiB/s (supera o
+  CPU 139-141/147/146-147) e descompressão GPU 282-290/281-286/259-267 MiB/s
+  (CPU 328-341/327-341/331), com stream ~5-9% maior em chunks pequenos e
+  ~0,2-0,3% em 1 MiB. Demais codecs modernos (Zstd/Brotli/LZMA/LZHAM/PPMd/
   ZPAQ/Density) permanecem CPU-only por serem sequenciais em range/entropia/
   modelo/estado; aceleram apenas por chunks/workers em CPU.
 
@@ -759,14 +764,16 @@ codecs modernos, assinatura Authenticode/instaladores NSIS/MSI/Inno e
 CAB/7z (Faixa B).
 
 **Onda CUDA moderna 1 (LZVN 25 em lote)** concluída em 2026-12-21: GPU em
-lote no `.gpurar` com decodificação paralela byte-idêntica e compressão
-própria válida (matcher LZ77 CUDA + emissor LZVN), `gpu=1` no ID 25, CLI
-Rust/Python e testes CUDA/benchmark. Escolha guiada por viabilidade: LZVN é
-LZ simples e paralelizável; Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density têm
+lote no `.gpurar` com decodificação paralela byte-idêntica (pointer jumping
+4x, buffers persistentes) e compressão própria válida (kernel hash
+sequencial por chunk para <=64 KiB e matcher LZ77+CUB para >64 KiB), `gpu=1`
+no ID 25, CLI Rust/Python e testes CUDA/benchmark. Compressão GPU supera o
+CPU em 32 KiB/64 KiB/1 MiB; descompressão GPU fica ~10-20% atrás do CPU;
+stream ~5-9% maior em chunks pequenos. Escolha guiada por viabilidade: LZVN
+é LZ simples e paralelizável; Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density têm
 estágios sequenciais dominantes (FSE/range/modelo) e permanecem CPU-only,
-sem promessa de aceleração GPU. Próximo passo possível: otimizar o lote
-LZVN (fila/launch fusion, menos cópias) ou investir em kernels de filtros/
-CRC antes de tentar entropia GPU em formato padronizado.
+sem promessa de aceleração GPU. Próximo passo possível: kernels de
+filtros/CRC em GPU ou avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

@@ -744,21 +744,27 @@ em lote de **LZVN (ID 25)** em `native/gpurar_cuda.cu`. Descompressao:
 `sml_d`/`med_d`/`lrg_d`/`pre_d`, `sml_m`/`lrg_m`, `nop` e EOS de 8 bytes
 exato) e reaproveita o pipeline paralelo de tokens/pointer jumping
 (`k_fill_lz_parents`/`k_jump_lz`/`k_gather_lz`), com saida byte-identica;
-erros/truncamentos caem no fallback CPU. Compressao: matcher LZ77 CUDA
-(`min_len=4`, `max_len=258`, janela 65535, cadeia 64) + emissor
+erros/truncamentos caem no fallback CPU. Otimizacoes: pointer jumping de 4
+passos por rodada (4^r) com parada adaptativa, buffers de dispositivo
+persistentes entre chamadas/grupos e grupos de ate 256 chunks/16 MiB.
+Compressao: chunks <=64 KiB usam `k_encode_lzvn_chunks` (1 thread/bloco,
+hash table de 8192 buckets `uint16_t` em shared memory, matches 4..258,
+janela 65535, emissor LZVN inline) em uma unica chamada; chunks >64 KiB
+usam o matcher LZ77 CUDA (`min_len=4`, `max_len=258`, cadeia 64) + emissor
 `codec_lzvn_body_from_matches` (literais embutidos, `sml_d`/`lrg_d`,
-`pre_d`/`sml_m`/`lrg_m`, EOS), gerando stream LZVN valido (nao
-byte-identico ao vendor, como LZ4/Snappy na Onda 1; ~0,2-0,34% maior).
-Hooks em `gpurar_compress_cpp`/`gpurar_decompress_cpp`, CLI Rust
-`compress`/`decompress --motor cuda --algoritmo lzvn` e registro `gpu=1`
-no ID 25. `gpurar/codecs.py` passou a aliasar os simbolos `gpurar_cuda_*`
-para `gpurar_core_*`, corrigindo `usar_cuda=True`. Benchmark in-process
-(4 MiB misto, mediana de 7, API C, chunk 32 KiB/64 KiB/1 MiB): GPU
-comprime 42,6/75,1/148,2 MiB/s e descomprime 183-210 MiB/s; CPU comprime
-140,0/145,9/146,0 e descomprime 315-327 MiB/s. Testes novos em
-`tests/test_codecs_modern.py` (GPU LZVN) e `test_produto.py` (wrapper
-`usar_cuda=True`). Demais codecs modernos (Zstd/Brotli/LZMA/LZHAM/PPMd/
-ZPAQ/Density) seguem CPU-only (sequenciais em range/entropia/modelo/estado).
+`pre_d`/`sml_m`/`lrg_m`, EOS). Stream LZVN valido, nao byte-identico ao
+vendor: ~5-9% maior em chunks pequenos (tradeoff do kernel sequencial) e
+~0,2-0,3% em 1 MiB. Hooks em `gpurar_compress_cpp`/`gpurar_decompress_cpp`,
+CLI Rust `compress`/`decompress --motor cuda --algoritmo lzvn` e registro
+`gpu=1` no ID 25. `gpurar/codecs.py` passou a aliasar os simbolos
+`gpurar_cuda_*` para `gpurar_core_*`, corrigindo `usar_cuda=True`.
+Benchmark in-process (4 MiB misto, mediana de 7, API C, chunk 32 KiB/64 KiB/
+1 MiB): GPU comprime 235-240/158/150-154 MiB/s (CPU 139-141/147/146-147) e
+descomprime 282-290/281-286/259-267 MiB/s (CPU 328-341/327-341/331). Testes
+novos em `tests/test_codecs_modern.py` (GPU LZVN, chunks 32/64/128 KiB) e
+`test_produto.py` (wrapper `usar_cuda=True`). Demais codecs modernos
+(Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density) seguem CPU-only (sequenciais em
+range/entropia/modelo/estado).
 
 ## Etapas implementadas
 

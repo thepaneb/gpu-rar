@@ -591,6 +591,13 @@ def main() -> int:
             else:
                 checa(cuda_dec(blob_gpu, len(dados_gpu)) == dados_gpu and cuda_motor() == "gpu",
                       "CUDA LZVN: GPU->GPU roundtrip byte-identico")
+                for chunk_t in (64 * 1024, 128 * 1024):
+                    b_t = cuda_comp(dados_gpu, chunk_t)
+                    checa(cuda_motor() == "gpu" and
+                          cuda_dec(b_t, len(dados_gpu)) == dados_gpu and
+                          cuda_motor() == "gpu",
+                          f"CUDA LZVN: chunk {chunk_t // 1024} KiB "
+                          f"({'kernel seq' if chunk_t <= 65536 else 'pipeline LZ77 CUB'}) roundtrip")
                 blob_cpu = cpu_gpurar(dados_gpu, chunk_gpu)
                 checa(cuda_dec(blob_cpu, len(dados_gpu)) == dados_gpu and cuda_motor() == "gpu",
                       "CUDA LZVN: CPU->GPU decodifica stream do vendor byte-identico")

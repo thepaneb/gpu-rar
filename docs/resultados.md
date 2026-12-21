@@ -2057,14 +2057,22 @@ Data: **2026-12-21**.
   `k_fill_lz_parents` + `k_jump_lz` (pointer jumping) + `k_gather_lz`.
   Saída descomprimida é byte-idêntica à original; falhas/truncamentos/
   corrupções retornam `false` e caem no caminho CPU do core (que rejeita o
-  erro com mensagem clara).
-- **Compressão LZVN na GPU**: `compress_batch_lz_gpu` usa o pipeline LZ77
-  CUDA existente (`gpurar_lz77_greedy`: `min_len=4`, `max_len=258`,
-  `janela=65535`, `cadeia=64`) e monta o stream LZVN no host com
-  `codec_lzvn_body_from_matches`: literais `lrg_l`/`sml_l`, match combinado
-  `sml_d` (D<1536) ou `lrg_d` (D até 65535) carregando até 3 literais
-  embutidos (respeitando `M <= 10 - 2*L` do formato), `pre_d`/`sml_m`/
-  `lrg_m` para distância repetida e continuação do match, EOS de 8 bytes.
+  erro com mensagem clara). Otimizações: `k_jump_lz` faz 4 passos de pointer
+  jumping por rodada (4^r) com parada adaptativa; buffers de dispositivo
+  (`comp`/`out`/`init` e pool único para tokens/parent/arrays de jobs) são
+  persistentes entre grupos/chamadas; grupos vão até 256 chunks / 16 MiB.
+- **Compressão LZVN na GPU**: dois caminhos em `compress_batch_lz_gpu`:
+  - **chunks <= 64 KiB**: `k_encode_lzvn_chunks` (1 thread/bloco, 256
+    threads para inicializar a tabela, hash table de 8192 buckets `uint16_t`
+    em shared memory, candidato mais recente, matches 4..258, janela 65535)
+    emite o stream LZVN direto no dispositivo com literais embutidos,
+    `sml_d`/`lrg_d`, `pre_d`/`sml_m`/`lrg_m` e EOS; uma chamada cobre todos
+    os chunks (buffers de dispositivo persistentes) e evita o custo por
+    chunk de sorts/scans/CUB e sincronizações.
+  - **chunks > 64 KiB**: pipeline LZ77 CUDA (`gpurar_lz77_greedy`:
+    `min_len=4`, `max_len=258`, `janela=65535`, `cadeia=64`) e emissor no
+    host `codec_lzvn_body_from_matches` (literais embutidos, `sml_d`/`lrg_d`,
+    `pre_d`/`sml_m`/`lrg_m`, EOS).
   O stream gerado é LZVN válido (aceito pelo vendor CPU e pelo decoder GPU),
   mas não é byte-idêntico ao encoder vendor (matching/hash/pending próprios,
   como na GPU em lote da Onda 1).
@@ -2077,6 +2085,25 @@ Data: **2026-12-21**.
   `gpurar_core_*`, corrigindo `usar_cuda=True`/`--motor cuda` no wrapper e na
   CLI Python.
 
+### Otimização do lote LZVN (pós-onda CUDA moderna 1)
+
+Comparação antes/depois (mesmo dataset 4 MiB misto, API C, mediana de 7):
+
+| chunk | GPU comp antes | GPU comp depois | GPU desc antes | GPU desc depois | CPU comp/desc |
+|---|---:|---:|---:|---:|---:|
+| 32 KiB | 42,6 | 235-240 | 190,4 | 282-290 | 139-141 / 328-337 |
+| 64 KiB | 75,1 | 158 | 210,4 | 281-286 | 147 / 327-341 |
+| 1 MiB | 148,2 | 150-154 | 183,3 | 259-267 | 146-147 / 331-332 |
+
+- Ganhos: compressão GPU ~5,5x em 32 KiB, ~2,1x em 64 KiB e ~1,0x em 1 MiB;
+  descompressão GPU ~1,5x em 32/64 KiB e ~1,45x em 1 MiB. A compressão GPU
+  passou a superar o CPU nos três tamanhos; a descompressão ainda fica
+  ~10-20% atrás do CPU, com saída byte-idêntica.
+- Tradeoff de razão nos chunks pequenos: o matcher hash sequencial gera
+  stream ~5-9% maior que o vendor/CPU em 32/64 KiB (397.510 vs 364.011 B e
+  370.242 vs 350.575 B); em 1 MiB o caminho CUB mantém ~0,19% (340.805 vs
+  340.175 B). Os bytes de saída são validados pelo decode roundtrip.
+
 ### Benchmark in-process (API C, 4 MiB misto, mediana de 7)
 
 Dataset determinístico (1.853.552 B de texto repetitivo + 1.853.552 B de
@@ -2085,33 +2112,28 @@ MiB/s (mediana de 7, aquecimento 1) e tamanho do `.gpurar` gerado:
 
 | chunk | CPU comp | GPU comp | CPU desc | GPU desc (GPU→GPU) | GPU desc (CPU→GPU) | bytes CPU | bytes GPU |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 32 KiB | 140,0 | 42,6 | 315,4 | 190,4 | 190,5 | 364.011 | 365.248 |
-| 64 KiB | 145,9 | 75,1 | 326,5 | 210,4 | 208,7 | 350.575 | 351.859 |
-| 1 MiB | 146,0 | 148,2 | 322,4 | 183,3 | 185,4 | 340.175 | 340.805 |
-
-Leitura: a compressão GPU empata com a CPU em chunks de 1 MiB e é mais lenta
-em chunks pequenos (custo por chunk do pipeline LZ77/CUB); a descompressão
-GPU fica em ~183–210 MiB/s contra ~315–327 MiB/s do CPU (a ~1,6–1,7×), mas
-executa o parser + pointer jumping na GPU e valida a saída byte-idêntica. A
-razão do stream GPU fica a ~0,2–0,3% da do vendor (340.805 vs 340.175 B em
-1 MiB) graças a `pre_d`/`sml_m`/`lrg_m` e literais embutidos.
+| 32 KiB | 139,3 | 235,4 | 336,9 | 290,4 | 282,0 | 364.011 | 397.510 |
+| 64 KiB | 147,3 | 158,1 | 340,6 | 281,2 | 280,7 | 350.575 | 370.242 |
+| 1 MiB | 146,6 | 150,1 | 331,2 | 266,9 | 261,8 | 340.175 | 340.805 |
 
 ### Validação e testes
 
 - `tests/test_codecs_modern.py` ganhou a seção `[GPU em lote LZVN (25):
   CUDA]`: compressão direta pela DLL CUDA (chunk 32 KiB, `motor="gpu"`),
   cada chunk não-stored validado pelo decoder vendor CPU (`core`), roundtrip
-  GPU→GPU, CPU→GPU de stream vendor com `motor="gpu"`, filtro delta em lote,
+  GPU→GPU, roundtrip com chunk 64 KiB (kernel sequencial) e 128 KiB (pipeline
+  CUB), CPU→GPU de stream vendor com `motor="gpu"`, filtro delta em lote,
   rejeição de 4 streams truncados/corrompidos e CLI Rust `--motor cuda`
   (GPU→GPU, GPU→CPU, CPU→GPU e delta) — **tudo certo**.
-- `tests/test_produto.py`: adicionado roundtrip do wrapper Python
-  `usar_cuda=True` (LZVN em lote) com validação CPU/CUDA.
-- Builds: `gpurar_core.dll` 2.283.008 B (inalterado no tamanho),
-  `gpurar_cuda.dll` 3.621.888 B, `gpurar-native.exe` 311.296 B.
+- `tests/test_produto.py`: roundtrip do wrapper Python `usar_cuda=True`
+  (LZVN em lote) com validação CPU/CUDA.
+- Builds: `gpurar_core.dll` 2.283.008 B, `gpurar_cuda.dll` 3.655.168 B,
+  `gpurar-native.exe` 311.296 B.
 - **Limitações**: o lote CUDA de LZVN só vale para `.gpurar`/alg 25 no build
   CUDA; o comando genérico `codec` (payload único) e os demais codecs
   modernos seguem CPU-only; `--motor auto` mantém CPU (GPU só com
   `--motor cuda` explícito). O stream comprimido GPU não é byte-idêntico ao
-  vendor. Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density não foram levados à GPU
-  nesta onda por serem sequenciais em range/entropia/modelo/estado no nível
-  de bloco/fluxo (paralelizam apenas entre chunks via `workers`/threads).
+  vendor; em chunks <=64 KiB o matcher hash é ~5-9% menos eficiente em razão.
+  Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density não foram levados à GPU nesta
+  onda por serem sequenciais em range/entropia/modelo/estado no nível de
+  bloco/fluxo (paralelizam apenas entre chunks via `workers`/threads).
