@@ -349,9 +349,10 @@ padrão (4 GiB teto absoluto), com APIs `*_limit` (`gpurar_decompress_limit`,
 `unzip` aceitam `--limite-mib N` (default 1024) e o `unzip` valida o limite
 por entrada e total, além de inflar limitado ao `usize` declarado (bomba
 subdeclarada de 4 MiB → ~4 KB abortada em ~9 ms). `--chunk-mib` vai até 16.
-Ainda faltam na Fase 3: build CUDA em CI (exige toolkit/driver) e
-empacotamento automatizado de wheel/portátil para Linux/macOS (hoje o CI
-publica os `.so`/`.dylib` + `gpurar-native` como artefatos).
+Fase 3 concluída no essencial (CPU + CUDA alg2, Deflate/ZIP, CLI Rust
+multiplataforma, empacotamento e fuzz/hardening); o plano da **Fase 4**
+(4A Deflate/ZIP CUDA nativo na CLI, 4B GUI Tauri/Qt, 4C releases/assinatura,
+4D backlog de CI CUDA/pacotes Unix) está em `docs/evolucao.md`.
 
 ## Etapas implementadas
 

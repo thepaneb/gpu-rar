@@ -257,7 +257,8 @@ progresso, cancelar e log consumindo o daemon; `tests/test_daemon.py`)*
   persistentes, autenticação/token se escutar além de localhost e testes de
   carga com múltiplos clientes.
 
-**Fase 3 — núcleo nativo portátil, binários leves** *(essencial concluído —
+**Fase 3 — núcleo nativo portátil, binários leves** *(concluída no essencial
++ fuzz/hardening; opcionais levados ao backlog da Fase 4 —
 `native/gpurar_core.cpp` (~200 KB, C++ puro) com `.gpurar` alg1/alg2
 byte-idêntico ao Python (BWT/MTF/RLE/Huffman/CRC32) **e** Deflate RFC 1951
 (dinâmico/fixo/stored + inflate próprio, validado contra zlib);
@@ -285,9 +286,75 @@ decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6), inflate
   limite total, `.gpurar`/inflate `--limite-mib`); núcleo com limite de chunk
   de 16 MiB, saída padrão 1 GiB (tetos/APIs `*_limit`) e checagem do total RLE
   antes de alocar; CLI `--limite-mib` (default 1024) e `--chunk-mib <= 16`.
-- Falta (opcional): build CUDA em CI (exige toolkit/driver) e empacotamento
-  automatizado de wheel/portátil para Linux/macOS (CI publica `.so`/`.dylib` +
-  `gpurar-native` como artefatos).
+- Movido para o backlog da Fase 4 (4D/4C): build CUDA em CI (exige
+  toolkit/driver) e empacotamento automatizado de wheel/portátil para
+  Linux/macOS (hoje o CI publica `.so`/`.dylib` + `gpurar-native` como
+  artefatos).
+
+**Fase 4 — produto e caminho GPU nativo completo** *(planejamento)*
+
+Objetivo: fechar a distância entre "núcleo/CLI nativos prontos" e um produto
+utilizável por usuário final — GPU também no Deflate/ZIP sem Python/torch,
+GUI de produto leve e distribuição/releases assinados. Trilhas propostas,
+em ordem recomendada:
+
+- **4A — Deflate/ZIP CUDA nativo no core e na CLI Rust (4–6 semanas)**
+  - Escopo: expor no núcleo/CLI o caminho CUDA nativo de Deflate já
+    prototipado em `native/lz77_native.cu`, `native/deflate_pack.cu` e
+    `native/inflate_native.cu` (sem torch/Python): LZ77 guloso e DP ótimo
+    (`podar`/`iteracoes`/`workers`, empate por distância mais próxima),
+    bit-packing dinâmico/fixo/stored, inflate CUDA em lote/stream única;
+    integrar CRC32 e framing do core (ou DLL CUDA própria com fallback CPU).
+  - CLI Rust: `deflate`/`inflate`/`zip`/`unzip` com `--motor auto|cpu|cuda` e
+    `--parsing guloso|otimo`/`--podar`/`--iteracoes`/`--workers` equivalentes
+    ao CLI Python; `--limite-mib` também no caminho CUDA; `--progresso`
+    opcional para paridade com o CLI Python.
+  - Processamento multi-chunk em streams CUDA e lotes para amortizar o init
+    do contexto (hoje ~120–150 ms por processo); fallback CPU para arquivos
+    pequenos/sem GPU.
+  - Entregáveis: DLL CUDA atualizada/build scripts, comandos/opções na CLI
+    Rust, testes CPU×GPU byte-a-byte e contra `zlib`/`zipfile` (novo
+    `tests/test_cuda_deflate.py` + extensão de `test_fuzz_nativo.py`), bench
+    reprodutível 4/8/32 MiB em `docs/resultados.md`.
+  - Critérios de aceite: streams válidos em zlib para todas as estratégias;
+    interoperabilidade ZIP/Deflate nos dois sentidos com Python; ganho ≥2×
+    sobre o Deflate CPU nativo para ≥8 MiB; fuzz do novo decoder sem crashes;
+    fallback CPU quando não houver GPU/DLL.
+
+- **4B — GUI de produto: Tauri (Recomendado) ou Qt nativo (4–6 semanas)**
+  - Tauri v2 (Rust + WebView2/WebKit) consumindo a CLI nativa/daemon via IPC
+    ou biblioteca; alternativa Qt C++ se prioridade for desempenho máximo e
+    visual nativo. Funcionalidades: fila com arrastar-e-soltar, perfis de
+    compressão (`.gpurar`/Deflate/ZIP), histórico persistente, progresso e
+    cancelamento, bandeja do sistema, opções avançadas (motor, parsing,
+    podar/iterações/workers, chunk, limite de extração), tema claro/escuro.
+  - Critérios de aceite: startup ≲300 ms, pacote sem torch ≲20 MB, paridade
+    funcional com a GUI tkinter atual (`gpurar/gui.py`) e smoke tests de UI +
+    integração com o daemon/CLI; manter tkinter como fallback de dev.
+
+- **4C — Distribuição e releases (2–3 semanas)**
+  - Releases automatizadas por tag para Windows/Linux/macOS com
+    `gpurar-native` + `.dll`/`.so`/`.dylib` (incluindo `gpurar_cuda`), wheel
+    multiplataforma, pacote portátil Windows, instalador Inno Setup compilado
+    no CI, assinatura de código (quando houver certificado), changelog e
+    versionamento; empacotamento Unix automatizado (wheel/portátil) a partir
+    dos artefatos do CI; publicar `gpurar-setup-<versao>.exe` e tarballs.
+  - Critérios de aceite: artefatos reproduzíveis gerados por tag e smoke
+    install/execução em cada SO; verificação de checksums/assinatura.
+
+- **4D — Backlog contínuo / performance (paralelo, conforme demanda)**
+  - CI com runner CUDA (compilar e testar kernels GPU quando toolkit/driver
+    estiverem presentes; manter matriz CPU atual), fuzz contínuo
+    (libFuzzer/ASan nos decoders C++), investimento em performance do alg2
+    (radix/counting sort do BWT, pipeline multi-chunk/streams, reduzir init
+    CUDA na CLI), profiling/AOT da GUI, eventuais melhorias de razão/tempo do
+    Deflate ótimo.
+
+Dependências e riscos: 4A depende do toolchain CUDA/CCCL já usado nos builds
+locais (CI continua CPU-only até haver runner com toolkit); 4B exige escolha
+de stack e desenho de UI; 4C depende de certificado de assinatura e de
+publicação em repositório de releases. Sequência sugerida: **4A → 4B → 4C**,
+com 4D em paralelo.
 
 ## 6. Arquivos relacionados
 
