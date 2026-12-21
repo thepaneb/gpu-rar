@@ -1622,3 +1622,137 @@ nv29/nv49 privilegiam razão (~82-85 MiB/s comp).
   patológicos (registrado no corpo); Python CLI/daemon/GUI ainda não expõem
   os codecs novos (Onda 5); release local `dist/release/v0.2.0/` não
   regenerada nesta onda.
+
+
+
+## Fase 6 - Onda 3 (codecs de alto razao: Brotli, LZMA, LZMA2/xz, bzip2, PPMd e ZPAQ)
+
+Data: 2026-12-21. Escopo entregue (detalhes em `docs/codecs-livres.md` e
+`docs/evolucao.md`): `native/gpurar_codecs_alto_impl.h` e fontes vendorizados
+em `native/third_party/` (licenças em `THIRD_PARTY_NOTICES.md`).
+
+- **Brotli 18** — Brotli 1.1.0 vendorizado (`brotli/`, MIT), RFC 7932, janela
+  lgwin=22, modo genérico, níveis 1..11 (0=6); encoder `BrotliEncoderCompress`
+  e decoder streaming com validação de consumo/tamanho (rejeita truncado e
+  bytes extras).
+- **LZMA 19** — LZMA SDK/7-Zip 24.09 (domínio público, `lzma/`), formato
+  **LZMA-alone** padrão (`.lzma`: header de 13 B com 5 B de propriedades + 8 B
+  de tamanho original), níveis 1..9 (0=6), dicionário limitado pelo tamanho da
+  entrada/64 MiB, stream sem end-mark (decoder valida props, dicionário,
+  tamanho e consumo total; também lê LZMA-alone de referência com tamanho
+  desconhecido + end-mark).
+- **LZMA2 20** — LZMA2 do mesmo SDK em **container `.xz` próprio**: 1 bloco
+  LZMA2 por chunk, CRC64 na codificação, índice/footer validados; o decoder
+  aceita checks None/CRC32/CRC64/SHA256, blocos com pack/unpack size opcionais,
+  múltiplos blocos e valida CRCs de header/bloco/index/footer, padding, props
+  e dicionário LZMA2 (<=64 MiB); filtros xz diferentes de LZMA2 são rejeitados
+  por ora. Níveis 1..9 (0=6).
+- **bzip2 21** — bzip2 1.0.8 vendorizado (`bzip2/`, BSD-like; `huffman.c`
+  renomeado `bz_huffman.c` para evitar colisão de `.obj` com Brotli), stream
+  `BZh` padrão, níveis 1..9 (0=9); decode via API streaming valida
+  `BZ_STREAM_END`, `avail_in==0` e sentinela de 1 B (rejeita truncado/extra).
+- **PPMd 22** — PPMd var.I/Ppmd8 do 7-Zip SDK (domínio público), método
+  RESTORE_METHOD_RESTART, níveis 1..5 mapeando ordem 4/6/8/12/16 e memória
+  4/8/16/32/64 MiB (0=3); corpo começa por header interno próprio de 3 B
+  (versão/ordem/memória); decoder valida header, marcador de fim, consumo e
+  limite de memória (64 MiB).
+- **ZPAQ 23** — libzpaq 7.15 (`zpaq/`, Unlicense/domínio público + divsufsort
+  MIT), bloco ZPAQ nível 2 (`compressBlock`/`Decompresser`), níveis 1..5 (0=3),
+  compilado com `NOJIT` (interpretador portável sem memória executável);
+  `libzpaq::error` é fornecido pelo core como exceção (não encerra o
+  processo); decoder limita memória declarada a 512 MiB, valida tamanho e
+  SHA1 do segmento. Limitação: `libzpaq` ignora bytes extras após um bloco
+  válido (o CRC32 do `.gpurar` continua protegendo o chunk).
+
+### Benchmark (mesmo dataset 4 MiB misto, CLI `gpurar-native`, CPU, chunk 1 MiB, mediana de 7)
+
+Dataset determinístico: 4 MiB = ~1,85 MiB de texto repetitivo + ~1,85 MiB de
+bytes 0..255 repetidos + 300 KiB pseudoaleatórios (seed 20261221), recortado
+em 4 MiB; `nivel 0` usa o default do codec (Brotli 6, LZMA 6, LZMA2 6,
+bzip2 9, PPMd 3, ZPAQ 3). Cada execução inclui startup da CLI e escrita em
+disco; roundtrip validado por SHA-256 (Ryzen 7 5700X).
+
+| codec | ID | nível | saída (B) | razão | compressão (MiB/s) | descompressão (MiB/s) |
+|---|---:|---:|---:|---:|---:|---:|
+| `brotli` | 18 | 1 | 309.797 | 13,54× | 205,7 | 156,9 |
+| `brotli` | 18 | 6 | 308.466 | 13,60× | 140,5 | 144,4 |
+| `brotli` | 18 | 11 | 308.322 | 13,60× | 6,5 | 145,3 |
+| `lzma` | 19 | 1 | 313.640 | 13,37× | 76,6 | 117,5 |
+| `lzma` | 19 | 6 | 313.422 | 13,38× | 38,0 | 115,5 |
+| `lzma` | 19 | 9 | 313.422 | 13,38× | 30,1 | 114,4 |
+| `lzma2` | 20 | 1 | 310.100 | 13,53× | 74,2 | 147,4 |
+| `lzma2` | 20 | 6 | 310.060 | 13,53× | 38,1 | 147,8 |
+| `lzma2` | 20 | 9 | 310.060 | 13,53× | 29,8 | 148,4 |
+| `bzip2` | 21 | 1 | 337.657 | 12,42× | 8,8 | 90,2 |
+| `bzip2` | 21 | 9 | 316.561 | 13,25× | 6,7 | 79,3 |
+| `ppmd` | 22 | 1 | 327.437 | 12,81× | 38,2 | 34,1 |
+| `ppmd` | 22 | 3 | 319.965 | 13,11× | 37,7 | 34,0 |
+| `ppmd` | 22 | 5 | 319.967 | 13,11× | 37,8 | 33,5 |
+| `zpaq` | 23 | 1 | 310.658 | 13,50× | 72,7 | 18,4 |
+| `zpaq` | 23 | 3 | 310.716 | 13,50× | 17,0 | 13,9 |
+| `zpaq` | 23 | 5 | 310.100 | 13,53× | 0,3 | 0,3 |
+
+Observações honestas: Brotli nível 6 equilibra razão/tempo
+(140,5/144,4 MiB/s, razão 13,60×);
+o nível 11 fica em 6,5/145,3 MiB/s
+(compressão bem mais lenta, ganho pequeno neste dataset repetitivo). LZMA e
+LZMA2 tiveram razão/tempo próximos (38,0/115,5
+e 38,1/147,8 MiB/s no nível 6); o
+dicionário é reduzido ao tamanho do chunk (até 64 MiB), então níveis altos
+não gastam memória excessiva em chunks pequenos. bzip2 nível 9 ficou em
+6,7/79,3 MiB/s (razão 13,25×);
+PPMd nível 3 em 37,7/34,0 MiB/s
+(razão 13,11×); ZPAQ nível 3 em
+17,0/13,9 MiB/s
+(razão 13,50×; nível 5 em 0,3/0,3 MiB/s).
+Os números incluem startup da CLI (~6 ms), I/O e CRC32; os codecs de
+modelagem/context mixing (PPMd/ZPAQ) são naturalmente mais lentos para
+comprimir e descomprimir, enquanto a descompressão de Brotli/LZMA/LZMA2 fica
+em ~115-148 MiB/s e a de bzip2 em ~79-90 MiB/s.
+
+### Validação e testes
+
+- `tests/test_codecs_alto.py` (15ª suíte): **tudo certo** - registro/API C
+  (IDs 18..23 implementados, faixa A, `gpu=0`, níveis 1..11/1..9/1..9/1..9/
+  1..5/1..5; `lzh` 28 pendente), roundtrip/formato em vazio, 1 B, 8 B,
+  repetitivo, texto, estruturado, aleatório e BCJ; níveis e rejeição de
+  níveis inválidos; filtros delta/bcj/shuffle; `max_out` menor; 11
+  truncamentos por codec; corrupções estruturais (LZMA props/tamanho,
+  Brotli/bzip2 vazios, PPMd versão/ordem, ZPAQ lixo, 11 corrupções de bytes
+  no xz) e byte extra rejeitado em Brotli/LZMA/LZMA2/bzip2/PPMd; interop nos
+  dois sentidos com `lzma` (LZMA-alone e xz) e `bz2` da stdlib e, quando
+  instalado, com o pacote `brotli`; xz com checksums None/CRC32/CRC64/SHA256
+  lidos do Python; PPMd/ZPAQ validados por roundtrip/limites/fuzz; CLI
+  Rust `.gpurar` para os 6 codecs (nível 11/9/9/9/5/3), `codec` payload com
+  filtro, JSON, progresso/chunk 0.02 e erros esperados.
+- **15 suítes Python verdes** (`test_roundtrip`, `test_arquivo`,
+  `test_mtf_par`, `test_native`, `test_zip_deflate`, `test_cli`,
+  `test_daemon`, `test_core_nativo`, `test_cuda_deflate`,
+  `test_progresso_workers`, `test_fuzz_nativo`, `test_codecs`,
+  `test_codecs_lz`, `test_codecs_modern`, `test_codecs_alto`); `cargo test
+  --release` do desktop: 3 ok.
+- **Fuzz/ASan**: `native/fuzz_target.cpp` agora exercita 26 codecs (Ondas
+  0+1+2+3, incluindo 18..23, Lizard nível 35 e LZHAM nível 5) e frames
+  LZ4/Snappy; `tools/build_fuzz_asan.ps1` compila os fontes C/C++
+  vendorizados (incluindo Brotli, bzip2, LZMA SDK/Ppmd8, libzpaq, Lizard e
+  LZHAM) com MSVC `/fsanitize=address`; seed 42 com 400 iterações + sementes
+  válidas/mutadas/truncadas: `fuzz standalone ok`.
+- **Builds afetados**: `gpurar_core.dll` (2.185.728 B), `gpurar_cuda.dll`
+  (3.533.312 B; compila também os fontes C/C++ vendorizados via nvcc) e
+  `gpurar-native.exe` (275.456 B; CLI Rust não mudou, foi revalidada);
+  scripts de build Windows (core/CUDA/fuzz ASan) e Unix
+  (`build_native_unix.sh`, C com `$CC`, LZHAM/ZPAQ C++ com `$CXX`, flags
+  `Z7_ST`/`NOJIT`/`-Dunix`) atualizados; `ci.yml` e `cuda.yml` executam
+  `test_codecs_alto.py`; `fuzz.yml` foi corrigido para compilar todos os
+  fontes vendorizados via novo `tools/build_fuzz_asan.sh` (clang ASan +
+  libFuzzer no Linux) em vez de apenas `fuzz_target.cpp`/`lz77_cpu.cpp`.
+  actionlint/PyYAML revalidados.
+- **Limitações assumidas na Onda 3**: codecs CPU-only (sem kernels CUDA
+  novos); xz no encode usa 1 bloco/filtro LZMA2 por chunk com CRC64 e o
+  decoder rejeita filtros xz diferentes de LZMA2 (Delta/BCJ internos do xz
+  não implementados; os filtros do projeto são aplicados pelo core); LZMA é
+  LZMA-alone com header de 13 B; PPMd é var.I/Ppmd8 com header interno de
+  3 B; ZPAQ é bloco nível 2 em interpretador `NOJIT` e aceita bytes extras
+  após o bloco válido; Brotli default é nível 6; Python CLI/daemon/GUI ainda
+  não expõem os codecs novos (Onda 5); release local `dist/release/v0.2.0/`
+  não regenerada nesta onda.

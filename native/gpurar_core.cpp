@@ -40,6 +40,39 @@
 #include "third_party/lzfse/lzfse.h"
 #include "third_party/density/density_api.h"
 #include "third_party/lzham/include/lzham.h"
+#include "third_party/bzip2/bzlib.h"
+#include "third_party/lzma/7zTypes.h"
+#include "third_party/lzma/LzmaEnc.h"
+#include "third_party/lzma/LzmaDec.h"
+#include "third_party/lzma/Lzma2Enc.h"
+#include "third_party/lzma/Lzma2Dec.h"
+#include "third_party/lzma/Ppmd8.h"
+#include "third_party/lzma/7zCrc.h"
+#include "third_party/lzma/XzCrc64.h"
+#include "third_party/lzma/Sha256.h"
+#include "third_party/zpaq/libzpaq.h"
+
+namespace libzpaq {
+void error(const char* msg) {
+    throw std::runtime_error(msg ? msg : "libzpaq error");
+}
+}
+
+// Brotli (vendorizado em third_party/brotli; API C de encode.h/decode.h).
+extern "C" int BrotliEncoderCompress(int quality, int lgwin, int mode,
+                                     size_t input_size, const uint8_t* input_buffer,
+                                     size_t* encoded_size, uint8_t* encoded_buffer);
+extern "C" size_t BrotliEncoderMaxCompressedSize(size_t input_size);
+extern "C" int BrotliDecoderDecompress(size_t encoded_size, const uint8_t* encoded_buffer,
+                                       size_t* decoded_size, uint8_t* decoded_buffer);
+extern "C" void* BrotliDecoderCreateInstance(void* (*alloc_func)(void*, size_t),
+                                              void (*free_func)(void*, void*), void* opaque);
+extern "C" void BrotliDecoderDestroyInstance(void* state);
+extern "C" int BrotliDecoderDecompressStream(void* state, size_t* available_in,
+                                             const uint8_t** next_in, size_t* available_out,
+                                             uint8_t** next_out, size_t* total_out);
+
+// bzip2: declaracoes C vem de third_party/bzip2/bzlib.h (incluido acima).
 
 // Lizard (vendorizado em third_party/lizard; API C de lizard_compress.h/
 // lizard_decompress.h, usado nos niveis 20..49 com LIZv1/Huffman).

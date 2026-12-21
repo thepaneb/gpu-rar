@@ -46,12 +46,17 @@ native/
   gpurar_codecs_impl.h # codecs livres da Onda 0 (RLE/LZSS/LZW/LZRW/LZP/Huffman/Deflate) + filtros
   gpurar_codecs_lz_impl.h # codecs/frames da Onda 1 (LZ4, Snappy, LZF, FastLZ, LZAV, LZJB, LZFX, Lizard 10..19)
   gpurar_codecs_modern_impl.h # codecs da Onda 2 (Zstd, LZFSE, LZVN, Density, LZHAM) e wrappers/validacoes
+  gpurar_codecs_alto_impl.h # codecs da Onda 3 (Brotli, LZMA, LZMA2/xz, bzip2, PPMd, ZPAQ) + container xz proprio
   third_party/lzav.h # LZAV v7.2 vendorizado (MIT) usado pelo codec LZAV
   third_party/zstd/  # Zstd v1.5.7 vendorizado (BSD-3-Clause + PATENTS)
   third_party/lzfse/ # LZFSE/LZVN Apple vendorizados (BSD-3-Clause) + wrapper lzvn_decode_buffer
   third_party/density/ # Density 0.14.2 vendorizado (BSD-3-Clause)
   third_party/lizard/ # Lizard 2.2.0 vendorizado (BSD-2-Clause; niveis 20..49 LIZv1/Huffman + entropy)
   third_party/lzham/  # LZHAM 1.0.1 vendorizado (dominio publico; comp/decomp/lib, build ANSI)
+  third_party/brotli/ # Brotli 1.1.0 vendorizado (MIT; c/common, dec, enc, include)
+  third_party/bzip2/  # bzip2 1.0.8 vendorizado (BSD-like; huffman.c -> bz_huffman.c)
+  third_party/lzma/   # LZMA SDK/7-Zip 24.09 vendorizado (dominio publico; LZMA/LZMA2/Ppmd8/CRC/SHA256)
+  third_party/zpaq/   # libzpaq 7.15/ZPAQ vendorizado (Unlicense/dominio publico; NOJIT)
   gpurar_core.cpp    # núcleo .gpurar alg1/alg2 + Deflate/ZIP em C++ puro (sem Python/torch)
   gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch), fallback CPU
   cli_rust/          # CLI nativa em Rust (Cargo, sem deps) sobre gpurar_core/CUDA dlls
@@ -71,6 +76,7 @@ tests/
   test_codecs.py
   test_codecs_lz.py
   test_codecs_modern.py
+  test_codecs_alto.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   codecs-livres.md    # plano da Fase 6: codecs livres/patentes expiradas (matriz legal, ondas, arquitetura)
@@ -104,6 +110,7 @@ tools/
   assinar_windows.ps1    # template Authenticode (secrets WINDOWS_CERT_PFX_BASE64/SENHA)
   testar_assinatura.ps1  # valida a assinatura com certificado self-signed temporário
   build_fuzz_asan.ps1    # compila/roda alvo standalone ASan (MSVC) dos decoders
+  build_fuzz_asan.sh     # compila alvos ASan/libFuzzer (clang) incluindo fontes vendorizados (CI Linux)
   empacotar_windows.ps1  # wheel + pasta portátil Windows (Python/site-packages/DLLs)
   gpurar.iss             # template Inno Setup do instalador Windows
   build_deflate_pack.ps1 # compila native/deflate_pack.cu -> native/deflate_pack.dll
@@ -140,6 +147,7 @@ python tests/test_fuzz_nativo.py # fuzz determinístico + hardening (mutações/
 python tests/test_codecs.py      # Fase 6/Onda 0: registry, RLE/LZSS/LZW/LZRW/LZP/Huffman/Deflate, filtros (referências Python) e CLI
 python tests/test_codecs_lz.py   # Fase 6/Onda 1: LZ4/Snappy/LZF/FastLZ/LZAV/LZJB/LZFX/Lizard, frames LZ4/Snappy, CLI codec/--frame
 python tests/test_codecs_modern.py # Fase 6/Onda 2: Zstd, LZFSE, LZVN, Density, LZHAM e Lizard 20..49 (niveis, filtros, truncamentos, CLI)
+python tests/test_codecs_alto.py   # Fase 6/Onda 3: Brotli, LZMA, LZMA2/xz, bzip2, PPMd, ZPAQ (refs stdlib/brotli, checks xz, CLI)
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CUDA + CLI Rust)
@@ -504,7 +512,7 @@ release compila sem CUDA (sem toolkit redist no runner); para incluir
   `README.md`, `docs/evolucao.md` (seção Fase 5) e `docs/resultados.md`
   atualizados; 11 suítes Python + testes Rust do desktop continuam verdes.
 
-**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1 e 2
+**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1, 2 e 3
 concluídas)**: plano completo em `docs/codecs-livres.md`, resumido em
 `docs/evolucao.md` (seção Fase 6). Decisões de 2026-12-20: Onda 0 primeiro,
 estratégia híbrida (próprio nos simples/GPU + referência permissiva vendorizada
@@ -561,8 +569,8 @@ paralela por posicao com parser de tokens e pointer jumping; `gpu=1` em
 CPU nesta maquina, entao `--motor auto` mantem CPU e `--motor cuda` forca a
 GPU; o stream GPU nao e byte-identico ao CPU; Lizard 20..49 (LIZv1/Huffman)
 e LZ4 legacy frame fora; Python CLI/daemon/GUI ainda nao expoem os codecs
-novos (Onda 5). Ondas 3-5 permanecem planejadas (LZMA2/bzip2/Brotli/PPMd/
-ZPAQ, legado e produto).
+novos (Onda 5). Ondas 4-5 permanecem planejadas (legado/contêineres e
+produto).
 
 **Onda 2 - codecs modernos/entropia (concluida em 2026-12-21: Zstd, LZFSE,
 LZVN, Density + complemento LZHAM e Lizard 20..49)**:
@@ -603,6 +611,37 @@ Limitacoes: codecs modernos CPU-only (sem kernels CUDA novos); LZHAM ANSI
 single-thread com dicionario 1 MiB/table rate fixos; verificacao de
 roundtrip encarece a compressao Density (~20-40%); release local nao
 regenerada; Python CLI/daemon/GUI ainda nao expoem os codecs novos (Onda 5).
+
+**Onda 3 - codecs de alto razao (concluida em 2026-12-21: Brotli, LZMA,
+LZMA2/xz, bzip2, PPMd e ZPAQ)**: `native/gpurar_codecs_alto_impl.h` + fontes
+vendorizados em `native/third_party/` (licencas em `THIRD_PARTY_NOTICES.md`):
+**Brotli 1.1.0** (`brotli/`, MIT; RFC 7932, niveis 1..11/0=6), **LZMA SDK/7-Zip
+24.09** (`lzma/`, dominio publico; LZMA-alone com header de 13 B, niveis
+1..9/0=6), **LZMA2 + container `.xz` proprio** (1 bloco LZMA2 por chunk,
+CRC64 no encode e checks None/CRC32/CRC64/SHA256 no decode; niveis 1..9/0=6),
+**bzip2 1.0.8** (`bzip2/`, BSD-like; niveis 1..9/0=9), **PPMd var.I/Ppmd8**
+(dominio publico; header interno de 3 B, niveis 1..5/0=3) e **libzpaq
+7.15/ZPAQ** (`zpaq/`, Unlicense/dominio publico + divsufsort MIT; bloco nivel
+2, `NOJIT`, niveis 1..5/0=3). Registro IDs 18..23 implementados (`gpu=0`,
+CPU-only), mini-header/filtros delta/bcj/shuffle e API C preservados;
+`THIRD_PARTY_NOTICES.md` atualizado. Robustez: Brotli streaming rejeita
+truncado/extra; bzip2 streaming valida fim/consumo; LZMA valida props/dict
+(<=64 MiB)/tamanho/consumo; xz valida CRC/padding/index/footer/checks; PPMd
+valida header/fim/consumo/memoria (<=64 MiB); ZPAQ captura `libzpaq::error`
+como excecao, limita memoria declarada (512 MiB), valida tamanho e SHA1 (mas
+`libzpaq` ignora bytes extras apos o bloco). `tests/test_codecs_alto.py` (15a
+suite) valida registry/API C, roundtrip/formato em todas as amostras, niveis,
+filtros, `max_out`, 11 truncamentos por codec, corrupcoes, byte extra
+(Brotli/LZMA/LZMA2/bzip2/PPMd), interop nos dois sentidos com `lzma`/`bz2` da
+stdlib (xz com checks None/CRC32/CRC64/SHA256) e `brotli` opcional
+(localmente presente), alem de CLI `.gpurar`/`codec`/JSON/progresso/erros;
+`fuzz_target.cpp` cobre 26 codecs (Ondas 0+1+2+3) com ASan ok. Medido no mesmo
+dataset 4 MiB misto na CLI (CPU, mediana de 7, chunk 1 MiB): brotli nv6 140,5/144,4 (razao 13,60x); brotli nv11 6,5/145,3 (razao 13,60x); lzma nv6 38,0/115,5 (razao 13,38x); lzma2 nv6 38,1/147,8 (razao 13,53x); bzip2 nv9 6,7/79,3 (razao 13,25x); ppmd nv3 37,7/34,0 (razao 13,11x); zpaq nv3 17,0/13,9 (razao 13,50x); detalhes
+e tabela completa em `docs/resultados.md`. Limitacoes: codecs Onda 3 CPU-only;
+xz no encode usa 1 filtro LZMA2 por chunk (sem Delta/BCJ internos do xz);
+PPMd usa var.I com header proprio; ZPAQ em interpretador `NOJIT` e aceita bytes
+extras apos o bloco; Python CLI/daemon/GUI ainda nao expoem os codecs novos
+(Onda 5); release local nao regenerada.
 
 ## Etapas implementadas
 

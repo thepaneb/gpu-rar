@@ -110,9 +110,9 @@ mercado estão marcadas como **[estimado]**.
   CLI Rust (cargo) e módulos CUDA (`gpurar_cuda`, `lz77_native`,
   `deflate_pack`, `inflate_native`, `rans_native`) se houver `nvcc`+CCCL;
   `tools/gerar_release_unix.sh` gera wheel da plataforma e tarball da CLI +
-  bibliotecas. Validado no CI Linux/macOS (execução e testes das 14 suítes).
+  bibliotecas. Validado no CI Linux/macOS (execução e testes das 15 suítes).
 - **CI**: `.github/workflows/ci.yml` roda em `windows-latest`,
-  `ubuntu-latest` e `macos-latest`, compila os nativos CPU, roda as 14 suítes
+  `ubuntu-latest` e `macos-latest`, compila os nativos CPU, roda as 15 suítes
   e publica artefatos (`native/*.dll|exe|so|dylib` e `native/gpurar-native`);
   `cuda.yml` (workflow_dispatch, runner self-hosted GPU) compila/testa CUDA;
   `fuzz.yml` roda fuzz noturno com seeds; `release.yml` publica GitHub Release
@@ -554,9 +554,8 @@ em ordem recomendada:
   `empacotar_windows.ps1` + `compilar_instalador.ps1 -Tipo portatil` (a release
   automática inclui o `-SemDeps` de 34,97 MB).
 
-**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1 e 2
-concluídas, incluindo LZHAM e Lizard 20..49; plano completo em
-`docs/codecs-livres.md`)**
+**Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1, 2 e 3
+concluídas; plano completo em `docs/codecs-livres.md`)**
 - **Onda 0 (concluída em 2026-12-20; `tests/test_codecs.py`, 12ª suíte)**:
   `native/gpurar_codec_api.h` com IDs 0–31, struct `gpurar_codec_info` e
   mini-header de payload de 16 bytes (`versao, codec_id, nivel, filtro, flags,
@@ -661,6 +660,36 @@ concluídas, incluindo LZHAM e Lizard 20..49; plano completo em
   de roundtrip encarece a compressão Density (~20-40%); release local não
   regenerada; Python CLI/daemon/GUI ainda não expõem os codecs novos
   (Onda 5).
+- **Onda 3 (concluída em 2026-12-21: Brotli, LZMA, LZMA2/xz, bzip2, PPMd e
+  ZPAQ; `tests/test_codecs_alto.py`, 15ª suíte)**: `native/gpurar_codecs_alto_impl.h`
+  + fontes vendorizados em `native/third_party/`: **Brotli 1.1.0** (`brotli/`,
+  MIT), **LZMA SDK/7-Zip 24.09** (`lzma/`, domínio público: LzmaEnc/LzmaDec/
+  Lzma2Enc/Lzma2Dec/LzFind/Ppmd8*/7zCrc*/XzCrc64*/Sha256*/CpuArch, compilado
+  com `Z7_ST`), **bzip2 1.0.8** (`bzip2/`, BSD-like; `huffman.c`→
+  `bz_huffman.c` para evitar colisão de `.obj`) e **libzpaq 7.15** (`zpaq/`,
+  Unlicense/domínio público + divsufsort MIT; `NOJIT`). Registro IDs 18
+  brotli (1..11/0=6), 19 lzma (LZMA-alone 13 B, 1..9/0=6), 20 lzma2 (LZMA2 +
+  container `.xz` próprio de 1 bloco/chunk, CRC64 no encode; checks None/
+  CRC32/CRC64/SHA256 no decode; 1..9/0=6), 21 bzip2 (1..9/0=9), 22 ppmd
+  (var.I/Ppmd8 com header interno de 3 B; 1..5/0=3) e 23 zpaq (bloco nível 2
+  libzpaq; 1..5/0=3), todos `gpu=0` (CPU-only), com filtros/API C preservados.
+  Robustez: Brotli streaming rejeita truncado/extra; bzip2 streaming valida
+  `BZ_STREAM_END`/`avail_in==0`/sentinela; LZMA valida props/dict (<=64 MiB)/
+  tamanho/consumo; xz valida CRC/padding/index/footer/checks/tamanho; PPMd
+  valida header/fim/consumo/memória (<=64 MiB); ZPAQ captura `error()` como
+  exceção, limita memória declarada (512 MiB), valida tamanho e SHA1 (mas
+  `libzpaq` ignora bytes extras após o bloco). Testes: roundtrip/formato em
+  todas as amostras, níveis/rejeições, filtros, `max_out`, 11 truncamentos por
+  codec, corrupções (LZMA/brotli/bzip2/PPMd/ZPAQ/xz), byte extra rejeitado
+  exceto ZPAQ, interop nos dois sentidos com `lzma`/`bz2` da stdlib (xz com
+  checks None/CRC32/CRC64/SHA256) e `brotli` opcional (localmente presente),
+  CLI `.gpurar`/`codec`/JSON/progresso/erros; `fuzz_target.cpp` ampliado para
+  26 codecs (Ondas 0+1+2+3) e rodado com ASan ok. Benchmark (mesmo dataset
+  4 MiB misto, CLI, CPU, chunk 1 MiB, mediana de 7; `docs/resultados.md`):
+  brotli nv6 140,5/144,4 (razao 13,60x); brotli nv11 6,5/145,3 (razao 13,60x); lzma nv6 38,0/115,5 (razao 13,38x); lzma2 nv6 38,1/147,8 (razao 13,53x); bzip2 nv9 6,7/79,3 (razao 13,25x); ppmd nv3 37,7/34,0 (razao 13,11x); zpaq nv3 17,0/13,9 (razao 13,50x). Limitações: CPU-only; xz com 1 filtro LZMA2 por chunk (sem
+  Delta/BCJ internos do xz); PPMd var.I com header próprio; ZPAQ em
+  interpretador `NOJIT` e aceita bytes extras após o bloco; Python CLI/daemon/
+  GUI ainda não expõem os codecs novos (Onda 5); release local não regenerada.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
@@ -715,6 +744,12 @@ concluídas, incluindo LZHAM e Lizard 20..49; plano completo em
   20..49 LIZv1/Huffman; `entropy/` incluído),
   `native/third_party/lzham/` (LZHAM 1.0.1 domínio público vendorizado:
   `include/`, `lzhamcomp/`, `lzhamdecomp/`, `lzhamlib/`),
+  `native/gpurar_codecs_alto_impl.h` (codecs da Onda 3: Brotli, LZMA,
+  LZMA2/xz, bzip2, PPMd, ZPAQ e container xz/header PPMd próprios),
+  `native/third_party/brotli/` (Brotli 1.1.0 MIT vendorizado),
+  `native/third_party/bzip2/` (bzip2 1.0.8 BSD-like vendorizado),
+  `native/third_party/lzma/` (LZMA SDK/7-Zip 24.09 domínio público vendorizado),
+  `native/third_party/zpaq/` (libzpaq 7.15 Unlicense/domínio público vendorizado),
   `native/gpurar_cuda.cu` (alg2 + Deflate/ZIP CUDA + DP paralelo),
   `native/lz77_native.cu`, `native/deflate_pack.cu`, `native/inflate_native.cu`,
   `native/lz77_cpu.cpp`, `native/fuzz_target.cpp` (alvo libFuzzer/ASan); CLI
@@ -730,14 +765,14 @@ concluídas, incluindo LZHAM e Lizard 20..49; plano completo em
   `tools/gerar_release_unix.sh`, `tools/compilar_instalador.ps1`,
   `tools/gpurar-desktop.iss`, `tools/gpurar.iss`,
   `tools/assinar_windows.ps1`, `tools/testar_assinatura.ps1`,
-  `tools/build_fuzz_asan.ps1`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
+  `tools/build_fuzz_asan.ps1`, `tools/build_fuzz_asan.sh`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
 - CI/workflows: `.github/workflows/ci.yml`, `release.yml`, `cuda.yml`,
   `fuzz.yml` (fuzz Python, ASan/libFuzzer e lint), `.github/actionlint.yaml`.
-- Testes (14 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
+- Testes (15 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
   `test_mtf_par.py`, `test_native.py`, `test_zip_deflate.py`, `test_cli.py`,
   `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,
   `test_progresso_workers.py`, `test_fuzz_nativo.py`, `test_codecs.py`,
-  `test_codecs_lz.py`, `test_codecs_modern.py`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
+  `test_codecs_lz.py`, `test_codecs_modern.py`, `test_codecs_alto.py`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
 - Catálogo/plano de codecs livres e de patentes expiradas (Fase 6):
   `docs/codecs-livres.md`; avisos de licenças: `THIRD_PARTY_NOTICES.md`.
 - Resultados que embasam os números: `docs/resultados.md`,

@@ -52,12 +52,7 @@ jobs:
           bash tools/build_native_unix.sh
       - name: Compilar alvos ASan/libFuzzer dos decoders
         shell: bash
-        run: |
-          mkdir -p dist
-          clang++ -std=c++17 -O1 -g -DGPURAR_FUZZ_STANDALONE -fsanitize=address \
-            -I native native/fuzz_target.cpp native/lz77_cpu.cpp -pthread -o dist/fuzz_asan
-          clang++ -std=c++17 -O1 -g -fsanitize=fuzzer,address \
-            -I native native/fuzz_target.cpp native/lz77_cpu.cpp -pthread -o dist/fuzz_libfuzzer
+        run: bash tools/build_fuzz_asan.sh
       - name: ASan standalone (5000 iterações)
         shell: bash
         run: ./dist/fuzz_asan 12648430 5000

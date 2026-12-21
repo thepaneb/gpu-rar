@@ -31,7 +31,60 @@ $vendor = @(
     "third_party\lizard\entropy\debug.c", "third_party\lizard\entropy\entropy_common.c",
     "third_party\lizard\entropy\fse_compress.c", "third_party\lizard\entropy\fse_decompress.c",
     "third_party\lizard\entropy\hist.c", "third_party\lizard\entropy\huf_compress.c",
-    "third_party\lizard\entropy\huf_decompress.c"
+    "third_party\lizard\entropy\huf_decompress.c",
+    "third_party\brotli\common\constants.c"
+    "third_party\brotli\common\context.c"
+    "third_party\brotli\common\dictionary.c"
+    "third_party\brotli\common\platform.c"
+    "third_party\brotli\common\shared_dictionary.c"
+    "third_party\brotli\common\transform.c"
+    "third_party\brotli\dec\bit_reader.c"
+    "third_party\brotli\dec\decode.c"
+    "third_party\brotli\dec\huffman.c"
+    "third_party\brotli\dec\state.c"
+    "third_party\brotli\enc\backward_references.c"
+    "third_party\brotli\enc\backward_references_hq.c"
+    "third_party\brotli\enc\bit_cost.c"
+    "third_party\brotli\enc\block_splitter.c"
+    "third_party\brotli\enc\brotli_bit_stream.c"
+    "third_party\brotli\enc\cluster.c"
+    "third_party\brotli\enc\command.c"
+    "third_party\brotli\enc\compound_dictionary.c"
+    "third_party\brotli\enc\compress_fragment.c"
+    "third_party\brotli\enc\compress_fragment_two_pass.c"
+    "third_party\brotli\enc\dictionary_hash.c"
+    "third_party\brotli\enc\encode.c"
+    "third_party\brotli\enc\encoder_dict.c"
+    "third_party\brotli\enc\entropy_encode.c"
+    "third_party\brotli\enc\fast_log.c"
+    "third_party\brotli\enc\histogram.c"
+    "third_party\brotli\enc\literal_cost.c"
+    "third_party\brotli\enc\memory.c"
+    "third_party\brotli\enc\metablock.c"
+    "third_party\brotli\enc\static_dict.c"
+    "third_party\brotli\enc\utf8_util.c"
+    "third_party\bzip2\blocksort.c"
+    "third_party\bzip2\bz_huffman.c"
+    "third_party\bzip2\crctable.c"
+    "third_party\bzip2\randtable.c"
+    "third_party\bzip2\compress.c"
+    "third_party\bzip2\decompress.c"
+    "third_party\bzip2\bzlib.c"
+    "third_party\lzma\LzmaEnc.c"
+    "third_party\lzma\LzmaDec.c"
+    "third_party\lzma\Lzma2Enc.c"
+    "third_party\lzma\Lzma2Dec.c"
+    "third_party\lzma\LzFind.c"
+    "third_party\lzma\LzFindOpt.c"
+    "third_party\lzma\Ppmd8.c"
+    "third_party\lzma\Ppmd8Enc.c"
+    "third_party\lzma\Ppmd8Dec.c"
+    "third_party\lzma\7zCrc.c"
+    "third_party\lzma\7zCrcOpt.c"
+    "third_party\lzma\CpuArch.c"
+    "third_party\lzma\XzCrc64.c", "third_party\lzma\XzCrc64Opt.c"
+    "third_party\lzma\Sha256.c"
+    "third_party\lzma\Sha256Opt.c"
 )
 
 # Fontes C++ vendorizados do LZHAM (dominio publico; ver THIRD_PARTY_NOTICES.md).
@@ -54,15 +107,17 @@ $lzham = @(
     "third_party\lzham\lzhamcomp\lzham_match_accel.cpp",
     "third_party\lzham\lzhamcomp\lzham_pthreads_threading.cpp",
     "third_party\lzham\lzhamcomp\lzham_win32_threading.cpp",
-    "third_party\lzham\lzhamlib\lzham_lib.cpp"
+    "third_party\lzham\lzhamlib\lzham_lib.cpp",
+    "third_party\zpaq\libzpaq.cpp"
 )
 
 Push-Location (Join-Path $raiz "native")
 try {
     # lz77_cpu.cpp entra junto para o parsing="otimo" (DP) no proprio core.
-    & cl.exe /nologo /O2 /LD /EHsc /std:c++17 /DLZHAM_ANSI_CPLUSPLUS=1 `
+    & cl.exe /nologo /O2 /LD /EHsc /std:c++17 /DLZHAM_ANSI_CPLUSPLUS=1 /DZ7_ST /DNOJIT `
         "/Ithird_party\lzham\include" "/Ithird_party\lzham\lzhamdecomp" "/Ithird_party\lzham\lzhamcomp" `
-        "/Fe:gpurar_core.dll" "gpurar_core.cpp" "lz77_cpu.cpp" @vendor @lzham
+        "/Ithird_party\brotli\include" `
+        "/Fe:gpurar_core.dll" "gpurar_core.cpp" "lz77_cpu.cpp" @vendor @lzham advapi32.lib
     if ($LASTEXITCODE -ne 0) { throw "cl falhou ($LASTEXITCODE)" }
 } finally {
     Pop-Location

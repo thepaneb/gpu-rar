@@ -1,7 +1,7 @@
 # Avisos de terceiros
 
 Este arquivo registra código e bibliotecas de terceiros eventualmente
-distribuídos com o gpu-rar. Atualizado em **2026-12-21** (Fase 6, Onda 2 + complemento LZHAM/Lizard 20..49).
+distribuídos com o gpu-rar. Atualizado em **2026-12-21** (Fase 6, Ondas 2 e 3).
 
 ## Código de terceiros vendorizado
 
@@ -13,6 +13,10 @@ distribuídos com o gpu-rar. Atualizado em **2026-12-21** (Fase 6, Onda 2 + comp
 | **Density** (Centaurean) | 0.14.2 | `native/third_party/density/**` (fontes C de `algorithms/`, `buffers/`, `structure/`, `globals.*`, `density_api.h`, `LICENSE.md`) | BSD-3-Clause (texto preservado em `LICENSE.md` e nos cabeçalhos) | https://github.com/gpnuma/density |
 | **Lizard** (LZ5) | 2.2.0 | `native/third_party/lizard/lizard_*.c/h`, `lizard_parser_*.h`, `entropy/*.c/h`, `LICENSE`, `README.md` | BSD-2-Clause (texto preservado em `LICENSE` e nos cabeçalhos) | https://github.com/inikep/lizard |
 | **LZHAM** | 1.0.1 (`LZHAM_DLL_VERSION 0x1010`) | `native/third_party/lzham/include/lzham.h`, `lzhamcomp/**`, `lzhamdecomp/**`, `lzhamlib/lzham_lib.cpp`, `LICENSE` | Domínio público (`LICENSE`, texto preservado) | https://github.com/richgel999/lzham_codec |
+| **Brotli** | 1.1.0 | `native/third_party/brotli/include/brotli/*.h`, `common/`, `dec/`, `enc/`, `LICENSE` | MIT (texto preservado em `LICENSE` e nos cabeçalhos) | https://github.com/google/brotli |
+| **LZMA SDK / 7-Zip C** | 24.09 | `native/third_party/lzma/*.h` e fontes C selecionados (`LzmaEnc.c`, `LzmaDec.c`, `Lzma2Enc.c`, `Lzma2Dec.c`, `LzFind*.c`, `Ppmd8*.c`, `7zCrc*.c`, `XzCrc64*.c`, `Sha256*.c`, `CpuArch.c`) | Domínio público (cabeçalhos de Igor Pavlov/Shkarin; ver cada arquivo) | https://github.com/ip7z/7zip |
+| **bzip2** | 1.0.8 | `native/third_party/bzip2/blocksort.c`, `bz_huffman.c` (renomeado de `huffman.c`), `crctable.c`, `randtable.c`, `compress.c`, `decompress.c`, `bzlib.c`, headers, `LICENSE` | BSD-like bzip2 (texto preservado em `LICENSE`) | https://github.com/libarchive/bzip2 |
+| **libzpaq / ZPAQ** | 7.15 (`libzpaq.h` 7.12) | `native/third_party/zpaq/libzpaq.cpp`, `libzpaq.h`, `COPYING` | Unlicense/domínio público; `divsufsort` embutido é MIT (ver `COPYING` e cabeçalho) | https://github.com/zpaq/zpaq |
 
 Detalhes de integração:
 
@@ -73,6 +77,49 @@ Detalhes de integração:
   `LZHAM_DECOMP_FLAG_OUTPUT_UNBUFFERED|COMPUTE_ADLER32` e valida bytes
   consumidos e adler32 (rejeita truncamentos e bytes extras).
 
+- **Brotli 1.1.0**: Copyright (c) 2009, 2010, 2013-2016 by the Brotli Authors;
+  `LICENSE` (MIT) preservado. Vendorizados `c/include/brotli/*.h`, `c/common`,
+  `c/dec` e `c/enc` (fontes C) sem alterações; compilados como C. O wrapper
+  em `native/gpurar_codecs_alto_impl.h` usa `BrotliEncoderCompress` e o
+  decoder em streaming (`BrotliDecoderDecompressStream`) para rejeitar
+  streams truncados ou com bytes extras. Oferece o codec Brotli (ID 18,
+  níveis 1..11, 0=6, janela RFC 7932 lgwin=22, modo genérico).
+- **LZMA SDK / 7-Zip 24.09**: arquivos C de Igor Pavlov (baseados em PPMd
+  var.I de Dmitry Shkarin e range coder de Dmitry Subbotin), em domínio
+  público conforme os cabeçalhos de cada fonte; vendorizados sem alterações
+  funcionais (compilados com `Z7_ST`, modo single-thread determinístico, e
+  sem os arquivos de threading/container 7z). Usados: LZMA-alone
+  (`LzmaEncode`/`LzmaDecode`, header padrão de 13 bytes), LZMA2
+  (`Lzma2Enc`/`Lzma2Decode`) e PPMd var.I (`Ppmd8`, ordem/memória no header
+  interno de 3 bytes). O container `.xz` (header/bloco/index/footer, CRC64 na
+  codificação e verificação None/CRC32/CRC64/SHA256 na decodificação, 1 bloco
+  LZMA2 por chunk) e os wrappers são implementação própria em
+  `native/gpurar_codecs_alto_impl.h`; CRC32/CRC64/SHA256 usam funções do
+  mesmo SDK vendorizado (`7zCrc.c`, `XzCrc64.c`, `Sha256.c`). Oferece os
+  codecs LZMA (ID 19), LZMA2/xz (ID 20) e PPMd (ID 22).
+- **bzip2 1.0.8**: Copyright (C) 1996-2019 Julian R Seward; `LICENSE`
+  (BSD-like) preservado. Vendorizados `blocksort.c`, `bz_huffman.c`
+  (renomeado de `huffman.c` apenas para evitar colisão de nome de `.obj` com
+  `brotli/dec/huffman.c` no build em lote; conteúdo inalterado),
+  `crctable.c`, `randtable.c`, `compress.c`, `decompress.c`, `bzlib.c`,
+  headers, sem alterações funcionais. Compressão via
+  `BZ2_bzBuffToBuffCompress`; decodificação via API streaming
+  `BZ2_bzDecompress*` com validação de `BZ_STREAM_END`, `avail_in==0` e
+  sentinela de 1 byte (rejeita truncamentos e bytes extras). Oferece o codec
+  bzip2 (ID 21, níveis 1..9, 0=9).
+- **libzpaq / ZPAQ 7.15**: `libzpaq.cpp`/`libzpaq.h` de Matt Mahoney, em
+  Unlicense/domínio público (com `divsufsort` MIT embutido, ver `COPYING`);
+  vendorizados sem alterações, compilados com `NOJIT` (interpretador ZPAQL
+  portável, sem memória executável) e `advapi32.lib` no Windows. A função
+  `libzpaq::error` (que o próprio header documenta ser fornecida pelo
+  aplicativo) é definida em `native/gpurar_core.cpp` para lançar
+  `std::runtime_error` em vez de encerrar o processo. O wrapper valida
+  memória declarada (limite de 512 MiB), tamanho de saída esperado e SHA1 do
+  segmento; como `libzpaq` ignora bytes após um bloco válido, bytes extras
+  após o stream ZPAQ não são rejeitados (o CRC32 do `.gpurar` continua
+  protegendo o chunk). Oferece o codec ZPAQ (ID 23, níveis 1..5, 0=3,
+  bloco ZPAQ nível 2, `compressBlock`/`Decompresser`).
+
 ## Implementações próprias (sem código de terceiros copiado)
 
 - Onda 0: RLE PackBits, LZSS, LZW, LZRW1-like, LZP, Huffman canônico estático,
@@ -88,21 +135,27 @@ Detalhes de integração:
   Lizard continuam próprios em `native/gpurar_codecs_lz_impl.h`. Os
   algoritmos de Zstd, LZFSE/LZVN, Density e os níveis 20..49 do Lizard e
   LZHAM são os fontes vendorizados acima.
+- Onda 3: `native/gpurar_codecs_alto_impl.h` (wrappers/validações de
+  Brotli, LZMA, LZMA2, bzip2, PPMd e ZPAQ), container `.xz` próprio
+  (header/bloco/index/footer/checksums) e header interno do PPMd; os
+  algoritmos são os fontes vendorizados acima.
 - Nenhum código GPL/AGPL/CDDL foi copiado para o núcleo ou para os binários.
 
 ## Ferramentas usadas apenas em testes/desenvolvimento (não distribuídas)
 
 - zlib (módulo `zlib` do Python) - oráculo do Deflate.
 - Referências Python próprias em `tests/test_codecs.py`,
-  `tests/test_codecs_lz.py` e `tests/test_codecs_modern.py` (sem código de
-  terceiros copiado, exceto pacotes opcionais usados apenas como oráculo
-  quando instalados).
+  `tests/test_codecs_lz.py`, `tests/test_codecs_modern.py` e
+  `tests/test_codecs_alto.py` (sem código de terceiros copiado, exceto
+  pacotes opcionais usados apenas como oráculo quando instalados).
 - Validação local opcional contra bibliotecas/oráculos externos (lz4,
   python-snappy, liblzf, FastLZ, Lizard compilados apenas em diretório
   temporário; pacote Python `zstandard` usado como oráculo opcional do Zstd;
   DLL de referência completa do Lizard 2.2.0 com `entropy/` usada para
-  validar os níveis 10..49 nos dois sentidos) - não fazem parte do
-  repositório nem dos artefatos distribuídos.
+  validar os níveis 10..49 nos dois sentidos; módulos `lzma` e `bz2` da
+  stdlib Python e pacote `brotli` usados como oráculos nos dois sentidos
+  para LZMA/LZMA2/xz/bzip2/Brotli) - não fazem parte do repositório nem
+  dos artefatos distribuídos.
 - Oráculos externos opcionais das próximas ondas (brotli, xz, bzip2, etc.)
   serão usados apenas como ferramentas de teste/CI; bibliotecas vendorizadas,
   quando houver, serão registradas aqui com versão, licença, URL e arquivo de
@@ -113,6 +166,6 @@ Detalhes de integração:
 Para as próximas ondas, a estratégia híbrida aprovada é vendorizar apenas sob
 licenças permissivas (MIT/BSD/ISC/Apache-2.0/domínio público) em módulo
 separado, com avisos preservados; nenhum código GPL/AGPL entra no núcleo ou nos
-binários. LZHAM (domínio público) e Lizard níveis 20..49 (BSD-2-Clause) já
-foram vendorizados/integrados na Onda 2; as próximas ondas (Brotli/LZMA/
-bzip2/PPMd/ZPAQ etc.) seguirão a mesma estratégia.
+binários. Ondas 2 e 3 já entregaram Zstd/LZFSE/LZVN/Density/LZHAM/Lizard
+20..49 e Brotli/LZMA/LZMA2/bzip2/PPMd/ZPAQ; as ondas seguintes (legado,
+contêineres e produto) seguirão a mesma estratégia.

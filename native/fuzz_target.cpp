@@ -30,7 +30,7 @@
 #include "gpurar_core.cpp"
 
 static const int GPURAR_FUZZ_CODECS[] = {3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16,
-                                         17, 24, 25, 26, 27, 29, 30};
+                                         17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 29, 30};
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (!data) return 0;
