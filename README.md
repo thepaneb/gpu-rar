@@ -902,6 +902,18 @@ lzvn 132->281 / 100->282 / 112->255 (subiu de ~181-191; 2,1-2,8x o CPU).
 Tamanhos 64 KiB (none/delta) vs CPU: lzvn +0,6%/+3,7%. Testes de borda
 (1..131073 B) e filtros em `test_codecs_modern.py`. **18 suites verdes**.
 
+**Onda CUDA moderna 10 - descompressao em lote (concluida em 2026-12-21)**:
+tokenizacao no host em paralelo (ate 8 threads) para grupos <=32 chunks
+(reutilizando `dev_parse_*` como `__host__ __device__`) + upload assincrono
+de tokens; indice de tokens por bucket de 64 B no `k_fill_lz_parents`
+(remove busca binaria por byte); `k_jump_lz` salta raizes; reversao shuffle4
+em lote num unico launch (`k_filtro_shuffle4_dec_jobs`); D2H direto por job
+em grupos pequenos. Benchmark intercalado old -> new (4 MiB, 5 codecs x 4
+filtros): 32 KiB 429->462 MiB/s (+8%), 64 KiB 392->412 (+5%), **1 MiB
+256->411 MiB/s (+61%)**. Destaques 1 MiB: lz4 none 360->452, lz4 shuffle
+263->423, snappy shuffle 237->444, lzf shuffle 191->409, lzfx shuffle
+186->392, lzvn none 257->411. **18 suites verdes**.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |

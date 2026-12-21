@@ -894,6 +894,17 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   100->282 / 112->255 (subiu de ~181-191; 2,1-2,8x o CPU). Tamanhos 64 KiB
   (none/delta) vs CPU: lzvn +0,6%/+3,7%. 16 casos de borda (1..131073 B) e
   filtros em `test_codecs_modern.py`; 18 suítes verdes.
+- **Onda CUDA moderna 10 — descompressão em lote (concluída em 2026-12-21)**:
+  tokenização no host em paralelo (até 8 threads) para grupos <=32 chunks,
+  reutilizando `dev_parse_*` como `__host__ __device__` + upload assíncrono
+  de tokens; índice de tokens por bucket de 64 B no `k_fill_lz_parents`;
+  `k_jump_lz` salta raízes; reversão shuffle4 em lote num único launch
+  (`k_filtro_shuffle4_dec_jobs`); D2H direto por job em grupos pequenos.
+  Benchmark intercalado old -> new (4 MiB, 5 codecs x 4 filtros): 32 KiB
+  429->462 MiB/s (+8%), 64 KiB 392->412 (+5%), 1 MiB 256->411 (+61%).
+  Destaques 1 MiB: lz4 none 360->452, lz4 shuffle 263->423, snappy shuffle
+  237->444, lzf shuffle 191->409, lzfx shuffle 186->392, lzvn none 257->411.
+  18 suítes verdes.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

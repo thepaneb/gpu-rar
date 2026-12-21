@@ -2673,3 +2673,58 @@ kernel (32 KiB inalterado).
   seguem no CUB; `--motor auto` segue CPU.
 - **Validacao**: 16 casos de borda LZVN split + loops 32/64 KiB com
   filtros; **18 suites Python verdes**; build `gpurar_cuda.dll` 3.972.608 B.
+
+## Fase 6 - Onda CUDA moderna 10 (descompressao em lote: parser, fill, pointer jumping e filtros)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **Tokenizacao no host para poucos chunks grandes** (`host_parse_lz_tokens`,
+  reutilizando `dev_parse_*` marcadas `__host__ __device__`): quando o grupo
+  tem **<=32 chunks** (ex.: 1 MiB em 4 MiB), os corpos comprimidos sao
+  tokenizados na CPU em paralelo (ate 8 threads) e os tokens sobem por
+  `cudaMemcpyAsync` para os arrays do pool. O parser CUDA serial por chunk
+  usava apenas 4 lanes de um warp no caso 1 MiB e dominava o tempo (~4-10 ms
+  em 4 MiB). Grupos com muitos chunks (32/64 KiB) continuam no parser CUDA
+  (paralelo por lane).
+- **Indice grosso de tokens para o fill** (`k_build_lz_buckets` +
+  `k_fill_lz_parents`): 1 bucket por bloco de 64 bytes guarda o indice do
+  token inicial; o fill por byte troca a busca binaria (log ntok) por um
+  acesso ao bucket + avanco curto entre tokens vizinhos.
+- **Pointer jumping com salto de raizes** (`k_jump_lz`): posicoes ja
+  resolvidas (`parent[p] == p`) copiam apenas o proprio indice, evitando 4
+  leituras aleatorias por rodada (e mantendo a parada adaptativa).
+- **Reversao shuffle4 em lote num unico launch**
+  (`k_filtro_shuffle4_dec_jobs`): prefixo de blocos por job em device +
+  kernel com blocos globais; antes era um `filtro_dev`/launch por chunk
+  (ate 128 launches em 32 KiB).
+- **Saida direta e sem zero-init**: para grupos <=16 jobs o D2H vai direto
+  para cada `outs[j]` (sem buffer `h_out` intermediario + copia); `h_out`
+  usa alocacao sem inicializacao.
+- **Testes**: os loops existentes de 32/64 KiB x filtros, bordas de LZ4/LZVN
+  em 64 KiB, `.gpurar` 1 MiB no wrapper e corrupcao/truncamento exercitam
+  os caminhos CPU-parse, GPU-parse, buckets, jump e shuffle batch; **18
+  suites Python verdes**.
+
+### Benchmark de descompressao (4 MiB, API C, mediana intercalada old/new)
+
+| chunk | media 20 casos (5 codecs x 4 filtros) old | new | ganho |
+|---|---:|---:|---:|
+| 32 KiB | 429,1 MiB/s | **462,3** MiB/s | +8% |
+| 64 KiB | 392,0 MiB/s | **412,1** MiB/s | +5% |
+| 1 MiB | 255,6 MiB/s | **411,2** MiB/s | **+61%** |
+
+Destaques em 1 MiB (old -> new, MiB/s): lz4 none 360,0 -> 452,0; lz4
+shuffle 262,6 -> 423,2; snappy shuffle 236,9 -> 444,1; lzf shuffle
+190,9 -> 408,8; lzfx shuffle 185,6 -> 391,9; lzvn none 257,4 -> 410,6;
+lzvn bcj 238,9 -> 412,8. Em 32/64 KiB o ganho vem do fill por bucket, salto
+de raizes e shuffle em lote (shuffle +5-13%).
+- **GPU x CPU (mesma maquina, execucao separada)**: GPU ficou em 1,4-2,2x o
+  CPU em 32/64 KiB na maioria dos casos e ~1,3-1,9x em 1 MiB (CPU
+  177-314 MiB/s, com variacao de ~10-15% entre execucoes).
+- **Limitacoes**: a tokenizacao CPU cria threads por grupo <=32 chunks e
+  paga H2D dos tokens (~1-3 MB em 4 MiB); BCJ ainda usa count/scan/apply
+  proprios; o caminho sem filtro ainda copia 4 MiB D2H + copias do core/Python;
+  `--motor auto` segue CPU.
+- **Build**: `gpurar_cuda.dll` 3.991.552 B.

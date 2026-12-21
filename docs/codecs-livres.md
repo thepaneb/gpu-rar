@@ -531,6 +531,16 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   borda (1..131073 B) e filtros em `test_codecs_modern.py`; 18 suítes
   verdes.
 
+- **Onda CUDA moderna 10 - descompressão em lote (concluída em
+  2026-12-21)**: tokenização no host em paralelo (até 8 threads) para grupos
+  <=32 chunks, reutilizando `dev_parse_*` como `__host__ __device__` +
+  upload assíncrono de tokens; índice de tokens por bucket de 64 B no
+  `k_fill_lz_parents`; `k_jump_lz` salta raízes; reversão shuffle4 em lote
+  num único launch; D2H direto por job em grupos pequenos. Benchmark
+  intercalado old -> new (4 MiB, 5 codecs x 4 filtros): 32 KiB 429->462
+  MiB/s (+8%), 64 KiB 392->412 (+5%), 1 MiB 256->411 (+61%). 18 suítes
+  verdes.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -936,7 +946,15 @@ LZVN 64 KiB com split em 2 warps, tabela da 2ª metade pré-preenchida em
 paralelo e concatenação A sem EOS + B no host. Velocidade 64 KiB (CPU -> GPU,
 MiB/s, delta/BCJ/shuffle): lzvn 132->281 / 100->282 / 112->255 (subiu de
 ~181-191; 2,1-2,8x o CPU); tamanhos 64 KiB (none/delta) vs CPU: +0,6%/+3,7%.
-Próximo passo possível: revisar a entrega ou avaliar 7z/CAB (Faixa B).
+
+**Onda CUDA moderna 10 (descompressão em lote)** concluída em 2026-12-21:
+tokenização CPU em paralelo para <=32 chunks + índice de tokens por bucket
+de 64 B no fill + salto de raízes no pointer jumping + shuffle4 em lote num
+único launch + D2H direto em grupos pequenos. Old -> new (4 MiB, 5 codecs x
+4 filtros): 32 KiB 429->462 MiB/s (+8%), 64 KiB 392->412 (+5%), 1 MiB
+256->411 (+61%; lz4 shuffle 263->423, snappy shuffle 237->444, lzf shuffle
+191->409, lzvn none 257->411). Próximo passo possível: revisar a entrega ou
+avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 
