@@ -366,7 +366,7 @@ em ordem recomendada:
     de args de todas as operações, rejeição de parâmetros inválidos e
     round-trip `.gpurar` via CLI nativa em pasta temporária.
   - Medições: `gpurar-desktop.exe` **3,46 MB** (release, LTO/strip, sem
-    torch); pacote `dist/gpurar-desktop/` **4,96 MB** (meta ≲20 MB atendida).
+    torch); pacote `dist/gpurar-desktop/` **5,0 MB** (meta ≲20 MB atendida).
     Startup spawn → hook `setup` (Windows, 5 execuções): mediana **0,51 s**
     (min 0,41 s, max 0,56 s) em cache quente e ~0,98 s a frio — dominado pelo
     WebView2/Tauri, **acima** da meta inicial de ≲300 ms (que era estimativa;

@@ -399,7 +399,7 @@ parsing, podar, iterações, workers, chunk, método ZIP, limite de extração),
 saída editável, progresso da fila, cancelamento por kill do processo filho,
 histórico local (40 tarefas), tema claro/escuro e bandeja do sistema
 (Mostrar janela/Sair; X oculta para a bandeja). `gpurar-desktop.exe` tem
-**3,46 MB**; `tools/build_desktop.ps1` monta `dist/gpurar-desktop/` (~4,96 MB
+**3,46 MB**; `tools/build_desktop.ps1` monta `dist/gpurar-desktop/` (~5,0 MB
 com CLI nativa + `gpurar_core.dll` + `gpurar_cuda.dll`); `cargo test
 --release` cobre montagem/validação de args e round-trip `.gpurar` via CLI
 (3 testes). Startup medido (spawn → hook `setup`): ~0,51 s em cache quente
@@ -413,7 +413,7 @@ release com wheel da plataforma, ZIP/tarball da CLI nativa (+ core/CUDA),
 ZIP do desktop, bundles Tauri **NSIS** (~1,60 MB) e **MSI** (~2,37 MB) com
 `gpurar-native` + DLLs embutidos em `resources/` (localizados também via
 `resource_dir` do Tauri), instalador **Inno Setup** compilado
-(`tools/gpurar-desktop.iss` → `gpurar-desktop-setup-0.2.0.exe`, ~3,40 MB; o
+(`tools/gpurar-desktop.iss` → `gpurar-desktop-setup-0.2.0.exe`, ~3,42 MB; o
 script `tools/compilar_instalador.ps1 -BaixarInno` baixa/instala o Inno Setup
 7 em pasta temporária sem admin), `CHANGELOG.md` e `SHA256SUMS.txt`. O
 workflow `.github/workflows/release.yml` dispara em tags `v*` (ou manual),

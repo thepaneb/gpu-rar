@@ -1079,7 +1079,7 @@ argumentos de todas as operações, executa em processo filho com
   ok (montagem de args de todas as operações; rejeição de parâmetros inválidos;
   round-trip `.gpurar` via CLI nativa em pasta temporária).
 - `gpurar-desktop.exe`: **3,46 MB** (LTO/strip, sem torch); pacote
-  `dist/gpurar-desktop/`: **4,96 MB** (GUI + CLI + 2 DLLs do núcleo; meta
+  `dist/gpurar-desktop/`: **~5,0 MB** (GUI + CLI + 2 DLLs do núcleo; meta
   ≲20 MB atendida).
 - Startup medido (spawn → hook `setup`, que grava `GPURAR_STARTUP_LOG`, 5
   execuções): 1ª série ~0,98 s (min 0,90, max 1,30); 2ª série (WebView2 em
@@ -1109,12 +1109,12 @@ argumentos de todas as operações, executa em processo filho com
 
 | artefato | tamanho | observação |
 |---|---|---|
-| `gpu_rar-0.2.0-py3-none-win_amd64.whl` | 1,13 MB | wheel da plataforma com DLLs + `gpurar-native.exe` |
-| `gpurar-native-0.2.0-win-x64.zip` | 0,66 MB | CLI nativa + core/cuda DLLs + LEIA-ME |
-| `gpurar-desktop-0.2.0-win-x64.zip` | 1,98 MB | GUI Tauri + CLI + DLLs + LEIA-ME |
-| `gpu-rar_0.2.0_x64-setup.exe` | 1,59 MB | bundle Tauri NSIS com `resources/` embutidos |
-| `gpu-rar_0.2.0_x64_en-US.msi` | 2,35 MB | bundle Tauri MSI (WiX) |
-| `gpurar-desktop-setup-0.2.0.exe` | 3,40 MB | instalador Inno Setup compilado (`gpurar-desktop.iss`) |
+| `gpu_rar-0.2.0-py3-none-win_amd64.whl` | 1,15 MB | wheel da plataforma com DLLs + `gpurar-native.exe` |
+| `gpurar-native-0.2.0-win-x64.zip` | 0,69 MB | CLI nativa + core/cuda DLLs + LEIA-ME |
+| `gpurar-desktop-0.2.0-win-x64.zip` | 2,00 MB | GUI Tauri + CLI + DLLs + LEIA-ME |
+| `gpu-rar_0.2.0_x64-setup.exe` | 1,60 MB | bundle Tauri NSIS com `resources/` embutidos |
+| `gpu-rar_0.2.0_x64_en-US.msi` | 2,37 MB | bundle Tauri MSI (WiX) |
+| `gpurar-desktop-setup-0.2.0.exe` | 3,42 MB | instalador Inno Setup compilado (`gpurar-desktop.iss`) |
 | `CHANGELOG.md` | — | git log desde a tag anterior (ou últimas 60 mudanças) |
 | `SHA256SUMS.txt` | — | SHA-256 de todos os arquivos da release |
 
