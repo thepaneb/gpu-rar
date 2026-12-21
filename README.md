@@ -526,7 +526,8 @@ LZX/MS-XCA ficam fora). Entregues na Onda 0:
   (stored); detalhes em `docs/resultados.md`.
 
 **Onda 1 - codecs LZ rapidos e frames (concluida em CPU/frames em 2026-12-21;
-GPU em lote pendente)**: `native/gpurar_codecs_lz_impl.h` implementa **LZ4**
+GPU em lote de LZ4/Snappy/LZF/LZFX implementada e funcional, porem mais
+lenta que o CPU; auto=CPU, --motor cuda forca)**: `native/gpurar_codecs_lz_impl.h` implementa **LZ4**
 block padrao + niveis 0/1 fast e 2..12 HC, **Snappy** raw block, **LZF**
 (liblzf), **FastLZ** niveis 1/2 (com distancia far), **LZAV** v7.2 (header
 `native/third_party/lzav.h` vendorizado, MIT, mref=5/formato 4), **LZJB**
@@ -545,11 +546,14 @@ Lizard 10..19), filtros, niveis, truncamentos/`max_out`, CLI `.gpurar`/`codec`/
 python-snappy e DLLs de referencia de liblzf, FastLZ e Lizard. Medido em 4 MiB
 misto na CLI (CPU, mediana de 7, chunk 1 MiB): razao LZAV 13,78x, Lizard 17
 13,78x, LZ4 13,21x, LZF/LZFX 11,73x, FastLZ 11,64x, Snappy 8,67x, LZJB 6,32x;
-detalhes em `docs/resultados.md`. Limitacoes assumidas: **GPU em lote de
-LZ4/Snappy/LZF nao implementada** (codecs novos em CPU; fallback CPU com
-`gpurar_cuda`), Lizard 20..49 (LIZv1/Huffman) e LZ4 legacy frame fora; Python
-CLI/daemon/GUI ainda nao expoem os codecs novos (Onda 5). Ondas 2-5 permanecem
-planejadas (Zstd/FSE/LZFSE, LZMA2/bzip2/Brotli/PPMd/ZPAQ, legado e produto).
+detalhes em `docs/resultados.md`. Limitacoes assumidas: a GPU em lote de
+LZ4/Snappy/LZF/LZFX esta implementada (matching LZ77 CUDA + kernel de
+descompressao por chunk; `gpu=1` em 3/4/5/9), mas ainda e mais lenta que o
+CPU nesta maquina, entao `--motor auto` mantem CPU e `--motor cuda` forca a
+GPU; o stream GPU nao e byte-identico ao CPU; Lizard 20..49 (LIZv1/Huffman)
+e LZ4 legacy frame fora; Python CLI/daemon/GUI ainda nao expoem os codecs
+novos (Onda 5). Ondas 2-5 permanecem planejadas (Zstd/FSE/LZFSE, LZMA2/
+bzip2/Brotli/PPMd/ZPAQ, legado e produto).
 
 ## Etapas implementadas
 

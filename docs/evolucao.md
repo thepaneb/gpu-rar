@@ -578,8 +578,9 @@ plano completo em `docs/codecs-livres.md`)**
   `ci.yml` e `cuda.yml`. Resultados em `docs/resultados.md` (4 MiB misto, CLI,
   mediana de 7, CPU). Decisões: Onda 0 primeiro, estratégia híbrida, somente
   Faixa A por enquanto.
-- **Onda 1 (concluída em CPU/frames em 2026-12-21; `tests/test_codecs_lz.py`,
-  13ª suíte)**: `native/gpurar_codecs_lz_impl.h` implementa LZ4 block raw
+- **Onda 1 (concluída em CPU/frames + GPU em lote funcional em 2026-12-21;
+  `tests/test_codecs_lz.py`, 13ª suíte)**: `native/gpurar_codecs_lz_impl.h`
+  implementa LZ4 block raw
   (níveis 0..12; 0/1 fast, 2..12 HC), Snappy raw block, LZF (stream liblzf),
   FastLZ níveis 1/2 (incluindo far do nível 2), LZAV v7.2 (header MIT
   vendorizado em `native/third_party/lzav.h`, mref=5/formato 4), LZJB próprio,
@@ -597,10 +598,18 @@ plano completo em `docs/codecs-livres.md`)**
   filtros/níveis/truncamentos/`max_out`, CLI `.gpurar`/`codec`/JSON/progresso
   e validação local extra contra lz4, python-snappy, liblzf, FastLZ e Lizard
   de referência. Resultados em `docs/resultados.md` (4 MiB misto, CLI, mediana
-  de 7, CPU). **Pendente/assumido**: GPU em lote de LZ4/Snappy/LZF não
-  implementada nesta passada (codecs novos em CPU; fallback CPU com
-  `gpurar_cuda`); Lizard níveis 20..49 (LIZv1/Huffman) e LZ4 legacy frame não
-  incluídos.
+  de 7, CPU). **GPU em lote (LZ4/Snappy/LZF/LZFX)**: implementada em
+  `native/gpurar_cuda.cu` (matching LZ77 CUDA por chunk + conversores de
+  matches para streams LZ4/Snappy/LZF no host; descompressão em kernel CUDA
+  com 1 thread/chunk em lotes de até 64 chunks/64 MiB; filtros no core) e
+  integrada ao `.gpurar` no build CUDA; `gpu=1` no registro de 3/4/5/9.
+  Funcional e testada (API CUDA e CLI `--motor cuda`, nos dois sentidos e
+  contra referências Python), porém ainda mais lenta que o CPU nesta máquina
+  (4 MiB, chunk 1 MiB: LZ4 comp 146 vs 327 MiB/s, decomp 72 vs 266 MiB/s;
+  Snappy comp 150 vs 388, decomp 67 vs 264); por isso `--motor auto` mantém
+  CPU e `--motor cuda` força a GPU. O stream GPU é válido mas não é
+  byte-idêntico ao CPU (matching max_len=258, cadeia 64). Lizard níveis
+  20..49 (LIZv1/Huffman) e LZ4 legacy frame não incluídos.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

@@ -1184,6 +1184,349 @@ bool decode_payload_gpu(const uint8_t* p, size_t len, int alg, std::vector<uint8
     }
 }
 
+// ---------------------------------------------------------------------------
+// Onda 1 GPU em lote: LZ4 (3), Snappy (4), LZF (5) e LZFX (9).
+//   - compressao: matching/selecao no pipeline LZ77 CUDA (gpurar_lz77_greedy,
+//     em lz77_native.cu) por chunk; a montagem do stream (tokens LZ4/Snappy/
+//     LZF) e linear no host. O stream gerado e valido no formato padrao, mas
+//     pode diferir do encoder CPU (nao e byte-identico ao CPU).
+//   - descompressao: kernel k_decode_lz_batch com 1 thread por chunk lendo
+//     corpos comprimidos e escrevendo em buffers de saida independentes
+//     (lote de ate 64 chunks / 64 MiB de saida por grupo).
+// Em qualquer erro/limite/device ausente, as funcoes retornam false e o core
+// executa o caminho CPU normal.
+// ---------------------------------------------------------------------------
+inline __device__ uint16_t dev_lz_read16(const uint8_t* p) {
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+inline __device__ uint32_t dev_lz_read32(const uint8_t* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+           ((uint32_t)p[3] << 24);
+}
+
+__device__ int dev_decode_lz4(const uint8_t* src, uint32_t len, uint8_t* dst, uint32_t cap) {
+    uint32_t ip = 0, op = 0;
+    while (ip < len) {
+        uint8_t token = src[ip++];
+        uint32_t lit = (uint32_t)(token >> 4);
+        if (lit == 15) {
+            uint8_t s = 0;
+            do {
+                if (ip >= len) return -1;
+                s = src[ip++];
+                lit += s;
+            } while (s == 255);
+        }
+        if (lit > len - ip || lit > cap - op) return -1;
+        for (uint32_t k = 0; k < lit; ++k) dst[op++] = src[ip++];
+        if (ip == len) break;
+        if (len - ip < 2) return -1;
+        uint32_t off = (uint32_t)dev_lz_read16(src + ip);
+        ip += 2;
+        if (off == 0 || off > op) return -1;
+        uint32_t ml = (uint32_t)(token & 15);
+        if (ml == 15) {
+            uint8_t s = 0;
+            do {
+                if (ip >= len) return -1;
+                s = src[ip++];
+                ml += s;
+            } while (s == 255);
+        }
+        ml += 4;
+        if (ml > cap - op) return -1;
+        uint32_t ref = op - off;
+        for (uint32_t k = 0; k < ml; ++k) dst[op++] = dst[ref + k];
+    }
+    return (int)op;
+}
+
+__device__ int dev_decode_snappy(const uint8_t* src, uint32_t len, uint8_t* dst, uint32_t cap) {
+    uint32_t ip = 0, op = 0;
+    uint64_t declared = 0;
+    int shift = 0;
+    while (true) {
+        if (ip >= len) return -1;
+        uint8_t c = src[ip++];
+        declared |= (uint64_t)(c & 0x7Fu) << shift;
+        if (!(c & 0x80u)) break;
+        shift += 7;
+        if (shift > 63) return -1;
+    }
+    if (declared > cap) return -1;
+    uint32_t alvo = (uint32_t)declared;
+    while (ip < len) {
+        uint8_t tag = src[ip++];
+        uint32_t tipo = tag & 3u;
+        if (tipo == 0) {
+            uint32_t l = (uint32_t)(tag >> 2);
+            if (l < 60) {
+                ++l;
+            } else {
+                int nb = (int)l - 59;
+                if (nb < 1 || nb > 4 || (uint32_t)nb > len - ip) return -1;
+                uint64_t v = 0;
+                for (int i = 0; i < nb; ++i) v |= (uint64_t)src[ip + i] << (8 * i);
+                ip += (uint32_t)nb;
+                if (v >= 0xFFFFFFFFull) return -1;
+                l = (uint32_t)(v + 1);
+            }
+            if (l > len - ip || l > alvo - op) return -1;
+            for (uint32_t k = 0; k < l; ++k) dst[op++] = src[ip++];
+        } else {
+            uint32_t l = 0, off = 0;
+            if (tipo == 1) {
+                l = (uint32_t)((tag >> 2) & 7u) + 4;
+                if (ip >= len) return -1;
+                off = ((uint32_t)(tag & 0xE0u) << 3) | (uint32_t)src[ip++];
+            } else if (tipo == 2) {
+                l = (uint32_t)(tag >> 2) + 1;
+                if (len - ip < 2) return -1;
+                off = (uint32_t)dev_lz_read16(src + ip);
+                ip += 2;
+            } else {
+                l = (uint32_t)(tag >> 2) + 1;
+                if (len - ip < 4) return -1;
+                uint64_t o64 = (uint64_t)dev_lz_read32(src + ip);
+                ip += 4;
+                if (o64 > 0xFFFFFFFFull) return -1;
+                off = (uint32_t)o64;
+            }
+            if (off == 0 || off > op || l > alvo - op) return -1;
+            uint32_t ref = op - off;
+            for (uint32_t k = 0; k < l; ++k) dst[op++] = dst[ref + k];
+        }
+    }
+    if (op != alvo) return -1;
+    return (int)op;
+}
+
+__device__ int dev_decode_lzf(const uint8_t* src, uint32_t len, uint8_t* dst, uint32_t cap) {
+    uint32_t ip = 0, op = 0;
+    while (ip < len) {
+        uint8_t ctrl = src[ip++];
+        if (ctrl < 32) {
+            uint32_t cnt = (uint32_t)ctrl + 1;
+            if (cnt > len - ip || cnt > cap - op) return -1;
+            for (uint32_t k = 0; k < cnt; ++k) dst[op++] = src[ip++];
+        } else {
+            uint32_t lf = (uint32_t)(ctrl >> 5);
+            uint32_t off = (uint32_t)(ctrl & 0x1F) << 8;
+            if (lf == 7) {
+                if (ip >= len) return -1;
+                lf += src[ip++];
+            }
+            if (ip >= len) return -1;
+            off += src[ip++];
+            uint32_t dist = off + 1;
+            uint32_t cnt = lf + 2;
+            if (dist > op || cnt > cap - op) return -1;
+            uint32_t ref = op - dist;
+            for (uint32_t k = 0; k < cnt; ++k) dst[op++] = dst[ref + k];
+        }
+    }
+    return (int)op;
+}
+
+__global__ void k_decode_lz_batch(const uint8_t* __restrict__ comp_all,
+                                  const uint32_t* __restrict__ comp_off,
+                                  const uint32_t* __restrict__ comp_len,
+                                  uint8_t* __restrict__ out_all,
+                                  const uint32_t* __restrict__ out_off,
+                                  const uint32_t* __restrict__ out_cap, int alg,
+                                  int n_jobs, int32_t* __restrict__ written) {
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= n_jobs) return;
+    const uint8_t* src = comp_all + comp_off[j];
+    uint8_t* dst = out_all + out_off[j];
+    uint32_t len = comp_len[j];
+    uint32_t cap = out_cap[j];
+    int r = -1;
+    if (alg == 3) r = dev_decode_lz4(src, len, dst, cap);
+    else if (alg == 4) r = dev_decode_snappy(src, len, dst, cap);
+    else if (alg == 5 || alg == 9) r = dev_decode_lzf(src, len, dst, cap);
+    written[j] = r;
+}
+
+bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_size, int nivel,
+                           std::vector<std::vector<uint8_t>>& bodies) {
+    (void)nivel;  // GPU usa matching LZ77 proprio (nivel/HC nao alteram o stream GPU)
+    g_ultimo_gpu = false;
+    if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9)) return false;
+    if (!in || n == 0 || chunk_size == 0) return false;
+    if (n > 0xFFFFFFFFull) return false;
+    int min_len, max_len, janela, cadeia;
+    if (alg == 3 || alg == 4) {
+        // max_len moderado (como o Deflate CUDA): o custo do k_cands cresce
+        // com max_len*C; matches longos sao retomados nas posicoes seguintes.
+        min_len = 4;
+        max_len = 258;
+        janela = 65535;
+        cadeia = 64;
+    } else {
+        min_len = 3;
+        max_len = 264;
+        janela = 8192;
+        cadeia = 64;
+    }
+    size_t nch = (n + chunk_size - 1) / chunk_size;
+    bodies.assign(nch, {});
+    std::vector<int32_t> starts, lens, dists;
+    cudaGetLastError();
+    for (size_t ci = 0; ci < nch; ++ci) {
+        size_t off = ci * chunk_size;
+        size_t len = std::min(chunk_size, n - off);
+        if (len == 0) continue;
+        if (len > 0xFFFFFFFFull) return false;
+        starts.assign(len, 0);
+        lens.assign(len, 0);
+        dists.assign(len, 0);
+        int64_t nm = 0;
+        int rc = gpurar_lz77_greedy(in + off, (uint32_t)len, min_len, max_len, janela, cadeia,
+                                    0, 0, 0, starts.data(), lens.data(), dists.data(), &nm);
+        if (rc != 0) return false;
+        if (nm < 0 || (uint64_t)nm > (uint64_t)len) return false;
+        if (alg == 3)
+            bodies[ci] = codec_lz4_body_from_matches(in + off, len, starts.data(), lens.data(),
+                                                     dists.data(), nm);
+        else if (alg == 4)
+            bodies[ci] = codec_snappy_body_from_matches(in + off, len, starts.data(),
+                                                        lens.data(), dists.data(), nm);
+        else
+            bodies[ci] = codec_lzf_body_from_matches(in + off, len, starts.data(), lens.data(),
+                                                     dists.data(), nm);
+    }
+    g_ultimo_gpu = true;
+    return true;
+}
+
+bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
+                             const std::vector<size_t>& lens,
+                             const std::vector<uint64_t>& expected,
+                             std::vector<std::vector<uint8_t>>& outs) {
+    g_ultimo_gpu = false;
+    if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9)) return false;
+    if (bodies.size() != lens.size() || bodies.size() != expected.size()) return false;
+    outs.clear();
+    outs.resize(bodies.size());
+    std::vector<size_t> pending;
+    for (size_t i = 0; i < bodies.size(); ++i) {
+        if (expected[i] == 0) {
+            if (lens[i] != 0) return false;
+            continue;
+        }
+        if (expected[i] > 0xFFFFFFFFull || lens[i] > 0xFFFFFFFFull) return false;
+        pending.push_back(i);
+    }
+    if (pending.empty()) return true;
+    size_t idx = 0;
+    bool algum_gpu = false;
+    while (idx < pending.size()) {
+        std::vector<size_t> group;
+        uint64_t group_out = 0, group_comp = 0;
+        while (idx < pending.size()) {
+            size_t j = pending[idx];
+            uint64_t out_try = group_out + expected[j];
+            uint64_t comp_try = group_comp + lens[j];
+            if (!group.empty() && (group.size() >= 64 || out_try > (64ull << 20) ||
+                                   comp_try > (64ull << 20)))
+                break;
+            if (out_try > (64ull << 20) || comp_try > (64ull << 20)) break;
+            group.push_back(j);
+            group_out = out_try;
+            group_comp = comp_try;
+            ++idx;
+        }
+        if (group.empty()) return false;
+        int n = (int)group.size();
+        std::vector<uint32_t> h_coff((size_t)n), h_clen((size_t)n), h_ooff((size_t)n),
+            h_ocap((size_t)n);
+        std::vector<uint8_t> h_comp((size_t)group_comp);
+        uint64_t coff = 0, ooff = 0;
+        for (int k = 0; k < n; ++k) {
+            size_t j = group[(size_t)k];
+            h_coff[(size_t)k] = (uint32_t)coff;
+            h_clen[(size_t)k] = (uint32_t)lens[j];
+            if (lens[j] && bodies[j])
+                std::memcpy(h_comp.data() + coff, bodies[j], lens[j]);
+            coff += lens[j];
+            h_ooff[(size_t)k] = (uint32_t)ooff;
+            h_ocap[(size_t)k] = (uint32_t)expected[j];
+            ooff += expected[j];
+        }
+        std::vector<uint8_t> h_out((size_t)group_out);
+        std::vector<int32_t> h_written((size_t)n, -1);
+        uint8_t* d_comp = nullptr;
+        uint8_t* d_out = nullptr;
+        uint32_t *d_coff = nullptr, *d_clen = nullptr, *d_ooff = nullptr, *d_ocap = nullptr;
+        int32_t* d_written = nullptr;
+        bool ok = true;
+        auto limpar = [&]() {
+            if (d_comp) cudaFree(d_comp);
+            if (d_out) cudaFree(d_out);
+            if (d_coff) cudaFree(d_coff);
+            if (d_clen) cudaFree(d_clen);
+            if (d_ooff) cudaFree(d_ooff);
+            if (d_ocap) cudaFree(d_ocap);
+            if (d_written) cudaFree(d_written);
+        };
+        size_t comp_alloc = group_comp ? (size_t)group_comp : 1;
+        size_t out_alloc = group_out ? (size_t)group_out : 1;
+        if (cudaMalloc(&d_comp, comp_alloc) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_out, out_alloc) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_coff, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_clen, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_ooff, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_ocap, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_written, sizeof(int32_t) * (size_t)n) != cudaSuccess) ok = false;
+        if (ok && cudaMemcpy(d_comp, h_comp.data(), comp_alloc,
+                             cudaMemcpyHostToDevice) != cudaSuccess)
+            ok = false;
+        if (ok && cudaMemcpy(d_coff, h_coff.data(), sizeof(uint32_t) * (size_t)n,
+                             cudaMemcpyHostToDevice) != cudaSuccess)
+            ok = false;
+        if (ok && cudaMemcpy(d_clen, h_clen.data(), sizeof(uint32_t) * (size_t)n,
+                             cudaMemcpyHostToDevice) != cudaSuccess)
+            ok = false;
+        if (ok && cudaMemcpy(d_ooff, h_ooff.data(), sizeof(uint32_t) * (size_t)n,
+                             cudaMemcpyHostToDevice) != cudaSuccess)
+            ok = false;
+        if (ok && cudaMemcpy(d_ocap, h_ocap.data(), sizeof(uint32_t) * (size_t)n,
+                             cudaMemcpyHostToDevice) != cudaSuccess)
+            ok = false;
+        if (ok) {
+            int threads = 64;
+            int blocks = (n + threads - 1) / threads;
+            k_decode_lz_batch<<<blocks, threads>>>(d_comp, d_coff, d_clen, d_out, d_ooff,
+                                                   d_ocap, alg, n, d_written);
+            if (cudaGetLastError() != cudaSuccess) ok = false;
+        }
+        if (ok && cudaMemcpy(h_out.data(), d_out, out_alloc,
+                             cudaMemcpyDeviceToHost) != cudaSuccess)
+            ok = false;
+        if (ok && cudaMemcpy(h_written.data(), d_written, sizeof(int32_t) * (size_t)n,
+                             cudaMemcpyDeviceToHost) != cudaSuccess)
+            ok = false;
+        if (!ok) {
+            limpar();
+            cudaGetLastError();
+            return false;
+        }
+        limpar();
+        for (int k = 0; k < n; ++k) {
+            size_t j = group[(size_t)k];
+            if (h_written[(size_t)k] < 0 ||
+                (uint64_t)h_written[(size_t)k] != expected[j])
+                return false;
+            outs[j].assign(h_out.begin() + h_ooff[(size_t)k],
+                           h_out.begin() + h_ooff[(size_t)k] + (size_t)expected[j]);
+        }
+        algum_gpu = true;
+    }
+    g_ultimo_gpu = algum_gpu;
+    return true;
+}
+
 }  // namespace gpurar_gpu
 
 // ---------------------------------------------------------------------------

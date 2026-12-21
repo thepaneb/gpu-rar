@@ -713,6 +713,147 @@ std::vector<uint8_t> codec_lzf_dec(const uint8_t* p, size_t len, uint64_t expect
     return out;
 }
 
+// ------------------- conversores de matches GPU -> streams ----------------
+// Recebem listas (starts, lens, dists) do LZ77 CUDA e montam um stream valido
+// no formato do codec. Matches fora de ordem/sobrepostos ou que violam as
+// restricoes de parsing sao ignorados (viram literais).
+std::vector<uint8_t> codec_lz4_body_from_matches(const uint8_t* in, size_t n,
+                                                 const int32_t* starts,
+                                                 const int32_t* lens,
+                                                 const int32_t* dists, int64_t nm) {
+    if (n == 0) return {};
+    std::vector<uint8_t> out;
+    out.reserve(n + n / 255 + 16);
+    auto put_ext = [&](size_t v) {
+        while (v >= 255) {
+            out.push_back(255);
+            v -= 255;
+        }
+        out.push_back((uint8_t)v);
+    };
+    auto final_lit = [&](size_t pos) {
+        size_t lit = n - pos;
+        size_t hi = lit < 15 ? lit : 15;
+        out.push_back((uint8_t)(hi << 4));
+        if (lit >= 15) put_ext(lit - 15);
+        out.insert(out.end(), in + pos, in + n);
+    };
+    if (n < 13) {
+        final_lit(0);
+        return out;
+    }
+    size_t pos = 0;
+    for (int64_t i = 0; i < nm; ++i) {
+        int64_t sc = starts[i], lc = lens[i], dc = dists[i];
+        if (sc < 0 || lc < 0 || dc <= 0) continue;
+        size_t s = (size_t)sc, l = (size_t)lc, d = (size_t)dc;
+        if (s < pos || s >= n || n - s < 12) continue;
+        if (l < 4 || d > 65535 || d > s) continue;
+        size_t maxl = n - 5 - s;
+        if (maxl < 4) continue;
+        if (l > maxl) l = maxl;
+        if (l < 4) continue;
+        size_t lit = s - pos;
+        size_t hi = lit < 15 ? lit : 15;
+        size_t ml = l - 4;
+        size_t lo = ml < 15 ? ml : 15;
+        out.push_back((uint8_t)((hi << 4) | lo));
+        if (lit >= 15) put_ext(lit - 15);
+        out.insert(out.end(), in + pos, in + s);
+        uint16_t off = (uint16_t)d;
+        out.push_back((uint8_t)(off & 255));
+        out.push_back((uint8_t)(off >> 8));
+        if (ml >= 15) put_ext(ml - 15);
+        pos = s + l;
+    }
+    final_lit(pos);
+    return out;
+}
+
+std::vector<uint8_t> codec_snappy_body_from_matches(const uint8_t* in, size_t n,
+                                                    const int32_t* starts,
+                                                    const int32_t* lens,
+                                                    const int32_t* dists, int64_t nm) {
+    std::vector<uint8_t> out;
+    codec_snappy_put_varint(out, n);
+    if (n == 0) return out;
+    auto emit_lit = [&](size_t start, size_t len) {
+        if (len == 0) return;
+        uint64_t v = len - 1;
+        if (v < 60) {
+            out.push_back((uint8_t)(v << 2));
+        } else {
+            int nb = 1;
+            while (nb < 4 && (v >> (8 * nb)) != 0) ++nb;
+            out.push_back((uint8_t)((59 + nb) << 2));
+            for (int k = 0; k < nb; ++k) out.push_back((uint8_t)((v >> (8 * k)) & 0xFF));
+        }
+        out.insert(out.end(), in + start, in + start + len);
+    };
+    size_t pos = 0;
+    for (int64_t i = 0; i < nm; ++i) {
+        int64_t sc = starts[i], lc = lens[i], dc = dists[i];
+        if (sc < 0 || lc < 0 || dc <= 0) continue;
+        size_t s = (size_t)sc, l = (size_t)lc, d = (size_t)dc;
+        if (s < pos || s >= n || n - s < 4) continue;
+        if (l < 4 || d > 65535 || d > s) continue;
+        if (l > n - s) l = n - s;
+        if (l < 4) continue;
+        emit_lit(pos, s - pos);
+        size_t rem = l;
+        while (rem > 0) {
+            size_t chunk = std::min<size_t>(rem, 64);
+            out.push_back((uint8_t)(((chunk - 1) << 2) | 0x02));
+            out.push_back((uint8_t)(d & 0xFF));
+            out.push_back((uint8_t)((d >> 8) & 0xFF));
+            rem -= chunk;
+        }
+        pos = s + l;
+    }
+    emit_lit(pos, n - pos);
+    return out;
+}
+
+std::vector<uint8_t> codec_lzf_body_from_matches(const uint8_t* in, size_t n,
+                                                 const int32_t* starts,
+                                                 const int32_t* lens,
+                                                 const int32_t* dists, int64_t nm) {
+    std::vector<uint8_t> out;
+    out.reserve(n);
+    if (n == 0) return out;
+    auto emit_lit = [&](size_t start, size_t end) {
+        while (start < end) {
+            size_t c = std::min<size_t>(end - start, 32);
+            out.push_back((uint8_t)(c - 1));
+            out.insert(out.end(), in + start, in + start + c);
+            start += c;
+        }
+    };
+    size_t pos = 0;
+    for (int64_t i = 0; i < nm; ++i) {
+        int64_t sc = starts[i], lc = lens[i], dc = dists[i];
+        if (sc < 0 || lc < 0 || dc <= 0) continue;
+        size_t s = (size_t)sc, l = (size_t)lc, d = (size_t)dc;
+        if (s < pos || s >= n || n - s < 3) continue;
+        if (l < 3 || d > 8192 || d > s) continue;
+        if (l > 264) l = 264;
+        if (l > n - s) l = n - s;
+        if (l < 3) continue;
+        emit_lit(pos, s);
+        size_t off = d - 1;
+        if (l <= 8) {
+            out.push_back((uint8_t)(((l - 2) << 5) | (off >> 8)));
+        } else {
+            out.push_back((uint8_t)((7u << 5) | (off >> 8)));
+            out.push_back((uint8_t)(l - 9));
+        }
+        out.push_back((uint8_t)(off & 255));
+        pos = s + l;
+    }
+    emit_lit(pos, n);
+    return out;
+}
+
 // ------------------------- FastLZ (niveis 1 e 2) ---------------------------
 inline void codec_fastlz_extra(std::vector<uint8_t>& out, size_t v, int nivel) {
     if (nivel == 1) {

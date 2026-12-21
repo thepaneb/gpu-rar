@@ -647,6 +647,7 @@ const LIMIAR_CUDA_COMP: u64 = 1 << 20;      // 1 MiB (.gpurar comprimindo)
 const LIMIAR_CUDA_DECOMP: u64 = 256 << 10; // 256 KiB (.gpurar descomprimindo)
 const LIMIAR_CUDA_DEFLATE: u64 = 16 << 20; // 16 MiB (deflate/zip)
 const LIMIAR_CUDA_INFLATE: u64 = 8 << 20;  // 8 MiB (unzip em lote)
+const LIMIAR_CUDA_LZ: u64 = 8 << 20;       // 8 MiB (codecs LZ Onda 1 em lote)
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     if argv.is_empty() || argv.iter().any(|a| a == "-h" || a == "--help") {
@@ -884,9 +885,16 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
         if args.motor == "cpu" {
             return Ok(None);
         }
+        // Codecs LZ da Onda 1: o batch CUDA esta disponivel, mas ainda e mais
+        // lento que o CPU em CPU unica; no modo auto mantemos CPU e so usamos
+        // a GPU com --motor cuda explicito (ver docs/resultados.md).
+        if args.motor == "auto" && matches!(comando, "compress_lz" | "decompress_lz") {
+            return Ok(None);
+        }
         let limiar: u64 = match comando {
             "compress" => LIMIAR_CUDA_COMP,
             "decompress" => LIMIAR_CUDA_DECOMP,
+            "compress_lz" | "decompress_lz" => LIMIAR_CUDA_LZ,
             "deflate" | "zip" => LIMIAR_CUDA_DEFLATE,
             _ => LIMIAR_CUDA_INFLATE,
         };
@@ -954,16 +962,31 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                     return Err(format!("codec {nome} não suporta o filtro selecionado"));
                 }
             }
+            let suporta_gpu_lz = |id: i32| matches!(id, 3 | 4 | 5 | 9);
             let cuda = if args.comando == "inflate" {
                 None
-            } else if args.comando == "compress" && alg_id > 2 {
-                None
-            } else if args.comando == "decompress" {
-                let novo = dados.len() >= 8 && &dados[..6] == b"GPURAR" && dados[7] > 2;
-                if novo {
-                    None
+            } else if args.comando == "compress" {
+                if alg_id <= 2 {
+                    escolher_cuda("compress", dados.len() as u64)?
+                } else if suporta_gpu_lz(alg_id) {
+                    escolher_cuda("compress_lz", dados.len() as u64)?
                 } else {
-                    escolher_cuda(&args.comando, dados.len() as u64)?
+                    None
+                }
+            } else if args.comando == "decompress" {
+                let hdr = if dados.len() >= 8 && &dados[..6] == b"GPURAR" {
+                    dados[7]
+                } else {
+                    0
+                };
+                if hdr > 2 {
+                    if suporta_gpu_lz(hdr as i32) {
+                        escolher_cuda("decompress_lz", dados.len() as u64)?
+                    } else {
+                        None
+                    }
+                } else {
+                    escolher_cuda("decompress", dados.len() as u64)?
                 }
             } else {
                 escolher_cuda(&args.comando, dados.len() as u64)?

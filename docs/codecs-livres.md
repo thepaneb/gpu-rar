@@ -65,8 +65,11 @@ Onda 4).
 - `THIRD_PARTY_NOTICES.md` criado (nenhum código de terceiros vendorizado nesta
   onda); CI ganhou `tests/test_codecs.py` em `ci.yml` e `cuda.yml`.
 
-**Onda 1 — concluída em CPU/frames em 2026-12-21** (`tests/test_codecs_lz.py`,
-13ª suíte; **GPU em lote de LZ4/Snappy/LZF ainda pendente**):
+**Onda 1 — concluída (CPU/frames + GPU em lote funcional para `.gpurar`) em
+2026-12-21** (`tests/test_codecs_lz.py`, 13ª suíte; GPU em lote de
+LZ4/Snappy/LZF/LZFX implementada em `gpurar_cuda`, funcional mas ainda mais
+lenta que o CPU nesta máquina — `--motor auto` mantém CPU e `--motor cuda`
+força):
 
 - Implementados em `native/gpurar_codecs_lz_impl.h` (incluído no core/CUDA):
   **3 lz4** (block raw padrão + níveis 0/1 fast e 2..12 hash-chain HC),
@@ -96,9 +99,12 @@ Onda 4).
   truncamentos e `max_out`; validação local adicional contra lz4/python-snappy
   e DLLs de referência de liblzf, FastLZ e Lizard. LZAV validado por
   roundtrip/limites/filtros usando o próprio header vendorizado.
-- **Limitações assumidas**: aceleração GPU em lote de LZ4/Snappy/LZF não foi
-  implementada nesta passada (codecs novos rodam em CPU; `gpu=0` no registro;
-  com `gpurar_cuda` presente e `--motor cuda`, o CLI usa fallback CPU);
+- **Limitações assumidas**: a GPU em lote de LZ4/Snappy/LZF/LZFX está
+  implementada e testada (matching LZ77 CUDA por chunk + montagem do stream no
+  host; descompressão em kernel com 1 thread/chunk), mas ainda é **mais lenta
+  que o CPU** nesta máquina (ver `docs/resultados.md`); `--motor auto` mantém
+  CPU para esses codecs e `--motor cuda` força a GPU (o stream GPU é válido no
+  formato, porém não é byte-idêntico ao CPU e usa max_len=258 no matching).
   Lizard níveis 20..29 (LIZv1) e 30..49 (Huffman) não incluídos; LZ4 legacy
   frame não incluído; `nivel` 0 é default nos codecs com faixa de níveis;
   Python CLI/daemon/GUI ainda não expõem `--algoritmo` dos codecs novos
@@ -373,7 +379,7 @@ benchmarks em `docs/resultados.md` e commit próprio.
 | Onda | Foco | Codecs/entregas | GPU | Esforço estimado |
 |---|---|---|---|---:|
 | **0 — Fundação (concluída)** | registro, contrato e oráculos | `gpurar_codec_api.h`, tabela de IDs, `gpurar codecs`, mini-header de payload, harness de referência (zlib/bz2/lzma; oráculos externos opcionais), `THIRD_PARTY_NOTICES.md`, RLE, LZSS, LZRW, LZP, LZW/LZC, Huffman estático, Deflate raw, filtros delta/BCJ/shuffle (range/aritmético e módulo `gpurar_codecs` ficam nas Ondas 2–3) | filtros em GPU (opcional; adiado) | 1–2 semanas (feito) |
-| **1 — LZ rápidos (concluída em CPU/frames)** | throughput e compatibilidade de frame | LZ4 block/frame + HC (legacy fora), Snappy raw/framing, LZF, FastLZ 1/2, LZAV (vendorizado), LZJB, LZFX (alias LZF), Lizard 10..19 (codewords LZ4); LZO/Faixa B fora; Lizard 20..49 e Density ficam para a Onda 2 | CPU nesta passada; **GPU em lote pendente** | 2–4 semanas (feito) |
+| **1 - LZ rápidos (concluída em CPU/frames + GPU em lote funcional)** | throughput e compatibilidade de frame | LZ4 block/frame + HC (legacy fora), Snappy raw/framing, LZF, FastLZ 1/2, LZAV (vendorizado), LZJB, LZFX (alias LZF), Lizard 10..19 (codewords LZ4); LZO/Faixa B fora; Lizard 20..49 e Density ficam para a Onda 2 | GPU em lote implementada para LZ4/Snappy/LZF/LZFX (funcional; mais lenta que CPU; auto=CPU, --motor cuda força) | 2-4 semanas (feito) |
 | **2 — Modernos + entropia** | FSE/tANS, frames e razão média | FSE/tANS/rANS (primitivas e `.gpurar`), Zstd (decode → encode níveis 1–3/19, dicionários opcionais, frame RFC 8878), LZFSE/LZVN, LZHAM (domínio público), Density se não entrar na 1 | FSE/rANS em lote; blocos Zstd/LZFSE | 4–8 semanas |
 | **3 — Alto razão** | formatos de referência e modelagem | LZMA/LZMA2 + contêiner `.xz`/`.lzma` + filtros BCJ/delta, bzip2 (reaproveitando BWT/MTF/RLE/Huffman), Brotli (RFC 7932, dicionário estático, CPU primeiro), PPMd var.H/I, ZPAQ/PAQ (CM) | bzip2 (BWT/MTF/Huffman existentes); resto CPU | 6–12 semanas |
 | **4 — Legado e contêineres** | interoperabilidade histórica | `.Z` (LZW), LZH/LHA, `tar` + codecs, gzip/bzip2/xz/zst/br/lz4/lzfse/lzma standalone, `--formato auto`; leitura opcional de ZIP bzip2/LZMA/Zstd, CAB (MSZIP; LZX se aprovado), MS-XCA (XPRESS/LZNT1/LZX read-only), 7z (LZMA/LZMA2/BCJ/Delta); LZX/MS-XCA só após revisão legal | filtros e descompressão em lote quando simples | 4–8 semanas |
@@ -418,10 +424,11 @@ Decisões de **2026-12-20/21**: Onda 0 concluída primeiro; estratégia **híbri
 (próprio nos codecs simples/GPU + referência permissiva vendorizada nos
 complexos — primeiro uso: `lzav.h` MIT na Onda 1); escopo **somente Faixa A**
 por enquanto (LZO clean-room e decoders LZX/MS-XCA ficam fora; contêineres
-legados só serão reavaliados na Onda 4). **Onda 1** concluída em CPU/frames
-em 2026-12-21; a aceleração **GPU em lote de LZ4/Snappy/LZF** ficou pendente
-e é uma decisão em aberto, junto com avançar para a **Onda 2**
-(FSE/tANS/rANS, Zstd, LZFSE/LZVN, LZHAM, Density; Lizard níveis 20..49).
+legados só serão reavaliados na Onda 4). **Onda 1** concluída em CPU/frames em
+2026-12-21; a **GPU em lote de LZ4/Snappy/LZF/LZFX** foi implementada
+(funcional, ainda mais lenta que o CPU; `--motor cuda` força e `auto` mantém
+CPU). Próxima decisão: avançar para a **Onda 2** (FSE/tANS/rANS, Zstd,
+LZFSE/LZVN, LZHAM, Density; Lizard níveis 20..49).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

@@ -1330,7 +1330,7 @@ Data: 2026-12-21. Escopo entregue (detalhes em `docs/codecs-livres.md` e
 (`native/third_party/lzav.h` vendorizado, MIT, mref=5/formato 4), **LZJB**
 próprio, **LZFX** (alias com streams 100% LZF) e **Lizard/LZ5** níveis 10..19
 (codewords LZ4, blocos de 128 KiB/5 streams); registro IDs 3..10 implementado
-(`gpu=0`). Frames padrão via API C `gpurar_core_codec_frame_comprimir/
+(`gpu=1` em 3/4/5/9). Frames padrão via API C `gpurar_core_codec_frame_comprimir/
 descomprimir` e CLI `gpurar-native codec <compress|decompress> ... --frame`:
 **LZ4 frame** (magic 0x184D2204, FLG 0x6C, BD 0x40/blocos 64 KiB, content
 size 8 B, header checksum xxh32>>8, endmark 0, content checksum xxh32;
@@ -1338,9 +1338,9 @@ decoder aceita blocos dependentes e frames concatenados) e **Snappy framing**
 (stream identifier sNaPpY, chunks 0x00/0x01 com CRC32C mascarado, padding e
 skippable; chunks reservados rejeitados). `--nivel` validado por codec (LZ4
 0..12, FastLZ 1..2, Lizard 10..19; 0 = default) e `--frame` restrito a
-`codec`/LZ4/Snappy. Algoritmos são **CPU** nesta onda; a aceleração GPU em
-lote de LZ4/Snappy/LZF ficou **pendente** (com `gpurar_cuda` presente e
-`--motor cuda`, o CLI usa fallback CPU e reporta motor CPU).
+`codec`/LZ4/Snappy. Codecs em CPU por padrão; a aceleração **GPU em lote**
+de LZ4/Snappy/LZF/LZFX foi implementada depois e é usada com `--motor cuda`
+(`auto` mantém CPU) — ver seção GPU em lote abaixo.
 
 ### Benchmark (4 MiB misto, CLI `gpurar-native`, CPU, chunk 1 MiB, mediana de 7)
 
@@ -1399,14 +1399,77 @@ colisões de hash o HC tende a melhorar.
   42 com 400 iterações + sementes válidas/mutadas: `fuzz standalone ok`, sem
   erros.
 - **Builds afetados**: `gpurar_core.dll` (362.496 B), `gpurar_cuda.dll`
-  (1.359.360 B) e `gpurar-native.exe` (274.944 B) recompilados localmente;
+  (1.406.464 B) e `gpurar-native.exe` (275.456 B) recompilados localmente;
   `ci.yml` e `cuda.yml` executam `test_codecs_lz.py`.
-- **Limitações assumidas na Onda 1**: GPU em lote de LZ4/Snappy/LZF não
-  implementada (codecs novos em CPU; fallback CPU com `gpurar_cuda`); Lizard
-  níveis 20..29 (LIZv1) e 30..49 (Huffman) não incluídos; LZ4 legacy frame
-  (obsoleto) não incluído; níveis disponíveis: LZ4 0..12, FastLZ 1..2,
-  Lizard 10..19 (demais codecs só default); Python CLI/daemon/GUI ainda não
-  expõem os codecs novos (Onda 5); release local `dist/release/v0.2.0/` não
-  regenerada nesta onda.
+  `ci.yml` e `cuda.yml` executam `test_codecs_lz.py`.
+- **Limitações assumidas na Onda 1**: a GPU em lote de LZ4/Snappy/LZF/LZFX
+  está implementada (ver seção seguinte), mas ainda é mais lenta que o CPU
+  nesta máquina; o stream GPU difere do CPU (não byte-idêntico) e usa
+  matching max_len=258; Lizard níveis 20..29 (LIZv1) e 30..49 (Huffman) não
+  incluídos; LZ4 legacy frame (obsoleto) não incluído; níveis disponíveis:
+  LZ4 0..12, FastLZ 1..2, Lizard 10..19 (demais codecs só default); Python
+  CLI/daemon/GUI ainda não expõem os codecs novos (Onda 5); release local
+  `dist/release/v0.2.0/` não regenerada nesta onda.
+
+
+
+### GPU em lote (LZ4/Snappy/LZF/LZFX) — implementação e medição (2026-12-21)
+
+- **Arquitetura**: no build CUDA, `gpurar_compress_cpp`/`gpurar_decompress_cpp`
+  desviam chunks dos IDs 3 (LZ4), 4 (Snappy), 5 (LZF) e 9 (LZFX) para funções
+  de lote em `native/gpurar_cuda.cu`; em qualquer falha/limite/device ausente o
+  loop CPU normal é usado. A compressão chama o pipeline LZ77 CUDA existente
+  (`gpurar_lz77_greedy` de `lz77_native.cu`, por chunk: hash + radix sort CUB
+  + seleção gulosa disjunta) e converte os matches em stream LZ4/Snappy/LZF
+  válido no host (`codec_*_body_from_matches`, matching `min_len` 4/4/3,
+  `max_len` 258/258/264, janela 65535/65535/8192, cadeia 64/64/64); filtros
+  delta/bcj/shuffle são aplicados/revertidos no core antes/depois. A
+  descompressão usa o kernel `k_decode_lz_batch` com 1 thread por chunk em
+  lotes de até 64 chunks / 64 MiB de saída (LZ4, Snappy e LZF decodificados no
+  device com validação de limites/offsets). Registro: `gpu=1` nos IDs 3/4/5/9.
+- **Integração CLI**: `--motor cuda` força o lote CUDA para `.gpurar` desses
+  quatro codecs (compressão e descompressão) e o JSON reporta `nativo_cuda`;
+  `--motor cpu` força CPU; `--motor auto` mantém CPU para eles enquanto o lote
+  não superar o CPU (ver decisão abaixo). O stream comprimido pela GPU é válido
+  no formato (validado por referências Python e pelo CPU), mas **não é
+  byte-idêntico ao CPU** (matching/cadeia diferentes).
+- **Benchmark in-process (API C, 4 MiB misto, chunk 1 MiB, mediana de 5,
+  Ryzen 7 5700X + RTX 3060)**: exclui startup/I/O da CLI; serve para comparar
+  o custo do códec em si. A CLI completa (com startup ~6 ms + disco + CRC)
+  fica ~2x mais lenta que estes números de CPU.
+
+| codec | motor | compressão (MiB/s) | descompressão (MiB/s) | saída (B) |
+|---|---|---:|---:|---:|
+| lz4 | CPU | 327,2 | 266,5 | 317.387 |
+| lz4 | CUDA em lote | 146,3 | 71,7 | 362.476 |
+| snappy | CPU | 387,7 | 264,2 | 483.440 |
+| snappy | CUDA em lote | 150,0 | 66,7 | 527.294 |
+| lzf | CPU | 274,1 | 265,0 | 354.469 |
+| lzf | CUDA em lote | 134,1 | 61,4 | 354.466 |
+
+  Com chunks menores (64 KiB, 64 chunks em 4 MiB), a descompressão GPU do LZ4
+  sobe para **191,7 MiB/s** (CPU 265,0 MiB/s) porque mais threads decodificam
+  em paralelo, mas ainda fica ~1,4x abaixo do CPU; a compressão GPU cai para
+  ~70,6 MiB/s (CPU 200,5) pelo custo de lançamentos/CUB por chunk. O stream
+  GPU do LZ4/Snappy fica ~10–14% maior que o CPU neste dataset por usar
+  `max_len=258` (custo do `k_cands` cresce com `max_len × cadeia`); LZF/LZFX
+  usam `max_len=264` e mantêm a razão.
+- **Testes GPU** (seção condicional em `tests/test_codecs_lz.py`, executada
+  localmente e no `cuda.yml` quando há device): para IDs 3/4/5/9, compressão
+  direta pela `gpurar_cuda` com chunk 32 KiB, verificação dos chunks gerados
+  pelas referências Python, `ultimo_motor()=="gpu"` em compressão e
+  descompressão, roundtrip CUDA; CLI `--motor cuda` em lote nos dois sentidos
+  (GPU→GPU), decodificação GPU de saída CPU (GPU→CPU) e decodificação CPU de
+  saída GPU (CPU→GPU); filtro delta em lote; fallback CPU para codec sem GPU
+  (lzav) com `--motor cuda`. Resultado local: todos OK.
+- **Decisão/limitação**: o lote CUDA é funcional e real (matching e
+  descompressão na GPU), mas ainda é mais lento que o CPU nesta máquina; por
+  isso `--motor auto` mantém CPU para IDs 3/4/5/9 e apenas `--motor cuda`
+  explícito usa a GPU (não há ganho de desempenho a anunciar ainda). Próximas
+  otimizações possíveis: encoder sequencial por chunk no device (1 thread/chunk
+  com tabela hash em memória global) para evitar o custo do CUB por chunk,
+  descompressão paralela dentro do bloco via prefix-sum de saídas, e remoção
+  do `max_len=258` com busca de match mais eficiente. O batch CUDA também não
+  é usado pelo comando `codec`/frames (que permanecem CPU).
 
 
