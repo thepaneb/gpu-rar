@@ -22,10 +22,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <queue>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -59,6 +61,9 @@ extern "C" int gpurar_lz77_opt_cpu(const uint8_t* in, uint32_t n, int32_t min_le
                                     int32_t* out_starts, int32_t* out_lens,
                                     int32_t* out_dists, int64_t* out_count,
                                     int64_t* out_bits);
+
+// Callback de progresso comum as DLLs (feito/total em bytes; total=0 = desconhecido).
+typedef void (*gpurar_cb_progresso)(uint64_t feito, uint64_t total, void* user);
 
 namespace {
 
@@ -688,7 +693,8 @@ std::vector<uint8_t> decode_payload(const uint8_t* p, size_t len, int alg, uint6
     return out;
 }
 
-std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chunk_size, int alg) {
+std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chunk_size, int alg,
+                                         gpurar_cb_progresso cb = nullptr, void* user = nullptr) {
     if (alg != 1 && alg != 2) throw std::runtime_error("algoritmo invalido (use 1 ou 2)");
     if (chunk_size == 0) chunk_size = 1 << 20;
     if ((uint64_t)chunk_size > GPURAR_MAX_CHUNK)
@@ -717,11 +723,14 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
         out.u64((uint64_t)plen);
         out.u8(alg_chunk);
         out.raw(pdata, plen);
+        if (cb) cb((uint64_t)(off + clen), (uint64_t)n, user);
     }
+    if (n == 0 && cb) cb(0, 0, user);
     return out.b;
 }
 
-std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t max_out) {
+std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t max_out,
+                                           gpurar_cb_progresso cb = nullptr, void* user = nullptr) {
     Reader r{in, n, 0};
     const uint8_t* magia = r.bytes(6);
     if (std::memcmp(magia, MAGIC, 6) != 0) throw std::runtime_error("nao e um arquivo .gpurar (magic invalido)");
@@ -757,7 +766,9 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
         if (dec.size() != (size_t)clen) throw std::runtime_error("chunk corrompido (tamanho)");
         if (crc32_buf(dec.data(), dec.size()) != crc) throw std::runtime_error("chunk corrompido (CRC32 nao confere)");
         out.b.insert(out.b.end(), dec.begin(), dec.end());
+        if (cb) cb((uint64_t)out.b.size(), total, user);
     }
+    if (nchunks == 0 && cb) cb(0, total, user);
     if (r.off != r.len) throw std::runtime_error("dados extras no final do arquivo .gpurar");
     return out.b;
 }
@@ -1223,10 +1234,13 @@ std::vector<DTok> lz77_tokens_opt(const uint8_t* data, size_t n, int podar, int 
 }
 
 std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t chunk_size,
-                                          int parsing = 0, int podar = 3, int iteracoes = 3) {
+                                          int parsing = 0, int podar = 3, int iteracoes = 3,
+                                          int workers = 0,
+                                          gpurar_cb_progresso cb = nullptr, void* user = nullptr) {
     if (parsing != 0 && parsing != 1) throw std::runtime_error("parsing invalido (0=guloso, 1=otimo)");
     if (podar < 0) throw std::runtime_error("podar invalido");
     if (iteracoes < 1) throw std::runtime_error("iteracoes invalido");
+    if (workers < 0) throw std::runtime_error("workers invalido");
     if (chunk_size == 0) chunk_size = 1 << 20;
     if ((uint64_t)chunk_size > GPURAR_MAX_CHUNK)
         throw std::runtime_error("chunk_size invalido (maximo 16 MiB no nucleo nativo)");
@@ -1240,16 +1254,20 @@ std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t ch
         int l = fll_l[256];
         w.put(rev_bits(fll_c[256], l), l);
         w.align();
+        if (cb) cb(0, 0, user);
         return w.out;
     }
     size_t nchunks = (n + chunk_size - 1) / chunk_size;
-    for (size_t ci = 0; ci < nchunks; ++ci) {
+    auto calcular = [&](size_t ci) -> std::vector<DTok> {
+        size_t off = ci * chunk_size;
+        size_t clen = std::min(chunk_size, n - off);
+        return (parsing == 1) ? lz77_tokens_opt(in + off, clen, podar, iteracoes)
+                              : lz77_tokens_greedy(in + off, clen, 128);
+    };
+    auto emitir = [&](size_t ci, const std::vector<DTok>& toks) {
         size_t off = ci * chunk_size;
         size_t clen = std::min(chunk_size, n - off);
         bool final = ci + 1 == nchunks;
-        std::vector<DTok> toks = (parsing == 1)
-            ? lz77_tokens_opt(in + off, clen, podar, iteracoes)
-            : lz77_tokens_greedy(in + off, clen, 128);
         DynHeader dh = build_dyn_header(toks);
         uint64_t dyn_cost = 3 + dh.bits + deflate_tokens_bits(toks, dh.len_ll, dh.len_d);
         uint64_t fix_cost = 3 + deflate_tokens_bits(toks, fll_l, fdl_l);
@@ -1261,12 +1279,47 @@ std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t ch
         } else {
             deflate_emit_dynamic(w, toks, dh, final);
         }
+        if (cb) cb((uint64_t)(off + clen), (uint64_t)n, user);
+    };
+    int hw = (int)std::thread::hardware_concurrency();
+    if (hw < 1) hw = 1;
+    int nt = workers > 0 ? workers : std::min(hw, 8);
+    if (nt < 1) nt = 1;
+    if (nchunks <= 1 || nt <= 1) {
+        for (size_t ci = 0; ci < nchunks; ++ci) emitir(ci, calcular(ci));
+    } else {
+        // workers>1 (ou workers=0 = automático até 8): gera tokens de lotes de
+        // chunks em paralelo (thread_local nos buffers do LZ77/DP); a emissão
+        // dos blocos e o callback de progresso ficam na thread principal.
+        size_t B = (size_t)nt;
+        std::vector<std::vector<DTok>> slots(B);
+        std::vector<std::exception_ptr> erros(B);
+        for (size_t base = 0; base < nchunks; base += B) {
+            size_t q = std::min<size_t>(B, nchunks - base);
+            std::vector<std::thread> ths;
+            ths.reserve(q);
+            for (size_t k = 0; k < q; ++k) {
+                erros[k] = nullptr;
+                ths.emplace_back([&, k, base]() {
+                    try {
+                        slots[k] = calcular(base + k);
+                    } catch (...) {
+                        erros[k] = std::current_exception();
+                    }
+                });
+            }
+            for (auto& t : ths) t.join();
+            for (size_t k = 0; k < q; ++k)
+                if (erros[k]) std::rethrow_exception(erros[k]);
+            for (size_t k = 0; k < q; ++k) emitir(base + k, slots[k]);
+        }
     }
     w.align();
     return w.out;
 }
 
-std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n, uint64_t max_out) {
+std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n, uint64_t max_out,
+                                            gpurar_cb_progresso cb = nullptr, void* user = nullptr) {
     BitReader br{in, n, 0, 0};
     std::vector<uint8_t> out;
     if (max_out > GPURAR_MAX_SAIDA_ABS) max_out = GPURAR_MAX_SAIDA_ABS;
@@ -1286,6 +1339,7 @@ std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n, uint64_
                 throw std::runtime_error("saida Deflate excede o limite");
             out.insert(out.end(), br.p + br.pos, br.p + br.pos + len);
             br.pos += len;
+            if (cb) cb((uint64_t)out.size(), 0, user);
             continue;
         }
         HuffTable llt, dt;
@@ -1367,6 +1421,7 @@ std::vector<uint8_t> deflate_decompress_cpp(const uint8_t* in, size_t n, uint64_
                 throw std::runtime_error("simbolo litlen Deflate invalido");
             }
         }
+        if (cb) cb((uint64_t)out.size(), 0, user);
     }
     return out;
 }
@@ -1483,8 +1538,7 @@ GPURAR_EXPORT int GPURAR_API(deflate_decompress)(const uint8_t* in, uint64_t n,
 }
 
 // Compressao Deflate com opcoes: parsing 0=guloso / 1=otimo (DP de CPU),
-// podar>=0, iteracoes>=1; workers aceito por paridade com a CLI Python
-// (o nucleo CPU processa chunks sequencialmente).
+// podar>=0, iteracoes>=1; workers>0 = threads por chunk (0 = automatico ate 8).
 GPURAR_EXPORT int GPURAR_API(deflate_compress_ex)(const uint8_t* in, uint64_t n,
                                                   uint64_t chunk_size, int32_t parsing,
                                                   int32_t podar, int32_t iteracoes,
@@ -1496,7 +1550,8 @@ GPURAR_EXPORT int GPURAR_API(deflate_compress_ex)(const uint8_t* in, uint64_t n,
         if (n > 0 && !in) throw std::runtime_error("entrada nula");
         if (workers < 0) throw std::runtime_error("workers invalido");
         std::vector<uint8_t> res = deflate_compress_cpp(
-            in, (size_t)n, (size_t)chunk_size, (int)parsing, (int)podar, (int)iteracoes);
+            in, (size_t)n, (size_t)chunk_size, (int)parsing, (int)podar, (int)iteracoes,
+            (int)workers);
         if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
         return 0;
     } catch (const std::exception& e) {
@@ -1518,6 +1573,91 @@ GPURAR_EXPORT int GPURAR_API(deflate_decompress_limit)(const uint8_t* in, uint64
     try {
         if (n > 0 && !in) throw std::runtime_error("entrada nula");
         std::vector<uint8_t> res = deflate_decompress_cpp(in, (size_t)n, max_out);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+// Variantes com callback de progresso (chamado por chunk/bloco no host).
+GPURAR_EXPORT int GPURAR_API(gpurar_compress_progresso)(const uint8_t* in, uint64_t n,
+                                                        uint64_t chunk_size, int32_t algoritmo,
+                                                        gpurar_cb_progresso cb, void* user,
+                                                        uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        std::vector<uint8_t> res = gpurar_compress_cpp(
+            in, (size_t)n, (size_t)chunk_size, (int)algoritmo, cb, user);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int GPURAR_API(gpurar_decompress_limit_progresso)(const uint8_t* in, uint64_t n,
+                                                                uint64_t max_out,
+                                                                gpurar_cb_progresso cb,
+                                                                void* user, uint8_t** out,
+                                                                uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        std::vector<uint8_t> res = gpurar_decompress_cpp(in, (size_t)n, max_out, cb, user);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int GPURAR_API(deflate_compress_ex_progresso)(
+    const uint8_t* in, uint64_t n, uint64_t chunk_size, int32_t parsing, int32_t podar,
+    int32_t iteracoes, int32_t workers, gpurar_cb_progresso cb, void* user, uint8_t** out,
+    uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (workers < 0) throw std::runtime_error("workers invalido");
+        std::vector<uint8_t> res = deflate_compress_cpp(
+            in, (size_t)n, (size_t)chunk_size, (int)parsing, (int)podar, (int)iteracoes,
+            (int)workers, cb, user);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int GPURAR_API(deflate_decompress_limit_progresso)(
+    const uint8_t* in, uint64_t n, uint64_t max_out, gpurar_cb_progresso cb, void* user,
+    uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        std::vector<uint8_t> res = deflate_decompress_cpp(in, (size_t)n, max_out, cb, user);
         if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
         return 0;
     } catch (const std::exception& e) {

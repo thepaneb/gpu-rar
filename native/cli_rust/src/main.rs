@@ -8,8 +8,10 @@
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 #[cfg(windows)]
@@ -64,11 +66,20 @@ unsafe fn abrir_biblioteca(caminho: &str) -> *mut c_void {
     }
 }
 
-type FnComp = unsafe extern "C" fn(*const u8, u64, u64, i32, *mut *mut u8, *mut u64) -> i32;
-type FnDecompLimit = unsafe extern "C" fn(*const u8, u64, u64, *mut *mut u8, *mut u64) -> i32;
-type FnDefCompEx =
-    unsafe extern "C" fn(*const u8, u64, u64, i32, i32, i32, i32, *mut *mut u8, *mut u64) -> i32;
-type FnDefDecompLimit = unsafe extern "C" fn(*const u8, u64, u64, *mut *mut u8, *mut u64) -> i32;
+type FnProgressoCb = unsafe extern "C" fn(u64, u64, *mut c_void);
+type FnCompProg = unsafe extern "C" fn(
+    *const u8, u64, u64, i32, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+) -> i32;
+type FnDecompLimitProg = unsafe extern "C" fn(
+    *const u8, u64, u64, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+) -> i32;
+type FnDefCompExProg = unsafe extern "C" fn(
+    *const u8, u64, u64, i32, i32, i32, i32, Option<FnProgressoCb>, *mut c_void,
+    *mut *mut u8, *mut u64,
+) -> i32;
+type FnDefDecompLimitProg = unsafe extern "C" fn(
+    *const u8, u64, u64, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+) -> i32;
 type FnInflateBatch = unsafe extern "C" fn(
     *const u8, *const u32, *const u32, *mut u8, *const u32, *const u32, *mut i32, i32,
 ) -> i32;
@@ -78,10 +89,10 @@ type FnErro = unsafe extern "C" fn() -> *const c_char;
 type FnVer = unsafe extern "C" fn() -> *const c_char;
 
 struct Core {
-    comp: FnComp,
-    decomp: FnDecompLimit,
-    def_comp: FnDefCompEx,
-    def_decomp: FnDefDecompLimit,
+    comp: FnCompProg,
+    decomp: FnDecompLimitProg,
+    def_comp: FnDefCompExProg,
+    def_decomp: FnDefDecompLimitProg,
     crc: FnCrc,
     free: FnFree,
     erro: FnErro,
@@ -144,9 +155,9 @@ type FnDisponivel = unsafe extern "C" fn() -> i32;
 
 /// Motor CUDA opcional (gpurar_cuda.dll): acelera .gpurar alg1/alg2.
 struct CudaMotor {
-    comp: FnComp,
-    decomp: FnDecompLimit,
-    def_comp: FnDefCompEx,
+    comp: FnCompProg,
+    decomp: FnDecompLimitProg,
+    def_comp: FnDefCompExProg,
     inflate_batch: FnInflateBatch,
     free: FnFree,
     erro: FnErro,
@@ -167,16 +178,16 @@ impl CudaMotor {
             let r = unsafe {
                 (|| -> Result<CudaMotor, String> {
                     let dll = arq.as_str();
-                    let comp: FnComp =
-                        std::mem::transmute(resolve(m, "gpurar_cuda_gpurar_compress", dll)?);
-                    let decomp: FnDecompLimit = std::mem::transmute(resolve(
+                    let comp: FnCompProg = std::mem::transmute(resolve(
+                        m, "gpurar_cuda_gpurar_compress_progresso", dll)?);
+                    let decomp: FnDecompLimitProg = std::mem::transmute(resolve(
                         m,
-                        "gpurar_cuda_gpurar_decompress_limit",
+                        "gpurar_cuda_gpurar_decompress_limit_progresso",
                         dll,
                     )?);
-                    let def_comp: FnDefCompEx = std::mem::transmute(resolve(
+                    let def_comp: FnDefCompExProg = std::mem::transmute(resolve(
                         m,
-                        "gpurar_cuda_deflate_compress_gpu",
+                        "gpurar_cuda_deflate_compress_gpu_progresso",
                         dll,
                     )?);
                     let inflate_batch: FnInflateBatch =
@@ -229,31 +240,36 @@ impl CudaMotor {
         out
     }
 
-    fn comprimir(&self, dados: &[u8], chunk: u64, alg: i32) -> Result<Vec<u8>, String> {
+    fn comprimir(&self, dados: &[u8], chunk: u64, alg: i32, progresso: bool) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
-        let rc = unsafe { (self.comp)(dados.as_ptr(), dados.len() as u64, chunk, alg, &mut ptr, &mut len) };
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
+        let rc = unsafe {
+            (self.comp)(dados.as_ptr(), dados.len() as u64, chunk, alg, cb, std::ptr::null_mut(), &mut ptr, &mut len)
+        };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
 
-    fn descomprimir(&self, dados: &[u8], limite: u64) -> Result<Vec<u8>, String> {
+    fn descomprimir(&self, dados: &[u8], limite: u64, progresso: bool) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
         let rc = unsafe {
-            (self.decomp)(dados.as_ptr(), dados.len() as u64, limite, &mut ptr, &mut len)
+            (self.decomp)(dados.as_ptr(), dados.len() as u64, limite, cb, std::ptr::null_mut(), &mut ptr, &mut len)
         };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
 
     fn deflate_compress(&self, dados: &[u8], chunk: u64, parsing: i32, podar: i32,
-                         iteracoes: i32, workers: i32) -> Result<Vec<u8>, String> {
+                         iteracoes: i32, workers: i32, progresso: bool) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
         let rc = unsafe {
             (self.def_comp)(dados.as_ptr(), dados.len() as u64, chunk, parsing, podar,
-                            iteracoes, workers, &mut ptr, &mut len)
+                            iteracoes, workers, cb, std::ptr::null_mut(), &mut ptr, &mut len)
         };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
@@ -291,17 +307,18 @@ impl Core {
         }
         unsafe {
             let dll = arq.as_str();
-            let comp: FnComp = std::mem::transmute(resolve(modulo, "gpurar_core_gpurar_compress", dll)?);
-            let decomp: FnDecompLimit = std::mem::transmute(resolve(
+            let comp: FnCompProg = std::mem::transmute(resolve(
+                modulo, "gpurar_core_gpurar_compress_progresso", dll)?);
+            let decomp: FnDecompLimitProg = std::mem::transmute(resolve(
                 modulo,
-                "gpurar_core_gpurar_decompress_limit",
+                "gpurar_core_gpurar_decompress_limit_progresso",
                 dll,
             )?);
-            let def_comp: FnDefCompEx =
-                std::mem::transmute(resolve(modulo, "gpurar_core_deflate_compress_ex", dll)?);
-            let def_decomp: FnDefDecompLimit = std::mem::transmute(resolve(
+            let def_comp: FnDefCompExProg = std::mem::transmute(resolve(
+                modulo, "gpurar_core_deflate_compress_ex_progresso", dll)?);
+            let def_decomp: FnDefDecompLimitProg = std::mem::transmute(resolve(
                 modulo,
-                "gpurar_core_deflate_decompress_limit",
+                "gpurar_core_deflate_decompress_limit_progresso",
                 dll,
             )?);
             let crc: FnCrc = std::mem::transmute(resolve(modulo, "gpurar_core_crc32", dll)?);
@@ -332,41 +349,47 @@ impl Core {
         out
     }
 
-    fn comprimir(&self, dados: &[u8], chunk: u64, alg: i32) -> Result<Vec<u8>, String> {
+    fn comprimir(&self, dados: &[u8], chunk: u64, alg: i32, progresso: bool) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
-        let rc = unsafe { (self.comp)(dados.as_ptr(), dados.len() as u64, chunk, alg, &mut ptr, &mut len) };
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
+        let rc = unsafe {
+            (self.comp)(dados.as_ptr(), dados.len() as u64, chunk, alg, cb, std::ptr::null_mut(), &mut ptr, &mut len)
+        };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
 
-    fn descomprimir(&self, dados: &[u8], limite: u64) -> Result<Vec<u8>, String> {
+    fn descomprimir(&self, dados: &[u8], limite: u64, progresso: bool) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
         let rc = unsafe {
-            (self.decomp)(dados.as_ptr(), dados.len() as u64, limite, &mut ptr, &mut len)
+            (self.decomp)(dados.as_ptr(), dados.len() as u64, limite, cb, std::ptr::null_mut(), &mut ptr, &mut len)
         };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
 
     fn deflate_compress(&self, dados: &[u8], chunk: u64, parsing: i32, podar: i32,
-                         iteracoes: i32, workers: i32) -> Result<Vec<u8>, String> {
+                         iteracoes: i32, workers: i32, progresso: bool) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
         let rc = unsafe {
             (self.def_comp)(dados.as_ptr(), dados.len() as u64, chunk, parsing, podar,
-                            iteracoes, workers, &mut ptr, &mut len)
+                            iteracoes, workers, cb, std::ptr::null_mut(), &mut ptr, &mut len)
         };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
 
-    fn deflate_decompress(&self, dados: &[u8], limite: u64) -> Result<Vec<u8>, String> {
+    fn deflate_decompress(&self, dados: &[u8], limite: u64, progresso: bool) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
         let rc = unsafe {
-            (self.def_decomp)(dados.as_ptr(), dados.len() as u64, limite, &mut ptr, &mut len)
+            (self.def_decomp)(dados.as_ptr(), dados.len() as u64, limite, cb, std::ptr::null_mut(), &mut ptr, &mut len)
         };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
@@ -374,6 +397,41 @@ impl Core {
 
     fn crc32(&self, dados: &[u8]) -> u32 {
         unsafe { (self.crc)(dados.as_ptr(), dados.len() as u64) }
+    }
+}
+
+static PROGRESSO_CMD: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn emitir_progresso_json(comando: &str, feito: u64, total: u64) {
+    let pct = if total > 0 {
+        ((feito as u128 * 100) / total as u128).min(100) as u64
+    } else {
+        0
+    };
+    let mut err = std::io::stderr();
+    let _ = writeln!(
+        err,
+        "{{\"evento\":\"progresso\",\"comando\":\"{}\",\"feito\":{},\"total\":{},\"pct\":{}}}",
+        json_esc(comando),
+        feito,
+        total,
+        pct
+    );
+    let _ = err.flush();
+}
+
+extern "C" fn progresso_cb(feito: u64, total: u64, _user: *mut c_void) {
+    let cmd = PROGRESSO_CMD
+        .get()
+        .and_then(|m| m.lock().ok().map(|g| g.clone()))
+        .unwrap_or_default();
+    emitir_progresso_json(&cmd, feito, total);
+}
+
+fn definir_comando_progresso(comando: &str) {
+    let m = PROGRESSO_CMD.get_or_init(|| Mutex::new(String::new()));
+    if let Ok(mut g) = m.lock() {
+        *g = comando.to_string();
     }
 }
 
@@ -418,12 +476,14 @@ Opções:
   --parsing <guloso|otimo>  parsing do Deflate (default guloso)
   --podar <N>            DP ótimo: comprimentos por segmento (default 3; 0=exato)
   --iteracoes <N>        DP ótimo: iterações de Huffman (default 3)
-  --workers <N>          threads do parsing ótimo (default 0=auto; núcleo
-                           nativo processa chunks sequencialmente)
+  --workers <N>          threads por chunk no Deflate (default 0=auto até 8;
+                           paraleliza parsing ótimo/CPU e o DP ótimo CUDA)
   --motor <auto|cpu|cuda>  motor de .gpurar/Deflate/ZIP (default auto: CUDA
                            em .gpurar >=1 MiB comp / >=256 KiB decomp,
                            deflate/zip >=16 MiB e unzip em lote >=8 MiB com
                            >=64 entradas pequenas; inflate stream única é CPU)
+  --progresso            emite eventos JSON de progresso no stderr
+                           (compress/decompress/deflate/inflate/zip/unzip)
   --limite-mib <N>       limite de expansão em MiB para decompress/inflate/
                            unzip (default 1024; protege contra zip bombs)
   --json                 imprime uma linha JSON com o resultado
@@ -445,6 +505,7 @@ struct Args {
     iteracoes: i32,
     workers: i32,
     limite_mib: u64,
+    progresso: bool,
     json: bool,
 }
 
@@ -475,6 +536,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut iteracoes: i32 = 3;
     let mut workers: i32 = 0;
     let mut limite_mib: u64 = 1024;
+    let mut progresso = false;
     let mut json = false;
     let mut i = 1;
     while i < argv.len() {
@@ -539,6 +601,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                 limite_mib = argv[i].parse().map_err(|_| "limite-mib inválido".to_string())?;
                 if limite_mib == 0 { return Err("limite-mib deve ser >= 1".to_string()); }
             }
+            "--progresso" => progresso = true,
             "--json" => json = true,
             a if a.starts_with('-') => return Err(format!("opção desconhecida: {a}")),
             a => pos.push(a.to_string()),
@@ -557,7 +620,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if iteracoes < 1 { return Err("iteracoes deve ser >= 1".to_string()); }
     if workers < 0 { return Err("workers deve ser >= 0".to_string()); }
     Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, metodo, motor,
-              parsing, podar, iteracoes, workers, limite_mib, json })
+              parsing, podar, iteracoes, workers, limite_mib, progresso, json })
 }
 
 fn emitir_final(
@@ -582,6 +645,9 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
     let chunk = ((args.chunk_mib * (1024.0 * 1024.0)) as u64).max(1);
     let limite_bytes = args.limite_mib.saturating_mul(1024 * 1024);
     let parsing_i: i32 = if args.parsing == "otimo" { 1 } else { 0 };
+    if args.progresso {
+        definir_comando_progresso(&args.comando);
+    }
     // --motor cuda força a GPU; auto escolhe pelo limiar de cada comando.
     let escolher_cuda = |comando: &str, tamanho: u64| -> Result<Option<CudaMotor>, String> {
         if args.motor == "cpu" {
@@ -631,20 +697,20 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             };
             let out = match args.comando.as_str() {
                 "compress" => match &cuda {
-                    Some(g) => g.comprimir(&dados, chunk, args.algoritmo)?,
-                    None => core.comprimir(&dados, chunk, args.algoritmo)?,
+                    Some(g) => g.comprimir(&dados, chunk, args.algoritmo, args.progresso)?,
+                    None => core.comprimir(&dados, chunk, args.algoritmo, args.progresso)?,
                 },
                 "decompress" => match &cuda {
-                    Some(g) => g.descomprimir(&dados, limite_bytes)?,
-                    None => core.descomprimir(&dados, limite_bytes)?,
+                    Some(g) => g.descomprimir(&dados, limite_bytes, args.progresso)?,
+                    None => core.descomprimir(&dados, limite_bytes, args.progresso)?,
                 },
                 "deflate" => match &cuda {
                     Some(g) => g.deflate_compress(&dados, chunk, parsing_i, args.podar,
-                                                  args.iteracoes, args.workers)?,
+                                                  args.iteracoes, args.workers, args.progresso)?,
                     None => core.deflate_compress(&dados, chunk, parsing_i, args.podar,
-                                                  args.iteracoes, args.workers)?,
+                                                  args.iteracoes, args.workers, args.progresso)?,
                 },
-                _ => core.deflate_decompress(&dados, limite_bytes)?,
+                _ => core.deflate_decompress(&dados, limite_bytes, args.progresso)?,
             };
             let (motor_txt, versao_core) = match &cuda {
                 Some(g) => ("nativo CUDA", g.versao()),
@@ -729,9 +795,9 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 total_in += dados.len();
                 let comp = match &cuda_zip {
                     Some(g) => g.deflate_compress(&dados, chunk, parsing_i, args.podar,
-                                                  args.iteracoes, args.workers)?,
+                                                  args.iteracoes, args.workers, false)?,
                     None => core.deflate_compress(&dados, chunk, parsing_i, args.podar,
-                                                  args.iteracoes, args.workers)?,
+                                                  args.iteracoes, args.workers, false)?,
                 };
                 let (metodo, payload): (u16, &[u8]) = if args.metodo == "stored" || (args.metodo == "auto" && comp.len() >= dados.len()) || comp.len() > 0xFFFFFFFF {
                     (0, &dados)
@@ -759,6 +825,9 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 buf.extend_from_slice(payload);
                 infos.push((nome.clone(), metodo, crc, payload.len() as u32, dados.len() as u32, off));
                 nomes.push(nome);
+                if args.progresso {
+                    emitir_progresso_json("zip", total_in as u64, total_in_est.max(total_in as u64));
+                }
             }
             let cd_off = buf.len() as u32;
             for (nome, met, crc, csize, usize_, off) in &infos {
@@ -950,6 +1019,9 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 escrever(e, dados)?;
                 arquivos.push(e.nome.clone());
                 total_escrito += dados.len() as u64;
+                if args.progresso {
+                    emitir_progresso_json("unzip", total_escrito, total_declarado);
+                }
             }
             // método 8 (Deflate): CPU sequencial ou CUDA em lote (uma chamada)
             let idx8: Vec<usize> = entradas.iter().enumerate()
@@ -999,12 +1071,15 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                         escrever(e, dados)?;
                         arquivos.push(e.nome.clone());
                         total_escrito += dados.len() as u64;
+                        if args.progresso {
+                            emitir_progresso_json("unzip", total_escrito, total_declarado);
+                        }
                     }
                 } else {
                     for &i in &idx8 {
                         let e = &entradas[i];
                         let comp = &blob[e.data_off..e.data_off + e.csize];
-                        let dados = core.deflate_decompress(comp, e.usize_ as u64)?;
+                        let dados = core.deflate_decompress(comp, e.usize_ as u64, false)?;
                         if dados.len() != e.usize_ {
                             return Err(format!("entrada {:?} decodificou {} != {}", e.nome, dados.len(), e.usize_));
                         }
@@ -1012,6 +1087,9 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                         escrever(e, &dados)?;
                         arquivos.push(e.nome.clone());
                         total_escrito += dados.len() as u64;
+                        if args.progresso {
+                            emitir_progresso_json("unzip", total_escrito, total_declarado);
+                        }
                     }
                 }
             }

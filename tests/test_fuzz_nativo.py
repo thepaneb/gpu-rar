@@ -106,7 +106,14 @@ def main() -> int:
             return chamar("gpurar_core_deflate_decompress", blob)
         return chamar("gpurar_core_deflate_decompress_limit", blob, limite)
 
-    rng = random.Random(0xC0FFEE)
+    # seed configurável para fuzz contínuo/noturno (default 0xC0FFEE)
+    try:
+        seed = int(os.environ.get("GPURAR_FUZZ_SEED", str(0xC0FFEE)), 0)
+    except ValueError:
+        seed = 0xC0FFEE
+    if seed != 0xC0FFEE:
+        print(f"  (seed do fuzz: {seed})")
+    rng = random.Random(seed)
     cli = RAIZ / "native" / ("gpurar-native.exe" if sys.platform == "win32" else "gpurar-native")
 
     # ------------------------------------------------------------------

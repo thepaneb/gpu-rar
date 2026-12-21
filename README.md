@@ -55,6 +55,7 @@ tests/
   test_daemon.py
   test_core_nativo.py
   test_cuda_deflate.py
+  test_progresso_workers.py
   test_fuzz_nativo.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
@@ -117,7 +118,8 @@ python tests/test_cli.py         # CLI completa (deflate/inflate/zip/unzip/.gpur
 python tests/test_daemon.py      # daemon local JSON-RPC (TCP/stdio, progresso, cancelar)
 python tests/test_core_nativo.py # núcleo C++ puro, CUDA alg2 e CLI nativa Rust (sem torch; pula CUDA sem DLL/GPU)
 python tests/test_cuda_deflate.py # Deflate/ZIP CUDA nativo (guloso/ótimo) + CLI Rust (pula sem DLL/GPU)
-python tests/test_fuzz_nativo.py # fuzz determinístico + hardening (mutações/truncados/zip bombs/limites)
+python tests/test_progresso_workers.py # --progresso (eventos JSON) e workers>1 paralelo byte-idêntico
+python tests/test_fuzz_nativo.py # fuzz determinístico + hardening (mutações/truncados/zip bombs/limites; GPURAR_FUZZ_SEED)
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CUDA + CLI Rust)
@@ -341,7 +343,8 @@ já compila a CLI quando `cargo` está presente) gera `native/gpurar-native.exe`
 `compress`/`decompress` (`.gpurar`), `deflate`/`inflate`, `zip`/`unzip`
 (contêiner escrito/lido em Rust sobre o Deflate do core, extração segura contra
 `..`, CRC32 validado, UTF-8), `--json`/`--algoritmo`/`--chunk-mib`/`--metodo`/
-`--motor auto|cpu|cuda`. O carregamento das bibliotecas é multiplataforma:
+`--motor auto|cpu|cuda`/`--parsing`/`--podar`/`--iteracoes`/`--workers`/
+`--progresso`. O carregamento das bibliotecas é multiplataforma:
 `LoadLibraryA`/`GetProcAddress` no Windows e `dlopen`/`dlsym` no Unix/Linux/macOS
 (`gpurar_core.{so,dylib}` e, opcionalmente, `gpurar_cuda.{so,dylib}`, achados ao
 lado do executável, em `native/`, no diretório atual ou via `GPURAR_CORE_DLL`/
@@ -422,8 +425,34 @@ completa em `dist/release/v0.2.0/` (8 arquivos), checksums conferidos,
 instaladores Inno e NSIS instalados silenciosamente em pasta temporária com
 startup ok (incluindo bundle NSIS com `resources/gpurar-native.exe`). O CI de
 release compila sem CUDA (sem toolkit redist no runner); para incluir
-`gpurar_cuda.dll` use o build local com CUDA antes de gerar a release. Resta
-apenas 4D (backlog/performance) em `docs/evolucao.md`.
+`gpurar_cuda.dll` use o build local com CUDA antes de gerar a release.
+
+**Fase 4D — Backlog e performance (concluída)**: 
+- **`--progresso` na CLI Rust** para `compress`/`decompress`/`deflate`/
+  `inflate`/`zip`/`unzip`: eventos JSON no stderr no formato do CLI Python
+  (`{"evento":"progresso","comando":...,"feito":...,"total":...,"pct":...}`),
+  via callbacks C no core/CUDA (por chunk/bloco; total desconhecido no inflate
+  stream única) e por entrada em ZIP/unzip; stdout `--json` permanece limpo.
+  A GUI Tauri repassa os eventos do stderr (`job-progresso`) e mostra **barra
+  por chunk/entrada** em cada item da fila.
+- **`workers>1` real** (0 = automático até 8, 1 = serial): paralelismo por
+  lotes de chunks no Deflate CPU (guloso e ótimo) e no DP ótimo CUDA (Pareto
+  na GPU em série, DP de CPU em threads por chunk), com emissão dos blocos e
+  progresso em ordem na thread principal; saída **byte-idêntica** ao serial
+  (testado em `tests/test_progresso_workers.py`). Ganhos medidos em 4 MiB:
+  CPU guloso 1,5–2,3× (w4), CPU ótimo 3,2–3,35× (w4), DP ótimo CUDA
+  1,38–1,66× (w4); guloso CUDA continua sequencial (matching GPU).
+- **CI CUDA e fuzz contínuo**: `.github/workflows/cuda.yml` (workflow_dispatch
+  em runner self-hosted Windows com labels `self-hosted, windows, gpu`;
+  `build_gpurar_cuda.ps1` agora autodetecta CUDA Toolkit padrão via
+  `CUDA_PATH`/Program Files/PATH, além do CUDA redist) roda os testes com GPU;
+  `.github/workflows/fuzz.yml` roda noturno em Linux com 4 seeds
+  (`GPURAR_FUZZ_SEED` configurável em `test_fuzz_nativo.py`).
+- **Suíte nova**: `tests/test_progresso_workers.py` (14 checagens: progresso
+  monotônico/100%, stdout limpo, workers 0/4/8 byte-idênticos em CPU/CUDA,
+  opções inválidas) — agora **11 suítes verdes**; README, `desktop/README.md`,
+  `docs/evolucao.md` e `docs/resultados.md` atualizados. Fase 4 concluída
+  (4A–4D).
 
 ## Etapas implementadas
 

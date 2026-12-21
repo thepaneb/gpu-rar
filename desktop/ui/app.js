@@ -243,6 +243,9 @@
       tempoMs: null,
       razao: null,
       motor: null,
+      pct: 0,
+      feito: 0,
+      total: 0,
     };
   }
   function removerItem(id) {
@@ -288,7 +291,8 @@
             </div>
             <button class="btn btn-ghost btn-sm btn-escolher-saida" data-id="${esc(it.id)}" ${ehExec ? "disabled" : ""}>Escolher…</button>
           </div>
-          <div class="item-progress"><div class="item-progress-fill"></div></div>
+          <div class="item-progress"><div class="item-progress-fill" style="width:${Number(it.pct) || 0}%"></div></div>
+          ${it.status === "executando" ? `<div class="item-progresso-txt muted">${Number(it.pct) || 0}%${it.total ? ` · ${fmtBytes(it.feito)} / ${fmtBytes(it.total)}` : (it.feito ? ` · ${fmtBytes(it.feito)}` : "")}</div>` : ""}
           ${infos.length ? `<div class="item-info">${infos.map((x) => `<span>${esc(x)}</span>`).join("")}</div>` : ""}
           ${it.status === "erro" && it.erro ? `<div class="item-erro-msg">${esc(it.erro)}</div>` : ""}
         </div>`;
@@ -399,6 +403,7 @@
     estado.cancelando = false;
     for (const it of pendentes) {
       it.status = "executando"; it.erro = null; it.resultado = null; it.razao = null; it.tempoMs = null; it.motor = null;
+      it.pct = 0; it.feito = 0; it.total = 0;
       estado.atualId = it.id;
       renderFila(); atualizarBotoes();
       log(`▶ ${OPS[it.operacao]}: ${baseNome(it.entradas[0] || "")}${it.entradas.length > 1 ? ` (+${it.entradas.length - 1})` : ""}`);
@@ -532,6 +537,28 @@
     });
   }
 
+  function ligarProgressoEventos() {
+    if (!listen) return;
+    listen("job-progresso", (ev) => {
+      const p = ev && ev.payload !== undefined ? ev.payload : ev;
+      if (!p || !p.id) return;
+      const it = estado.fila.find((x) => x.id === p.id);
+      if (!it) return;
+      it.pct = Number(p.pct) || 0;
+      it.feito = Number(p.feito) || 0;
+      it.total = Number(p.total) || 0;
+      const node = el.fila.querySelector(`.fila-item[data-id="${it.id}"]`);
+      if (!node) return;
+      const fill = node.querySelector(".item-progress-fill");
+      if (fill) fill.style.width = `${Math.max(0, Math.min(100, it.pct))}%`;
+      const txt = node.querySelector(".item-progresso-txt");
+      if (txt) {
+        txt.textContent = `${it.pct}%` +
+          (it.total ? ` · ${fmtBytes(it.feito)} / ${fmtBytes(it.total)}` : (it.feito ? ` · ${fmtBytes(it.feito)}` : ""));
+      }
+    }).catch(() => {});
+  }
+
   function ligarDragDrop() {
     if (!listen) return;
     const mostrar = () => el.overlay.classList.add("ativo");
@@ -561,6 +588,7 @@
     cfgParaControles();
     ligarOpcoes();
     ligarAcoes();
+    ligarProgressoEventos();
     ligarDragDrop();
     renderFila();
     renderHistorico();

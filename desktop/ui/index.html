@@ -176,7 +176,7 @@
               <input id="cfg-workers" type="number" min="0" max="64" step="1" value="0" />
             </label>
           </div>
-          <small class="hint">Podar/Iterações valem no parsing ótimo. Workers é aceito por paridade (núcleo nativo é sequencial).</small>
+          <small class="hint">Podar/Iterações valem no parsing ótimo. Workers=0 usa até 8 threads por chunk (paraleliza o DP ótimo e o Deflate CPU; guloso CUDA continua sequencial).</small>
           <label class="field">
             <span>Limite de extração (MiB)</span>
             <input id="cfg-limite" type="number" min="1" max="65536" step="1" value="1024" />

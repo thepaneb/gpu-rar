@@ -291,8 +291,8 @@ decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6), inflate
   Linux/macOS (hoje o CI publica `.so`/`.dylib` + `gpurar-native` como
   artefatos).
 
-**Fase 4 — produto e caminho GPU nativo completo** *(4A, 4B e 4C concluídas;
-4D pendente)*
+**Fase 4 — produto e caminho GPU nativo completo** *(4A, 4B, 4C e 4D
+concluídas)*
 
 Objetivo: fechar a distância entre "núcleo/CLI nativos prontos" e um produto
 utilizável por usuário final — GPU também no Deflate/ZIP sem Python/torch,
@@ -433,13 +433,54 @@ em ordem recomendada:
     (Linux/macOS jobs), assinatura com certificado real, instalador do
     portátil Python (`tools/gpurar.iss`, ~3,3 GB com deps).
 
-- **4D — Backlog contínuo / performance (paralelo, conforme demanda)**
-  - CI com runner CUDA (compilar e testar kernels GPU quando toolkit/driver
-    estiverem presentes; manter matriz CPU atual), fuzz contínuo
-    (libFuzzer/ASan nos decoders C++), investimento em performance do alg2
-    (radix/counting sort do BWT, pipeline multi-chunk/streams, reduzir init
-    CUDA na CLI), profiling/AOT da GUI, eventuais melhorias de razão/tempo do
-    Deflate ótimo.
+- **4D — Backlog e performance (concluída)** *(feito no ciclo 2026-12-20)*
+  - **`--progresso` nativo**: exports `*_progresso` no core/CUDA com callback C
+    `void (*)(uint64_t feito, uint64_t total, void* user)` chamado por
+    chunk/bloco (`gpurar_compress_progresso`, `gpurar_decompress_limit_progresso`,
+    `deflate_compress_ex_progresso`, `deflate_decompress_limit_progresso`,
+    `gpurar_cuda_deflate_compress_gpu_progresso`). CLI Rust: `--progresso`
+    emite no stderr o mesmo formato do CLI Python
+    (`{"evento":"progresso","comando":...,"feito":...,"total":...,"pct":...}`)
+    para compress/decompress/deflate/inflate/zip/unzip (callbacks por
+    chunk/bloco; inflate stream única com `total=0/pct=0` por bloco; ZIP por
+    entrada e unzip por arquivo escrito); stdout `--json` não é poluído. GUI
+    Tauri: o backend sempre passa `--progresso` à CLI, lê o stderr linha a
+    linha e emite evento Tauri `job-progresso` (`{id,feito,total,pct}`); o
+    frontend atualiza a barra e o texto de percentual/bytes de cada item em
+    tempo real.
+  - **`workers>1` real**: no core CPU, `deflate_compress_cpp` gera tokens em
+    lotes de chunks com `std::thread` (thread_local em `lz77_tokens_greedy`/
+    `lz77_cpu`), emite blocos e progresso em ordem na thread principal;
+    `workers=0` = automático até 8 threads, `1` = serial, `>1` = explícito.
+    No CUDA DLL (`deflate_gpu_compress`), parsing ótimo com `workers=0/>1`:
+    Pareto GPU em série por lote → DP de CPU em threads por chunk → tokens/
+    pack/emissão em série na thread principal. Saída **byte-idêntica** ao
+    serial em todas as combinações (testado em `tests/test_progresso_workers.py`,
+    inclusive contra o caminho CUDA do Python em `test_cuda_deflate.py`).
+    Ganhos em 4 MiB (Ryzen 7 5700X, chunk 1 MiB): CPU guloso w4 1,5–2,3×;
+    CPU ótimo w4 3,2–3,35× (w8 similar); DP ótimo CUDA w4 1,38–1,66×; guloso
+    CUDA permanece sequencial (matching GPU é o gargalo e usa buffers
+    estáticos do kernel). `taskset`/hyperthreading: 4 e 8 threads empatam
+    (8 threads lógicos = 4 núcleos físicos no 5700X).
+  - **CI CUDA + fuzz contínuo**: `.github/workflows/cuda.yml` (somente
+    `workflow_dispatch`, `runs-on: [self-hosted, windows, gpu]`) compila
+    core/CLI/CUDA e roda `test_core_nativo`, `test_cuda_deflate`,
+    `test_progresso_workers` e `test_fuzz_nativo`; `tools/build_gpurar_cuda.ps1`
+    foi generalizado para autodetectar CUDA Toolkit padrão (`CUDA_PATH`,
+    `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v*` ou `nvcc` no PATH)
+    quando o CUDA redist local não existe. `.github/workflows/fuzz.yml` roda
+    noturno (cron `23 3 * * *`) e manual em Linux com matriz de 4 seeds
+    (`GPURAR_FUZZ_SEED` em `tests/test_fuzz_nativo.py`), compilando core/CLI
+    CPU e executando o fuzz determinístico.
+  - **Testes**: nova suíte `tests/test_progresso_workers.py` (14 checagens) no
+    CI; total **11 suítes verdes**; `cargo test --release` do desktop ok;
+    YAML de `ci.yml`, `release.yml`, `cuda.yml` e `fuzz.yml` validado com
+    PyYAML.
+  - Limites: workflow `cuda.yml` não executado localmente (exige runner
+    self-hosted com GPU); a autodetecção de CUDA Toolkit padrão não pôde ser
+    exercitada nesta máquina (só o CUDA redist local); o fuzz noturno usa
+    libFuzzer/ASan ainda como evolução futura (hoje fuzz determinístico
+    Python). `--workers` não paraleliza o matching guloso CUDA.
 
 Dependências e riscos: 4A concluída localmente com o toolchain CUDA/CCCL
 (CI continua CPU-only até haver runner com toolkit; `test_cuda_deflate.py` é

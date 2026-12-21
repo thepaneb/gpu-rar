@@ -1149,3 +1149,64 @@ argumentos de todas as operações, executa em processo filho com
   (`tools/gpurar.iss`).
 
 
+
+## Fase 4D — progresso nativo, workers>1 e CI CUDA/fuzz contínuo
+
+### `--progresso` (CLI + GUI)
+
+- Core/CUDA ganharam exports `*_progresso` com callback C
+  `void (*)(uint64_t feito, uint64_t total, void* user)`: `.gpurar` compress e
+  decompress chamam por chunk; Deflate compress por chunk; Deflate
+  decompress/inflate por bloco (`total=0`, tamanho desconhecido); ZIP/unzip na
+  CLI Rust emitem por entrada/arquivo escrito.
+- CLI Rust `--progresso`: eventos no stderr no formato do CLI Python
+  `{"evento":"progresso","comando":...,"feito":...,"total":...,"pct":...}`,
+  monotônicos e com `pct=100` no fim (exceto inflate stream única, `total=0`).
+  Stdout com `--json` permanece uma única linha JSON. Exemplo (deflate 300 KB,
+  chunk 50 KiB): 6 eventos, de 52.428/300.000 (17%) até 300.000/300.000 (100%).
+- GUI Tauri: backend executa a CLI com `--progresso`, lê o stderr linha a
+  linha e emite evento Tauri `job-progresso` `{id, feito, total, pct}`; o
+  frontend atualiza a barra e o texto “42% · 1.0 MiB / 2.4 MiB” do item em
+  execução, além do resumo da fila.
+
+### `workers>1` (4 MiB, chunk 1 MiB, podar=3, iterações=2, mediana de 2)
+
+| dataset | parsing | CPU w1 | CPU w4 | ganho CPU | CPU w8 | GPU w1 | GPU w4 | ganho GPU |
+|---|---|---|---|---|---|---|---|---|
+| texto | guloso | 185 ms | 96 ms | 1,94× | 96 ms | 30 ms | 30 ms | 1,01× |
+| texto | ótimo | 1333 ms | 414 ms | 3,22× | 423 ms | 159 ms | 104 ms | 1,53× |
+| json | guloso | 74 ms | 48 ms | 1,54× | 48 ms | 44 ms | 30 ms | 1,47×* |
+| json | ótimo | 1421 ms | 430 ms | 3,31× | 429 ms | 142 ms | 103 ms | 1,38× |
+| dna | guloso | 406 ms | 181 ms | 2,25× | 179 ms | 29 ms | 30 ms | 1,00× |
+| dna | ótimo | 2455 ms | 752 ms | 3,26× | 733 ms | 188 ms | 113 ms | 1,66× |
+
+\* o guloso CUDA não é paralelizado por `workers` (matching GPU em buffers
+estáticos); a diferença de tempo na 1ª chamada é efeito de cache/clock.
+Todas as combinações `workers` 0/1/4/8 produzem bytes **idênticos** ao serial,
+validado por SHA/zlib em `tests/test_progresso_workers.py` (CPU e CUDA) e
+contra o caminho CUDA do Python em `tests/test_cuda_deflate.py`. O ganho do
+DP ótimo CUDA (1,38–1,66×) reflete a fase de Pareto GPU sequencial + DP CPU
+paralelo. No 5700X (4 núcleos físicos/8 lógicos), 4 e 8 threads empatam.
+
+### CI CUDA e fuzz contínuo
+
+- `.github/workflows/cuda.yml` (`workflow_dispatch`, runner self-hosted
+  Windows com labels `self-hosted, windows, gpu`): compila core/CLI/CUDA e
+  roda `test_core_nativo`, `test_cuda_deflate`, `test_progresso_workers` e
+  `test_fuzz_nativo`, publicando DLLs/EXE. `tools/build_gpurar_cuda.ps1`
+  autodetecta CUDA Toolkit padrão (`CUDA_PATH`, `Program Files\NVIDIA GPU
+  Computing Toolkit\CUDA\v*`, `nvcc` no PATH) se o CUDA redist local não
+  existir.
+- `.github/workflows/fuzz.yml` (cron noturno `23 3 * * *` + manual): Linux,
+  compila core/CLI CPU com `build_native_unix.sh` e roda
+  `tests/test_fuzz_nativo.py` em matriz de seeds `[12648430, 42, 2026,
+  987654321]` via `GPURAR_FUZZ_SEED` (testado localmente também com seed 42).
+- Nova suíte `tests/test_progresso_workers.py` (14 checagens) adicionada ao
+  CI; total **11 suítes verdes**; `cargo test --release` do desktop (3 testes)
+  ok; YAML de `ci.yml`, `release.yml`, `cuda.yml` e `fuzz.yml` validado com
+  PyYAML. Limites: workflows CUDA/fuzz não executados no GitHub Actions real;
+  autodetecção de CUDA Toolkit padrão não exercitada localmente (só redist);
+  fuzz contínuo é determinístico em Python (libFuzzer/ASan como evolução
+  futura); `workers` não paraleliza o guloso CUDA.
+
+

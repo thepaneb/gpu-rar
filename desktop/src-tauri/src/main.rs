@@ -12,6 +12,8 @@
 mod jobs;
 
 use jobs::{EstadoApp, JobSpec, ResultadoJob};
+use serde::Serialize;
+use std::io::BufRead;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -44,7 +46,16 @@ fn limpar_estado(est: &EstadoExecucao) {
     }
 }
 
+#[derive(Clone, Serialize)]
+struct EventoProgresso {
+    id: String,
+    feito: u64,
+    total: u64,
+    pct: u64,
+}
+
 fn executar_bloqueante(
+    app: tauri::AppHandle,
     bin: &std::path::Path,
     args: &[String],
     job_id: &str,
@@ -84,11 +95,39 @@ fn executar_bloqueante(
         }
         buf
     });
+    let id_evento = job_id.to_string();
+    let app_evento = app.clone();
     let leitor_err = thread::spawn(move || {
         let mut buf = Vec::new();
-        if let Some(mut p) = stderr_pipe.take() {
-            use std::io::Read;
-            let _ = p.read_to_end(&mut buf);
+        if let Some(p) = stderr_pipe.take() {
+            let mut leitor = std::io::BufReader::new(p);
+            let mut linha = String::new();
+            loop {
+                linha.clear();
+                match leitor.read_line(&mut linha) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        buf.extend_from_slice(linha.as_bytes());
+                        let t = linha.trim();
+                        if t.starts_with('{') && t.contains("\"evento\":\"progresso\"") {
+                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(t) {
+                                if v.get("evento").and_then(|e| e.as_str()) == Some("progresso") {
+                                    let _ = app_evento.emit(
+                                        "job-progresso",
+                                        EventoProgresso {
+                                            id: id_evento.clone(),
+                                            feito: v.get("feito").and_then(|x| x.as_u64()).unwrap_or(0),
+                                            total: v.get("total").and_then(|x| x.as_u64()).unwrap_or(0),
+                                            pct: v.get("pct").and_then(|x| x.as_u64()).unwrap_or(0),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
         }
         buf
     });
@@ -145,6 +184,7 @@ fn executar_bloqueante(
 
 #[tauri::command]
 async fn executar_job(
+    app: tauri::AppHandle,
     estado: State<'_, Arc<EstadoExecucao>>,
     job: JobSpec,
 ) -> Result<ResultadoJob, String> {
@@ -152,9 +192,11 @@ async fn executar_job(
     let args = jobs::montar_args(&job)?;
     let est = estado.inner().clone();
     let id = job.id.clone();
-    tauri::async_runtime::spawn_blocking(move || executar_bloqueante(&bin, &args, &id, &est))
-        .await
-        .map_err(|e| format!("falha interna ao aguardar a tarefa: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        executar_bloqueante(app, &bin, &args, &id, &est)
+    })
+    .await
+    .map_err(|e| format!("falha interna ao aguardar a tarefa: {e}"))?
 }
 
 #[tauri::command]

@@ -15,9 +15,12 @@ nativa `gpurar-native` — **sem Python/torch** no processo da interface.
   (`auto`/`cpu`/`cuda`), algoritmo `.gpurar` (1/2), parsing
   (`guloso`/`otimo`), podar, iterações, workers, chunk (MiB), método ZIP e
   limite de extração (MiB, anti zip bomb).
-- **Execução sequencial cancelável**: backend Rust executa `gpurar-native`
-  com `--json`, devolve o resultado (razão, tempo, motor, bytes) ao
-  frontend, e o botão Cancelar encerra o processo filho em execução.
+- **Execução sequencial cancelável com progresso por chunk**: backend Rust
+  executa `gpurar-native --progresso --json`, lê os eventos JSON de progresso
+  no stderr e emite `job-progresso` para o frontend (barra e percentual/bytes
+  de cada item em tempo real), devolve o resultado (razão, tempo, motor,
+  bytes) e o botão Cancelar encerra o processo filho em execução. `workers=0`
+  na GUI usa até 8 threads por chunk no Deflate (DP ótimo/CPU).
 - **Histórico local** (últimas 40 tarefas, `localStorage`) com status, razão,
   tempo, motor e erro; tema claro/escuro persistente.
 - **Bandeja do sistema**: menu "Mostrar janela"/"Sair"; fechar a janela (X)

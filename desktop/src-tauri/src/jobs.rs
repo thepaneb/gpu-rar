@@ -265,6 +265,9 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
         }
         outra => return Err(format!("operação desconhecida: {outra}")),
     }
+    // o backend lê os eventos JSON de progresso no stderr e repassa por evento
+    // Tauri (barra por chunk/entrada na GUI); stdout continua só com o resultado
+    a.push("--progresso".into());
     a.push("--json".into());
     Ok(a)
 }

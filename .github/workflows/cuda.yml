@@ -1,0 +1,51 @@
+name: cuda
+
+# Job GPU opcional (self-hosted Windows com NVIDIA + driver). Requer um runner
+# com os labels: self-hosted, windows, gpu; CUDA Toolkit instalado (detectado
+# automaticamente por CUDA_PATH/Program Files/PATH) ou CUDA redist nos caminhos
+# padrão dos scripts. Disparo manual (workflow_dispatch) para não enfileirar
+# em repositórios sem runner GPU.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  gpu:
+    runs-on: [self-hosted, windows, gpu]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Preparar Python (deps dos testes)
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install numpy brotli torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Compilar núcleos nativos (C++ + Rust + CUDA)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $inst "VC\Auxiliary\Build\vcvars64.bat"
+          powershell -ExecutionPolicy Bypass -File tools/build_gpurar_core.ps1 -Vcvars $vcvars
+          powershell -ExecutionPolicy Bypass -File tools/build_cli_rust.ps1 -Vcvars $vcvars
+          powershell -ExecutionPolicy Bypass -File tools/build_gpurar_cuda.ps1 -Vcvars $vcvars
+      - name: Testes com GPU (CUDA nativo, fuzz, progresso/workers)
+        shell: pwsh
+        run: |
+          python tests/test_core_nativo.py
+          python tests/test_cuda_deflate.py
+          python tests/test_progresso_workers.py
+          python tests/test_fuzz_nativo.py
+      - name: Artefatos nativos (GPU)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nativos-windows-cuda
+          path: |
+            native/*.dll
+            native/*.exe
+          if-no-files-found: ignore

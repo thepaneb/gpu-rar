@@ -1,0 +1,36 @@
+name: fuzz
+
+# Fuzz determinístico noturno (e manual): roda tests/test_fuzz_nativo.py no
+# Linux com várias seeds (GPURAR_FUZZ_SEED) — mutações/truncamentos de
+# .gpurar/Deflate/ZIP, zip bombs, limites e opções da CLI nativa.
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        seed: [12648430, 42, 2026, 987654321]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Compilar núcleo C++ + CLI Rust (CPU)
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          bash tools/build_native_unix.sh
+      - name: Fuzz com seed ${{ matrix.seed }}
+        shell: bash
+        env:
+          GPURAR_FUZZ_SEED: ${{ matrix.seed }}
+        run: python tests/test_fuzz_nativo.py
