@@ -520,6 +520,17 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   lzf/lzfx -0,9%/-2,3%, lzvn +0,1%/+3,1%. 19 casos de borda do LZ4 split em
   `test_codecs_lz.py`; 18 suítes verdes.
 
+- **Onda CUDA moderna 9 - velocidade do LZVN 64 KiB (concluída em
+  2026-12-21)**: LZVN 64 KiB com split em 2 warps (threads 0 e 32), tabelas
+  de 4096 buckets por metade e tabela da 2ª metade pré-preenchida em
+  paralelo (`atomicMax` em `uint32`) com as últimas posições da 1ª; host
+  concatena stream de A sem EOS de 8 bytes + stream de B. Velocidade 64 KiB
+  (CPU -> GPU, MiB/s, delta/BCJ/shuffle): lzvn 132->281 / 100->282 /
+  112->255 (subiu de ~181-191; 2,1-2,8x o CPU). Tamanhos 64 KiB (none/delta)
+  vs CPU: lzvn +0,6%/+3,7% (era +0,1%/+3,1% em thread única). 16 casos de
+  borda (1..131073 B) e filtros em `test_codecs_modern.py`; 18 suítes
+  verdes.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -919,6 +930,12 @@ lz4 270->277 / 225->295 / 229->247; snappy 326->282 / 259->281 / 277->301;
 lzf 230->362 / 196->311 / 190->289; lzfx 212->313 / 202->290 / 198->291;
 lzvn 115->191 / 111->186 / 114->181. Streams 64 KiB (none/delta) vs CPU:
 lz4 -3,6%/-1,6%, snappy 0,0%/+1,7%, lzf/lzfx -0,9%/-2,3%, lzvn +0,1%/+3,1%.
+
+**Onda CUDA moderna 9 (velocidade do LZVN 64 KiB)** concluída em 2026-12-21:
+LZVN 64 KiB com split em 2 warps, tabela da 2ª metade pré-preenchida em
+paralelo e concatenação A sem EOS + B no host. Velocidade 64 KiB (CPU -> GPU,
+MiB/s, delta/BCJ/shuffle): lzvn 132->281 / 100->282 / 112->255 (subiu de
+~181-191; 2,1-2,8x o CPU); tamanhos 64 KiB (none/delta) vs CPU: +0,6%/+3,7%.
 Próximo passo possível: revisar a entrega ou avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)

@@ -646,7 +646,8 @@ def main() -> int:
                       "CUDA LZVN: CPU->GPU decodifica stream do vendor byte-identico")
                 # filtros fundidos no lote: compressao aplica no dispositivo e
                 # descompressao reverte no dispositivo antes do D2H
-                # (32 KiB usa kernel 8192 buckets; 64 KiB usa 16384 buckets)
+                # (32 KiB usa kernel 8192 buckets; 64 KiB usa split em 2 warps
+                # com tabela da 2a metade pre-preenchida)
                 for chunk_t in (chunk_gpu, 64 * 1024):
                     for filtro, fname in ((1, "delta"), (2, "bcj"), (3, "shuffle")):
                         blob_f = cuda_comp(dados_gpu, chunk_t, filtro)
@@ -674,6 +675,42 @@ def main() -> int:
                               cuda_motor() == "gpu",
                               f"CUDA LZVN: CPU->GPU reverte filtro {fname} no "
                               f"dispositivo (chunk {chunk_t // 1024} KiB)")
+                # LZVN split 64 KiB: tamanhos pequenos/impares e chunks parciais
+                # (metades <13 B, 2a metade vazia/EOS sozinho, fronteira 32 KiB)
+                for ln_t in (1, 2, 5, 12, 13, 20, 100, 32767, 32768, 32769,
+                             65535, 65536, 65537, 131073):
+                    dint = bytes((i * 37 + (i >> 3)) & 255 for i in range(ln_t))
+                    for filtro_t in (0, 1) if ln_t in (65537, 131073) else (0,):
+                        blob_e = cuda_comp(dint, 64 * 1024, filtro_t)
+                        ok_e = cuda_motor() == "gpu" and cuda_dec(blob_e, len(dint)) == dint
+                        if ok_e:
+                            try:
+                                pos_e = 0
+                                for algc, payload, clen in chunks_lzvn(blob_e):
+                                    esperado = dint[pos_e:pos_e + clen]
+                                    pos_e += clen
+                                    if algc == 0:
+                                        ok_e = ok_e and payload == esperado
+                                    else:
+                                        hdr = struct.unpack("<8BQ", payload[:16])
+                                        ok_e = ok_e and hdr[1] == 25 and hdr[3] == filtro_t
+                                        pp = ctypes.c_void_p()
+                                        nn = ctypes.c_uint64(0)
+                                        rc_v = lib.gpurar_core_codec_descomprimir(
+                                            25, payload, len(payload), clen, None, None,
+                                            ctypes.byref(pp), ctypes.byref(nn))
+                                        if rc_v != 0:
+                                            ok_e = False
+                                        else:
+                                            dec_e = ctypes.string_at(pp, nn.value)
+                                            lib.gpurar_core_free(pp)
+                                            # codec_descomprimir aplica o reverso do filtro
+                                            ok_e = ok_e and dec_e == esperado
+                                ok_e = ok_e and pos_e == len(dint)
+                            except Exception as e:  # noqa: BLE001
+                                ok_e = False
+                                print(f"    GPU lzvn split edge {ln_t}: {e!r}")
+                        checa(ok_e, f"CUDA LZVN split 64 KiB borda len={ln_t} filtro={filtro_t}")
                 # stream corrompido/truncado e lixo: erro limpo, sem crash
                 ruins_ok = True
                 for ruins in (blob_gpu[:-3], blob_gpu[: max(24, len(blob_gpu) - 40)],

@@ -891,6 +891,17 @@ vs CPU: lz4 -3,6%/-1,6%, snappy 0,0%/+1,7%, lzf/lzfx -0,9%/-2,3%, lzvn
 +0,1%/+3,1%. Testes de borda do LZ4 split (1..131073 B) em
 `test_codecs_lz.py`. **18 suites verdes**.
 
+**Onda CUDA moderna 9 - velocidade do LZVN 64 KiB (concluida em
+2026-12-21)**: LZVN 64 KiB passou a usar split em 2 warps (`threads 0 e 32`)
+com tabelas de 4096 buckets por metade; a tabela da 2a metade e
+pre-preenchida em paralelo (`atomicMax` em `uint32`) com as ultimas
+posicoes da 1a metade e o host concatena o stream de A sem EOS de 8 bytes +
+stream de B (literais nao usam `d_prev`; o 1o match explicito de B o
+sobrescreve). Velocidade 64 KiB (CPU -> GPU, MiB/s, delta/BCJ/shuffle):
+lzvn 132->281 / 100->282 / 112->255 (subiu de ~181-191; 2,1-2,8x o CPU).
+Tamanhos 64 KiB (none/delta) vs CPU: lzvn +0,6%/+3,7%. Testes de borda
+(1..131073 B) e filtros em `test_codecs_modern.py`. **18 suites verdes**.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |

@@ -1920,29 +1920,18 @@ __device__ __forceinline__ uint32_t lzvn_dev_emit_match_rest(uint8_t* out, uint3
     return op;
 }
 
-template <int SHIFT>
-__global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t total,
-                                     uint32_t chunk_size, uint32_t nch,
-                                     uint8_t* __restrict__ out,
-                                     uint32_t out_cap, uint32_t* __restrict__ lens) {
-    constexpr int NB = 1 << SHIFT;
-    __shared__ uint16_t tab[NB];
-    for (int b = threadIdx.x; b < NB; b += blockDim.x) tab[b] = 0xFFFFu;
-    __syncthreads();
-    if (threadIdx.x != 0) return;
-    uint32_t ci = blockIdx.x;
-    if (ci >= nch) return;
-    uint32_t off = ci * chunk_size;
-    uint32_t n = total - off;
-    if (n > chunk_size) n = chunk_size;
-    const uint8_t* src = in + off;
-    uint8_t* dst = out + (size_t)ci * (size_t)out_cap;
-    uint32_t cap = out_cap;
+// Codifica a faixa [start, total) de src (posicoes absolutas dentro do
+// chunk) usando a tabela hash em shared. Para a 2a metade do split, start=n0
+// e a tabela pode vir pre-preenchida com posicoes da 1a metade; distancias
+// absolutas (pos-cand) continuam validas apos concatenar os streams.
+__device__ bool dev_enc_lzvn_range(const uint8_t* src, uint32_t total, uint32_t start,
+                                   uint16_t* tab, uint8_t* dst, uint32_t cap,
+                                   int shift, uint32_t& out_len) {
     uint32_t op = 0;
     bool ok = true;
-    uint32_t pos = 0, lit_start = 0, prev_d = 0;
-    while (pos + 4 <= n) {
-        uint32_t h = dev_lz_hash4(src + pos, 32 - SHIFT);
+    uint32_t pos = start, lit_start = start, prev_d = 0;
+    while (pos + 4 <= total) {
+        uint32_t h = dev_lz_hash4(src + pos, shift);
         uint16_t cand16 = tab[h];
         tab[h] = (uint16_t)pos;
         uint32_t best_len = 0, best_dist = 0;
@@ -1950,7 +1939,7 @@ __global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t to
             uint32_t cand = (uint32_t)cand16;
             if (cand < pos) {
                 uint32_t dist = pos - cand;
-                uint32_t lim = n - pos;
+                uint32_t lim = total - pos;
                 uint32_t l = 0;
                 while (l < lim && src[cand + l] == src[pos + l]) ++l;
                 if (l >= 4 && dist <= 65535) {
@@ -1996,7 +1985,7 @@ __global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t to
             }
             if (!ok) break;
             for (uint32_t j = pos + 1; j < pos + best_len; j += 4) {
-                if (j + 4 <= n) tab[dev_lz_hash4(src + j, 32 - SHIFT)] = (uint16_t)j;
+                if (j + 4 <= total) tab[dev_lz_hash4(src + j, shift)] = (uint16_t)j;
             }
             pos += best_len;
             lit_start = pos;
@@ -2004,15 +1993,82 @@ __global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t to
             ++pos;
         }
     }
-    if (ok && lit_start < n)
-        op = lzvn_dev_emit_lit(src, lit_start, n - lit_start, dst, op, cap, ok);
+    if (ok && lit_start < total)
+        op = lzvn_dev_emit_lit(src, lit_start, total - lit_start, dst, op, cap, ok);
     if (ok && op + 8 <= cap) {
         dst[op++] = 0x06;
         for (int i = 0; i < 7; ++i) dst[op++] = 0;
-        lens[ci] = op;
-    } else {
-        lens[ci] = 0xFFFFFFFFu;
+        out_len = op;
+        return true;
     }
+    out_len = op;
+    return false;
+}
+
+template <int SHIFT>
+__global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t total,
+                                     uint32_t chunk_size, uint32_t nch,
+                                     uint8_t* __restrict__ out,
+                                     uint32_t out_cap, uint32_t* __restrict__ lens) {
+    constexpr int NB = 1 << SHIFT;
+    __shared__ uint16_t tab[NB];
+    for (int b = threadIdx.x; b < NB; b += blockDim.x) tab[b] = 0xFFFFu;
+    __syncthreads();
+    if (threadIdx.x != 0) return;
+    uint32_t ci = blockIdx.x;
+    if (ci >= nch) return;
+    uint32_t off = ci * chunk_size;
+    uint32_t n = total - off;
+    if (n > chunk_size) n = chunk_size;
+    const uint8_t* src = in + off;
+    uint8_t* dst = out + (size_t)ci * (size_t)out_cap;
+    uint32_t outlen = 0;
+    bool ok = dev_enc_lzvn_range(src, n, 0, tab, dst, out_cap, 32 - SHIFT, outlen);
+    lens[ci] = ok ? outlen : 0xFFFFFFFFu;
+}
+
+// LZVN 64 KiB: duas metades em warps distintos. A tabela de 4096 buckets da
+// 2a metade e pre-preenchida em paralelo com as ultimas posicoes da 1a
+// metade (atomicMax em uint32), permitindo matches que cruzam o meio do
+// chunk. O host concatena o stream de A sem o EOS de 8 bytes + stream de B.
+__global__ void k_encode_lzvn_chunks_split(const uint8_t* __restrict__ in, uint32_t total,
+                                           uint32_t chunk_size, uint32_t nch,
+                                           uint8_t* __restrict__ out, uint32_t half_cap,
+                                           uint32_t* __restrict__ lens) {
+    __shared__ uint16_t tab[2 * (4096 + 32)];
+    __shared__ uint32_t dict[4096];
+    for (int b = threadIdx.x; b < 2 * (4096 + 32); b += blockDim.x) tab[b] = 0xFFFFu;
+    for (int b = threadIdx.x; b < 4096; b += blockDim.x) dict[b] = 0;
+    __syncthreads();
+    uint32_t ci = blockIdx.x;
+    if (ci >= nch) return;
+    uint32_t off = ci * chunk_size;
+    uint32_t n = total - off;
+    if (n > chunk_size) n = chunk_size;
+    uint32_t n0 = (n + 1u) / 2u;
+    const uint8_t* src = in + off;
+    for (uint32_t p = threadIdx.x; p + 4 <= n0; p += blockDim.x) {
+        uint32_t h = dev_lz_hash4(src + p, 20);
+        atomicMax(&dict[h], p + 1u);
+    }
+    __syncthreads();
+    for (int b = threadIdx.x; b < 4096; b += blockDim.x) {
+        uint32_t v = dict[b];
+        tab[(4096u + 32u) + b] = v ? (uint16_t)(v - 1u) : 0xFFFFu;
+    }
+    __syncthreads();
+    uint32_t s = (threadIdx.x == 0) ? 0u : (threadIdx.x == 32u ? 1u : 2u);
+    if (s == 2u) return;
+    uint8_t* abuf = out + (size_t)ci * (size_t)(2u * half_cap);
+    uint8_t* bbuf = abuf + half_cap;
+    uint32_t outlen = 0;
+    bool ok = false;
+    if (s == 0u) {
+        ok = dev_enc_lzvn_range(src, n0, 0u, tab, abuf, half_cap, 20, outlen);
+    } else {
+        ok = dev_enc_lzvn_range(src, n, n0, tab + (4096u + 32u), bbuf, half_cap, 20, outlen);
+    }
+    lens[ci * 2u + s] = ok ? outlen : 0xFFFFFFFFu;
 }
 
 struct LzvnEncDev {
@@ -2044,10 +2100,21 @@ bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size, int
         return false;
     size_t nch = (n + chunk_size - 1) / chunk_size;
     if (nch > 0x7FFFFFFFull) return false;
-    uint32_t cap = (uint32_t)(chunk_size + (chunk_size >> 3) + 256);
-    size_t out_bytes = nch * (size_t)cap;
+    bool split = chunk_size > 32768;
+    uint32_t cap = 0, half_cap = 0, stride = 0;
+    size_t out_bytes = 0, lens_bytes = 0;
+    if (split) {
+        size_t half = (chunk_size + 1) / 2;
+        half_cap = (uint32_t)(half + (half >> 3) + 256);
+        stride = half_cap * 2u;
+        out_bytes = nch * (size_t)stride;
+        lens_bytes = nch * 2 * sizeof(uint32_t);
+    } else {
+        cap = (uint32_t)(chunk_size + (chunk_size >> 3) + 256);
+        out_bytes = nch * (size_t)cap;
+        lens_bytes = nch * sizeof(uint32_t);
+    }
     if (out_bytes > n * 4 + (1u << 20)) return false;  // chunks minusculos: usa pipeline CUB
-    size_t lens_bytes = nch * sizeof(uint32_t);
     if (!le_alloc(reinterpret_cast<void**>(&g_le.in), g_le.cap_in, n)) return false;
     if (!le_alloc(reinterpret_cast<void**>(&g_le.out), g_le.cap_out, out_bytes)) return false;
     if (!le_alloc(reinterpret_cast<void**>(&g_le.lens), g_le.cap_lens, lens_bytes)) return false;
@@ -2062,31 +2129,64 @@ bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size, int
         if (!filtro_aplicar_chunks_dev(filtro, g_le.in, g_le.filt, n, chunk_size)) return false;
         src_dev = g_le.filt;
     }
-    if (chunk_size > 32768)
-        k_encode_lzvn_chunks<14><<<(unsigned)nch, 256>>>(src_dev, (uint32_t)n,
-                                                         (uint32_t)chunk_size, (uint32_t)nch,
-                                                         g_le.out, cap, g_le.lens);
+    if (split)
+        k_encode_lzvn_chunks_split<<<(unsigned)nch, 256>>>(
+            src_dev, (uint32_t)n, (uint32_t)chunk_size, (uint32_t)nch, g_le.out,
+            half_cap, g_le.lens);
     else
-        k_encode_lzvn_chunks<13><<<(unsigned)nch, 256>>>(src_dev, (uint32_t)n,
-                                                         (uint32_t)chunk_size, (uint32_t)nch,
-                                                         g_le.out, cap, g_le.lens);
+        k_encode_lzvn_chunks<13><<<(unsigned)nch, 256>>>(
+            src_dev, (uint32_t)n, (uint32_t)chunk_size, (uint32_t)nch, g_le.out,
+            cap, g_le.lens);
     if (cudaGetLastError() != cudaSuccess) return false;
-    std::vector<uint32_t> h_lens(nch);
-    if (cudaMemcpy(h_lens.data(), g_le.lens, lens_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
-        cudaGetLastError();
-        return false;
-    }
-    for (size_t i = 0; i < nch; ++i)
-        if (h_lens[i] == 0xFFFFFFFFu || h_lens[i] > cap) return false;
-    std::vector<uint8_t> h_out(out_bytes);
-    if (cudaMemcpy(h_out.data(), g_le.out, out_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
-        cudaGetLastError();
-        return false;
-    }
-    bodies.assign(nch, {});
-    for (size_t i = 0; i < nch; ++i) {
-        bodies[i].assign(h_out.begin() + i * (size_t)cap,
-                         h_out.begin() + i * (size_t)cap + (size_t)h_lens[i]);
+    if (split) {
+        std::vector<uint32_t> h_lens(nch * 2);
+        if (cudaMemcpy(h_lens.data(), g_le.lens, lens_bytes,
+                       cudaMemcpyDeviceToHost) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        for (size_t i = 0; i < nch; ++i) {
+            uint32_t l0 = h_lens[i * 2], l1 = h_lens[i * 2 + 1];
+            if (l0 == 0xFFFFFFFFu || l1 == 0xFFFFFFFFu || l0 < 8 || l1 < 8 ||
+                l0 > half_cap || l1 > half_cap)
+                return false;
+        }
+        std::vector<uint8_t> h_out(out_bytes);
+        if (cudaMemcpy(h_out.data(), g_le.out, out_bytes,
+                       cudaMemcpyDeviceToHost) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        bodies.assign(nch, {});
+        for (size_t i = 0; i < nch; ++i) {
+            const uint8_t* a = h_out.data() + i * (size_t)stride;
+            const uint8_t* b = a + half_cap;
+            uint32_t l0 = h_lens[i * 2], l1 = h_lens[i * 2 + 1];
+            if (a[l0 - 8] != 0x06 || b[l1 - 8] != 0x06) return false;
+            auto& body = bodies[i];
+            body.assign(a, a + l0 - 8);
+            body.insert(body.end(), b, b + l1);
+        }
+    } else {
+        std::vector<uint32_t> h_lens(nch);
+        if (cudaMemcpy(h_lens.data(), g_le.lens, lens_bytes,
+                       cudaMemcpyDeviceToHost) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        for (size_t i = 0; i < nch; ++i)
+            if (h_lens[i] == 0xFFFFFFFFu || h_lens[i] > cap) return false;
+        std::vector<uint8_t> h_out(out_bytes);
+        if (cudaMemcpy(h_out.data(), g_le.out, out_bytes,
+                       cudaMemcpyDeviceToHost) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        bodies.assign(nch, {});
+        for (size_t i = 0; i < nch; ++i) {
+            bodies[i].assign(h_out.begin() + i * (size_t)cap,
+                             h_out.begin() + i * (size_t)cap + (size_t)h_lens[i]);
+        }
     }
     g_ultimo_gpu = true;
     return true;

@@ -884,6 +884,16 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   vs CPU: lz4 -3,6%/-1,6%, snappy 0,0%/+1,7%, lzf/lzfx -0,9%/-2,3%, lzvn
   +0,1%/+3,1%. 19 casos de borda do LZ4 split em `test_codecs_lz.py`;
   18 suítes verdes.
+- **Onda CUDA moderna 9 — velocidade do LZVN 64 KiB (concluída em
+  2026-12-21)**: LZVN 64 KiB com split em 2 warps (threads 0 e 32), tabelas
+  de 4096 buckets por metade e tabela da 2ª metade pré-preenchida em
+  paralelo com as últimas posições da 1ª (`atomicMax` em `uint32`); host
+  concatena stream de A sem EOS de 8 bytes + stream de B (válido porque
+  literais não usam `d_prev` e o 1º match explícito de B o sobrescreve).
+  Velocidade 64 KiB (CPU -> GPU, MiB/s, delta/BCJ/shuffle): lzvn 132->281 /
+  100->282 / 112->255 (subiu de ~181-191; 2,1-2,8x o CPU). Tamanhos 64 KiB
+  (none/delta) vs CPU: lzvn +0,6%/+3,7%. 16 casos de borda (1..131073 B) e
+  filtros em `test_codecs_modern.py`; 18 suítes verdes.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

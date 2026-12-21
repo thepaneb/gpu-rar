@@ -2623,3 +2623,53 @@ que o CPU (-3,6% none / -1,6% delta); Snappy 64 KiB ficou em 281-301 MiB/s
 - **Validacao**: 19 casos de borda LZ4 split + 32 casos 32/64 KiB x
   codecs x filtros; **18 suites Python verdes**; build `gpurar_cuda.dll`
   3.951.616 B.
+
+## Fase 6 - Onda CUDA moderna 9 (velocidade do LZVN 64 KiB: split em 2 warps)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **LZVN em 64 KiB com split em 2 warps + tabela pre-preenchida**
+  (`k_encode_lzvn_chunks_split` + `dev_enc_lzvn_range`): a 1a metade e a 2a
+  metade rodam em warps distintos (threads 0 e 32), com tabelas de 4096
+  buckets cada. As 256 threads preenchem em paralelo uma tabela temporaria
+  com a ultima posicao de cada hash da 1a metade (`atomicMax` em `uint32`);
+  a tabela da 2a metade e inicializada com esse estado, entao matches que
+  cruzam o meio do chunk sao encontrados pelo caminho normal do encoder
+  (posicoes absolutas dentro do chunk). O host concatena o stream de A sem
+  o EOS de 8 bytes (`0x06` + 7 zeros) + stream completo de B. A
+  concatenacao e valida porque literais nao usam `d_prev` e o primeiro
+  match explicito de B (sml_d/lrg_d) sobrescreve `d_prev` antes de qualquer
+  `pre_d`.
+- **Encoder LZVN generalizado** (`dev_enc_lzvn_range`): codifica a faixa
+  `[start,total)` com posicoes/distancia absolutas, compartilhado pelo
+  kernel de 32 KiB (tabela 8192 buckets) e pelo split de 64 KiB.
+- **Testes**: `test_codecs_modern.py` ganhou 16 casos de borda do LZVN
+  split 64 KiB (tamanhos 1..131073, inclusive impares/parciais e filtro
+  delta em 65537/131073), alem dos loops existentes de 32/64 KiB com
+  filtros delta/BCJ/shuffle validados pelo decoder vendor CPU.
+
+### Benchmark (4 MiB com E8/E9, API C, MiB/s, CPU -> GPU, delta/BCJ/shuffle)
+
+Chunks de 64 KiB:
+| codec | delta CPU -> GPU | BCJ CPU -> GPU | shuffle CPU -> GPU |
+|---|---:|---:|---:|
+| lz4 | 260,7 -> 224,6 | 234,7 -> 267,7 | 224,0 -> 234,6 |
+| snappy | 319,5 -> 272,6 | 275,8 -> 258,2 | 270,6 -> 243,7 |
+| lzf | 230,3 -> 308,2 | 199,6 -> 304,3 | 201,9 -> 285,4 |
+| lzfx | 224,3 -> 330,4 | 197,7 -> 290,2 | 200,0 -> 293,4 |
+| lzvn | 132,2 -> 280,9 | 99,8 -> 282,1 | 111,6 -> 254,5 |
+
+Leitura: o LZVN 64 KiB subiu de ~181-191 para **254-282 MiB/s** (2,1-2,8x
+o CPU), com o encoder ainda ganhando dos codecs LZ4/Snappy em 64 KiB; a
+variacao tipica entre execucoes e ~10-15%. Os demais codecs nao mudaram de
+kernel (32 KiB inalterado).
+- **Tamanhos 64 KiB GPU vs CPU (~4 MiB, none/delta)**: lz4 -3,6%/-1,6%;
+  snappy 0,0%/+1,7%; lzf/lzfx -0,9%/-2,3%; **lzvn +0,6%/+3,7%** (era
+  +0,1%/+3,1% em thread unica; o split perde parte dos matches entre
+  metades, recuperados em grande parte pela tabela pre-preenchida).
+- **Limitacoes**: LZVN split usa 4096 buckets por metade; chunks >64 KiB
+  seguem no CUB; `--motor auto` segue CPU.
+- **Validacao**: 16 casos de borda LZVN split + loops 32/64 KiB com
+  filtros; **18 suites Python verdes**; build `gpurar_cuda.dll` 3.972.608 B.
