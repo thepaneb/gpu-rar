@@ -81,6 +81,7 @@ VENDOR_SRCS=(
     "third_party/lzma/XzCrc64Opt.c"
     "third_party/lzma/Sha256.c"
     "third_party/lzma/Sha256Opt.c"
+    "third_party/lzma/Bra.c" "third_party/lzma/Bra86.c" "third_party/lzma/Delta.c"
 )
 CXX_SRCS=(
 "third_party/lzham/lzhamdecomp/lzham_assert.cpp"

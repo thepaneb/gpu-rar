@@ -14,7 +14,7 @@ distribuídos com o gpu-rar. Atualizado em **2026-12-21** (Fase 6, Ondas 2 e 3).
 | **Lizard** (LZ5) | 2.2.0 | `native/third_party/lizard/lizard_*.c/h`, `lizard_parser_*.h`, `entropy/*.c/h`, `LICENSE`, `README.md` | BSD-2-Clause (texto preservado em `LICENSE` e nos cabeçalhos) | https://github.com/inikep/lizard |
 | **LZHAM** | 1.0.1 (`LZHAM_DLL_VERSION 0x1010`) | `native/third_party/lzham/include/lzham.h`, `lzhamcomp/**`, `lzhamdecomp/**`, `lzhamlib/lzham_lib.cpp`, `LICENSE` | Domínio público (`LICENSE`, texto preservado) | https://github.com/richgel999/lzham_codec |
 | **Brotli** | 1.1.0 | `native/third_party/brotli/include/brotli/*.h`, `common/`, `dec/`, `enc/`, `LICENSE` | MIT (texto preservado em `LICENSE` e nos cabeçalhos) | https://github.com/google/brotli |
-| **LZMA SDK / 7-Zip C** | 24.09 | `native/third_party/lzma/*.h` e fontes C selecionados (`LzmaEnc.c`, `LzmaDec.c`, `Lzma2Enc.c`, `Lzma2Dec.c`, `LzFind*.c`, `Ppmd8*.c`, `7zCrc*.c`, `XzCrc64*.c`, `Sha256*.c`, `CpuArch.c`) | Domínio público (cabeçalhos de Igor Pavlov/Shkarin; ver cada arquivo) | https://github.com/ip7z/7zip |
+| **LZMA SDK / 7-Zip C** | 24.09 | `native/third_party/lzma/*.h` e fontes C selecionados (`LzmaEnc.c`, `LzmaDec.c`, `Lzma2Enc.c`, `Lzma2Dec.c`, `LzFind*.c`, `Ppmd8*.c`, `7zCrc*.c`, `XzCrc64*.c`, `Sha256*.c`, `Bra.c`, `Bra86.c`, `Delta.c`, `CpuArch.c`) | Domínio público (cabeçalhos de Igor Pavlov/Shkarin; ver cada arquivo) | https://github.com/ip7z/7zip |
 | **bzip2** | 1.0.8 | `native/third_party/bzip2/blocksort.c`, `bz_huffman.c` (renomeado de `huffman.c`), `crctable.c`, `randtable.c`, `compress.c`, `decompress.c`, `bzlib.c`, headers, `LICENSE` | BSD-like bzip2 (texto preservado em `LICENSE`) | https://github.com/libarchive/bzip2 |
 | **libzpaq / ZPAQ** | 7.15 (`libzpaq.h` 7.12) | `native/third_party/zpaq/libzpaq.cpp`, `libzpaq.h`, `COPYING` | Unlicense/domínio público; `divsufsort` embutido é MIT (ver `COPYING` e cabeçalho) | https://github.com/zpaq/zpaq |
 
@@ -96,7 +96,12 @@ Detalhes de integração:
   LZMA2 por chunk) e os wrappers são implementação própria em
   `native/gpurar_codecs_alto_impl.h`; CRC32/CRC64/SHA256 usam funções do
   mesmo SDK vendorizado (`7zCrc.c`, `XzCrc64.c`, `Sha256.c`). Oferece os
-  codecs LZMA (ID 19), LZMA2/xz (ID 20) e PPMd (ID 22).
+  codecs LZMA (ID 19), LZMA2/xz (ID 20) e PPMd (ID 22). O decoder xz
+  aceita cadeias de ate 4 filtros: Delta (ID 3) e BCJ x86 (ID 4, com start
+  offset opcional de 4 B) antes do LZMA2, aplicando os filtros inversos em
+  ordem reversa (`Bra.c`/`Bra86.c`/`Delta.c` do SDK); filtros internos nao
+  suportados sao rejeitados com erro claro. O encoder xz emite sempre um
+  bloco LZMA2 puro com CRC64.
 - **bzip2 1.0.8**: Copyright (C) 1996-2019 Julian R Seward; `LICENSE`
   (BSD-like) preservado. Vendorizados `blocksort.c`, `bz_huffman.c`
   (renomeado de `huffman.c` apenas para evitar colisão de nome de `.obj` com
@@ -113,12 +118,12 @@ Detalhes de integração:
   portável, sem memória executável) e `advapi32.lib` no Windows. A função
   `libzpaq::error` (que o próprio header documenta ser fornecida pelo
   aplicativo) é definida em `native/gpurar_core.cpp` para lançar
-  `std::runtime_error` em vez de encerrar o processo. O wrapper valida
-  memória declarada (limite de 512 MiB), tamanho de saída esperado e SHA1 do
-  segmento; como `libzpaq` ignora bytes após um bloco válido, bytes extras
-  após o stream ZPAQ não são rejeitados (o CRC32 do `.gpurar` continua
-  protegendo o chunk). Oferece o codec ZPAQ (ID 23, níveis 1..5, 0=3,
-  bloco ZPAQ nível 2, `compressBlock`/`Decompresser`).
+  `std::runtime_error` em vez de encerrar o processo. O wrapper usa `Reader`
+  próprio e valida a assinatura de 13 bytes de cada bloco no início e entre
+  blocos (posição lógica = bytes lidos menos o buffer interno do decoder),
+  rejeitando lixo antes/depois e aceitando blocos ZPAQ válidos concatenados
+  (inclusive com corpo total > 64 KiB). Oferece o codec ZPAQ (ID 23, níveis
+  1..5, 0=3, bloco ZPAQ nível 2, `compressBlock`/`Decompresser`).
 
 ## Implementações próprias (sem código de terceiros copiado)
 

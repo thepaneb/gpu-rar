@@ -436,17 +436,41 @@ std::vector<uint8_t> codec_lzma2_dec(const uint8_t* p, size_t len, uint64_t expe
             if (!gpurar_xz_read_vli(p, hend, hp, unpackHdr))
                 throw std::runtime_error("LZMA2/xz: unpack size invalido");
         }
-        if (nf != 1) throw std::runtime_error("LZMA2/xz: apenas 1 filtro LZMA2 suportado");
-        uint64_t fid = 0, psz = 0;
-        if (!gpurar_xz_read_vli(p, hend, hp, fid) ||
-            !gpurar_xz_read_vli(p, hend, hp, psz))
-            throw std::runtime_error("LZMA2/xz: filtro truncado");
-        if (fid != 0x21) throw std::runtime_error("LZMA2/xz: filtro nao suportado (apenas LZMA2)");
-        if (psz != 1 || hp >= hend) throw std::runtime_error("LZMA2/xz: propriedades LZMA2 invalidas");
-        Byte prop = p[hp++];
+        if (nf < 1 || nf > 4)
+            throw std::runtime_error("LZMA2/xz: numero de filtros invalido");
+        // Cadeia de filtros do bloco (ordem de compressao): ultimo deve ser
+        // LZMA2; antes dele aceitamos Delta (id 3) e BCJ x86 (id 4).
+        uint64_t fids[4] = {0};
+        uint8_t fprops[4][20];
+        uint32_t fpropsSize[4] = {0};
+        for (unsigned i = 0; i < nf; ++i) {
+            uint64_t fid = 0, psz = 0;
+            if (!gpurar_xz_read_vli(p, hend, hp, fid) ||
+                !gpurar_xz_read_vli(p, hend, hp, psz))
+                throw std::runtime_error("LZMA2/xz: filtro truncado");
+            if (psz > 20 || hp + (size_t)psz > hend)
+                throw std::runtime_error("LZMA2/xz: propriedades de filtro invalidas");
+            fids[i] = fid;
+            fpropsSize[i] = (uint32_t)psz;
+            if (psz) std::memcpy(fprops[i], p + hp, (size_t)psz);
+            hp += (size_t)psz;
+        }
         while (hp < hend) {
             if (p[hp++] != 0) throw std::runtime_error("LZMA2/xz: padding de header invalido");
         }
+        if (fids[nf - 1] != 0x21 || fpropsSize[nf - 1] != 1)
+            throw std::runtime_error("LZMA2/xz: ultimo filtro deve ser LZMA2 (props 1 B)");
+        for (unsigned i = 0; i + 1 < nf; ++i) {
+            if (fids[i] == 0x03) {
+                if (fpropsSize[i] != 1) throw std::runtime_error("LZMA2/xz: props do filtro Delta invalidas");
+            } else if (fids[i] == 0x04) {
+                if (fpropsSize[i] != 0 && fpropsSize[i] != 4)
+                    throw std::runtime_error("LZMA2/xz: props do filtro BCJ x86 invalidas");
+            } else {
+                throw std::runtime_error("LZMA2/xz: filtro interno nao suportado (apenas Delta/BCJ x86 + LZMA2)");
+            }
+        }
+        Byte prop = fprops[nf - 1][0];
         if (prop > 40) throw std::runtime_error("LZMA2/xz: propriedade LZMA2 invalida");
         uint64_t dict = (uint64_t)(2 | (prop & 1)) << (prop / 2 + 11);
         if (dict > (64ull << 20)) throw std::runtime_error("LZMA2/xz: dicionario grande demais");
@@ -467,8 +491,25 @@ std::vector<uint8_t> codec_lzma2_dec(const uint8_t* p, size_t len, uint64_t expe
             throw std::runtime_error("LZMA2/xz: pack size do header nao confere");
         if ((uint64_t)destLen > expected - outUsed)
             throw std::runtime_error("LZMA2/xz: saida maior que a esperada");
+        // Aplica os filtros inversos na ordem reversa (BCJ/Delta antes do LZMA2).
+        uint8_t* blk = out.data() + outUsed;
+        for (unsigned i = nf - 1; i-- > 0;) {
+            if (fids[i] == 0x03) {
+                Byte st[DELTA_STATE_SIZE];
+                Delta_Init(st);
+                Delta_Decode(st, (unsigned)fprops[i][0] + 1u, blk, destLen);
+            } else {  // BCJ x86 (id 4)
+                UInt32 start = 0;
+                if (fpropsSize[i] == 4) {
+                    start = (UInt32)fprops[i][0] | ((UInt32)fprops[i][1] << 8) |
+                            ((UInt32)fprops[i][2] << 16) | ((UInt32)fprops[i][3] << 24);
+                }
+                UInt32 st = Z7_BRANCH_CONV_ST_X86_STATE_INIT_VAL;
+                z7_BranchConvSt_X86_Dec(blk, destLen, start, &st);
+            }
+        }
         uint8_t digest[32];
-        gpurar_xz_digest(chk, out.data() + outUsed, destLen, digest);
+        gpurar_xz_digest(chk, blk, destLen, digest);
         outUsed += destLen;
         size_t bpad = (4 - (srcLen & 3)) & 3;
         size_t after = dataPos + srcLen;
@@ -641,6 +682,31 @@ struct GpurarZpaqWriter : libzpaq::Writer {
     }
 };
 
+struct GpurarZpaqReader : libzpaq::Reader {
+    const uint8_t* p;
+    size_t len;
+    size_t pos;
+    int get() override {
+        return pos < len ? (int)p[pos++] : -1;
+    }
+    int read(char* buf, int n) override {
+        if (n <= 0) return 0;
+        size_t k = len - pos;
+        if (k > (size_t)n) k = (size_t)n;
+        if (k) {
+            std::memcpy(buf, p + pos, k);
+            pos += k;
+        }
+        return (int)k;
+    }
+};
+
+// Assinatura de 13 bytes que inicia cada bloco ZPAQ (writeTag()).
+static const uint8_t kGpurarZpaqTag[13] = {
+    0x37, 0x6B, 0x53, 0x74, 0xA0, 0x31, 0x83,
+    0xD3, 0x8C, 0xB2, 0x28, 0xB0, 0xD3
+};
+
 std::vector<uint8_t> codec_zpaq_enc(const uint8_t* in, size_t n, int nivel) {
     int lvl = (nivel == 0) ? 3 : nivel;
     if (lvl < 1 || lvl > 5)
@@ -662,21 +728,38 @@ std::vector<uint8_t> codec_zpaq_enc(const uint8_t* in, size_t n, int nivel) {
 
 std::vector<uint8_t> codec_zpaq_dec(const uint8_t* p, size_t len, uint64_t expected) {
     if (expected > GPURAR_MAX_CHUNK) throw std::runtime_error("ZPAQ: saida grande demais");
-    if (len == 0) throw std::runtime_error("ZPAQ: payload vazio/truncado");
-    libzpaq::StringBuffer in;
-    in.write((const char*)p, (int)len);
+    if (len < sizeof(kGpurarZpaqTag) ||
+        std::memcmp(p, kGpurarZpaqTag, sizeof(kGpurarZpaqTag)) != 0)
+        throw std::runtime_error("ZPAQ: payload vazio/truncado ou assinatura de bloco ausente");
+    GpurarZpaqReader r;
+    r.p = p;
+    r.len = len;
+    r.pos = 0;
     std::vector<uint8_t> out;
     out.reserve((size_t)expected);
     GpurarZpaqWriter w;
     w.out = &out;
     w.limit = (size_t)expected;
     libzpaq::Decompresser d;
-    d.setInput(&in);
+    d.setInput(&r);
     libzpaq::SHA1 sha1;
     bool anySeg = false;
+    bool primeiro = true;
     while (true) {
+        if (!primeiro) {
+            // O leitor do libzpaq le em blocos de 64 KiB; o proximo byte logico e
+            // r.pos menos o que ainda esta no buffer do decoder. Exigimos que
+            // qualquer byte restante comece um novo bloco ZPAQ valido (rejeita
+            // lixo/bytes extras entre ou depois de blocos).
+            size_t logical = r.pos - (size_t)d.buffered();
+            if (logical >= len) break;
+            if (len - logical < sizeof(kGpurarZpaqTag) ||
+                std::memcmp(p + logical, kGpurarZpaqTag, sizeof(kGpurarZpaqTag)) != 0)
+                throw std::runtime_error("ZPAQ: dados extras/invalidos apos o bloco");
+        }
+        primeiro = false;
         double mem = 0;
-        if (!d.findBlock(&mem)) break;
+        if (!d.findBlock(&mem)) throw std::runtime_error("ZPAQ: bloco nao encontrado/truncado");
         if (mem > 512.0 * 1024.0 * 1024.0)
             throw std::runtime_error("ZPAQ: memoria declarada grande demais");
         while (d.findFilename(nullptr)) {

@@ -1644,9 +1644,12 @@ em `native/third_party/` (licenças em `THIRD_PARTY_NOTICES.md`).
 - **LZMA2 20** — LZMA2 do mesmo SDK em **container `.xz` próprio**: 1 bloco
   LZMA2 por chunk, CRC64 na codificação, índice/footer validados; o decoder
   aceita checks None/CRC32/CRC64/SHA256, blocos com pack/unpack size opcionais,
-  múltiplos blocos e valida CRCs de header/bloco/index/footer, padding, props
-  e dicionário LZMA2 (<=64 MiB); filtros xz diferentes de LZMA2 são rejeitados
-  por ora. Níveis 1..9 (0=6).
+  múltiplos blocos, valida CRCs de header/bloco/index/footer, padding, props
+  e dicionário LZMA2 (<=64 MiB) e cadeias de até 4 filtros: Delta (ID 3) e BCJ
+  x86 (ID 4, com start offset de 4 B opcional) antes do LZMA2, aplicados em
+  ordem reversa no decode (`Bra.c`/`Bra86.c`/`Delta.c` do SDK); filtros
+  internos não suportados (ex.: ARM) são rejeitados com erro claro. Níveis
+  1..9 (0=6).
 - **bzip2 21** — bzip2 1.0.8 vendorizado (`bzip2/`, BSD-like; `huffman.c`
   renomeado `bz_huffman.c` para evitar colisão de `.obj` com Brotli), stream
   `BZh` padrão, níveis 1..9 (0=9); decode via API streaming valida
@@ -1661,8 +1664,10 @@ em `native/third_party/` (licenças em `THIRD_PARTY_NOTICES.md`).
   compilado com `NOJIT` (interpretador portável sem memória executável);
   `libzpaq::error` é fornecido pelo core como exceção (não encerra o
   processo); decoder limita memória declarada a 512 MiB, valida tamanho e
-  SHA1 do segmento. Limitação: `libzpaq` ignora bytes extras após um bloco
-  válido (o CRC32 do `.gpurar` continua protegendo o chunk).
+  SHA1 do segmento, usa `Reader` próprio e valida a assinatura de 13 B de cada
+  bloco no início e entre blocos (posição lógica = bytes lidos menos o buffer
+  do decoder): rejeita lixo/bytes extras antes/depois e aceita blocos ZPAQ
+  válidos concatenados.
 
 ### Benchmark (mesmo dataset 4 MiB misto, CLI `gpurar-native`, CPU, chunk 1 MiB, mediana de 7)
 
@@ -1718,13 +1723,17 @@ em ~115-148 MiB/s e a de bzip2 em ~79-90 MiB/s.
   repetitivo, texto, estruturado, aleatório e BCJ; níveis e rejeição de
   níveis inválidos; filtros delta/bcj/shuffle; `max_out` menor; 11
   truncamentos por codec; corrupções estruturais (LZMA props/tamanho,
-  Brotli/bzip2 vazios, PPMd versão/ordem, ZPAQ lixo, 11 corrupções de bytes
-  no xz) e byte extra rejeitado em Brotli/LZMA/LZMA2/bzip2/PPMd; interop nos
-  dois sentidos com `lzma` (LZMA-alone e xz) e `bz2` da stdlib e, quando
-  instalado, com o pacote `brotli`; xz com checksums None/CRC32/CRC64/SHA256
-  lidos do Python; PPMd/ZPAQ validados por roundtrip/limites/fuzz; CLI
-  Rust `.gpurar` para os 6 codecs (nível 11/9/9/9/5/3), `codec` payload com
-  filtro, JSON, progresso/chunk 0.02 e erros esperados.
+  Brotli/bzip2 vazios, PPMd versão/ordem, ZPAQ lixo/prefixo lixo, 11
+  corrupções de bytes no xz) e byte extra rejeitado nos 6 codecs (inclusive
+  ZPAQ e streams gerados pelas referências Python); xz multi-bloco (3 blocos,
+  checks None/CRC32/CRC64) e filtros internos Delta4, BCJ x86, BCJ x86 com
+  start offset 16, Delta2+BCJ x86 e rejeição de filtro ARM; ZPAQ multi-bloco
+  (2 blocos válidos concatenados, inclusive corpo > 64 KiB); interop nos dois sentidos em todas as
+  amostras com `lzma` (LZMA-alone e xz) e `bz2` da stdlib e, quando instalado,
+  com o pacote `brotli`; xz com checksums None/CRC32/CRC64/SHA256 lidos do
+  Python; PPMd/ZPAQ validados por roundtrip/limites/fuzz; CLI Rust `.gpurar`
+  para os 6 codecs (nível 11/9/9/9/5/3), `codec` payload com filtro, JSON,
+  progresso/chunk 0.02 e erros esperados.
 - **15 suítes Python verdes** (`test_roundtrip`, `test_arquivo`,
   `test_mtf_par`, `test_native`, `test_zip_deflate`, `test_cli`,
   `test_daemon`, `test_core_nativo`, `test_cuda_deflate`,
@@ -1737,8 +1746,8 @@ em ~115-148 MiB/s e a de bzip2 em ~79-90 MiB/s.
   vendorizados (incluindo Brotli, bzip2, LZMA SDK/Ppmd8, libzpaq, Lizard e
   LZHAM) com MSVC `/fsanitize=address`; seed 42 com 400 iterações + sementes
   válidas/mutadas/truncadas: `fuzz standalone ok`.
-- **Builds afetados**: `gpurar_core.dll` (2.185.728 B), `gpurar_cuda.dll`
-  (3.533.312 B; compila também os fontes C/C++ vendorizados via nvcc) e
+- **Builds afetados**: `gpurar_core.dll` (2.187.776 B), `gpurar_cuda.dll`
+  (3.534.848 B; compila também os fontes C/C++ vendorizados via nvcc) e
   `gpurar-native.exe` (275.456 B; CLI Rust não mudou, foi revalidada);
   scripts de build Windows (core/CUDA/fuzz ASan) e Unix
   (`build_native_unix.sh`, C com `$CC`, LZHAM/ZPAQ C++ com `$CXX`, flags
@@ -1747,12 +1756,20 @@ em ~115-148 MiB/s e a de bzip2 em ~79-90 MiB/s.
   fontes vendorizados via novo `tools/build_fuzz_asan.sh` (clang ASan +
   libFuzzer no Linux) em vez de apenas `fuzz_target.cpp`/`lz77_cpu.cpp`.
   actionlint/PyYAML revalidados.
+- **Rodada de revisão/hardening (2026-12-21)**: além dos testes originais,
+  ZPAQ passou a rejeitar lixo antes/depois e bytes extras (validação da
+  assinatura de 13 B por bloco via Reader próprio/posição lógica, aceitando
+  blocos concatenados), o decoder xz ganhou suporte a cadeias Delta/BCJ x86
+  antes do LZMA2 (com start offset opcional) e multi-bloco, e a suíte ganhou
+  interop reverso em todas as amostras, byte extra em streams de referência e
+  testes de filtros internos/multi-bloco. `tools/build_fuzz_asan.sh` foi
+  regenerado com os fontes `Bra.c`/`Bra86.c`/`Delta.c`.
 - **Limitações assumidas na Onda 3**: codecs CPU-only (sem kernels CUDA
-  novos); xz no encode usa 1 bloco/filtro LZMA2 por chunk com CRC64 e o
-  decoder rejeita filtros xz diferentes de LZMA2 (Delta/BCJ internos do xz
-  não implementados; os filtros do projeto são aplicados pelo core); LZMA é
-  LZMA-alone com header de 13 B; PPMd é var.I/Ppmd8 com header interno de
-  3 B; ZPAQ é bloco nível 2 em interpretador `NOJIT` e aceita bytes extras
-  após o bloco válido; Brotli default é nível 6; Python CLI/daemon/GUI ainda
-  não expõem os codecs novos (Onda 5); release local `dist/release/v0.2.0/`
-  não regenerada nesta onda.
+  novos); xz no encode emite 1 bloco LZMA2 puro por chunk com CRC64 (o
+  decoder lê Delta/BCJ x86 + LZMA2, mas o encoder não emite filtros internos
+  do xz; os filtros do projeto são aplicados pelo core); filtros xz além de
+  Delta/BCJ x86 (ex.: ARM/IA64/SPARC) são rejeitados; LZMA é LZMA-alone com
+  header de 13 B; PPMd é var.I/Ppmd8 com header interno de 3 B; ZPAQ é bloco
+  nível 2 em interpretador `NOJIT`; Brotli default é nível 6; Python
+  CLI/daemon/GUI ainda não expõem os codecs novos (Onda 5); release local
+  `dist/release/v0.2.0/` não regenerada nesta onda.

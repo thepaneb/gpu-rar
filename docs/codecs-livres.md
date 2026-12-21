@@ -222,26 +222,33 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   propriedades, dicionário (4 KiB..64 MiB), tamanho do header/entrada
   consumida e marcador de fim; LZMA2/xz valida CRCs de header/bloco/index/
   footer, padding, tamanho declarado, prop/ordem/dicionário LZMA2 (<=64 MiB),
-  checksums None/CRC32/CRC64/SHA256 (decodificação) e rejeita filtros xz
-  diferentes de LZMA2 (por ora); PPMd valida header, fim de stream/consumo e
-  limita memória a 64 MiB; ZPAQ captura `libzpaq::error` como exceção (sem
-  `exit`), limita memória declarada a 512 MiB, valida tamanho da saída e SHA1
-  do segmento. ZPAQ não rejeita bytes extras após o bloco (limitação do
-  `libzpaq`; o CRC32 do `.gpurar` protege o chunk).
+  checksums None/CRC32/CRC64/SHA256 (decodificação), múltiplos blocos/índice
+  e cadeias de até 4 filtros: Delta (ID 3) e BCJ x86 (ID 4, start offset de
+  4 B opcional) antes do LZMA2, aplicados em ordem reversa na decodificação
+  (`Bra.c`/`Bra86.c`/`Delta.c` do SDK), rejeitando filtros internos não
+  suportados; PPMd valida header, fim de stream/consumo e limita memória a
+  64 MiB; ZPAQ captura `libzpaq::error` como exceção (sem `exit`), limita
+  memória declarada a 512 MiB, valida tamanho/SHA1 do segmento e a
+  assinatura de 13 B de cada bloco, rejeitando lixo antes/depois e aceitando
+  blocos válidos concatenados (Reader próprio + posição lógica).
 - **Testes** (`tests/test_codecs_alto.py`, 15ª suíte): registro/API C (IDs
   18..23 implementados, `gpu=0`, níveis 1..11/1..9/1..9/1..9/1..5/1..5;
   `lzh` 28 pendente), roundtrip/formato em vazio, 1 B, 8 B, repetitivo, texto,
   estruturado, aleatório e BCJ; níveis e rejeição de níveis inválidos; filtros
   delta/bcj/shuffle; `max_out` menor; 11 truncamentos por codec; corrupções
   estruturais (LZMA props/tamanho, Brotli/bzip2 vazios, PPMd versão/ordem,
-  ZPAQ lixo, 11 corrupções de bytes no xz) e byte extra rejeitado em
-  Brotli/LZMA/LZMA2/bzip2/PPMd; interoperabilidade nos dois sentidos com
-  `lzma` (LZMA-alone e xz) e `bz2` da stdlib e, quando instalado, com o pacote
-  `brotli` (localmente presente; no CI sem o pacote, a validação de Brotli é
-  roundtrip/formato); xz com checksums None/CRC32/CRC64/SHA256 lidos do
-  Python; PPMd/ZPAQ validados por roundtrip/limites/fuzz (sem padrão externo
-  obrigatório); CLI Rust `.gpurar` para os 6 codecs (nível 11/9/9/9/5/3),
-  `codec` payload com filtro, JSON, progresso/chunk 0.02 e erros esperados.
+  ZPAQ lixo/prefixo lixo, 11 corrupções de bytes no xz) e byte extra
+  rejeitado nos 6 codecs (inclusive ZPAQ e streams das referências Python);
+  xz multi-bloco (3 blocos, checks None/CRC32/CRC64) e filtros internos
+  Delta4, BCJ x86 (sem/com start offset 16), Delta2+BCJ x86 e rejeição de
+  filtro ARM; ZPAQ multi-bloco (2 blocos válidos concatenados, inclusive corpo > 64 KiB); interop nos
+  dois sentidos em todas as amostras com `lzma` (LZMA-alone e xz) e `bz2` da
+  stdlib e, quando instalado, com o pacote `brotli` (localmente presente; no
+  CI sem o pacote, a validação de Brotli é roundtrip/formato); xz com
+  checksums None/CRC32/CRC64/SHA256 lidos do Python; PPMd/ZPAQ validados por
+  roundtrip/limites/fuzz (sem padrão externo obrigatório); CLI Rust `.gpurar`
+  para os 6 codecs (nível 11/9/9/9/5/3), `codec` payload com filtro, JSON,
+  progresso/chunk 0.02 e erros esperados.
 - **Benchmark** (mesmo dataset 4 MiB misto, CLI `gpurar-native`, CPU, chunk
   1 MiB, mediana de 7; tabela completa em `docs/resultados.md`): brotli nv6 140,5/144,4 (razao 13,60x); brotli nv11 6,5/145,3 (razao 13,60x); lzma nv6 38,0/115,5 (razao 13,38x); lzma2 nv6 38,1/147,8 (razao 13,53x); bzip2 nv9 6,7/79,3 (razao 13,25x); ppmd nv3 37,7/34,0 (razao 13,11x); zpaq nv3 17,0/13,9 (razao 13,50x).
 - **CI/fuzz**: `ci.yml` e `cuda.yml` passam a rodar
@@ -250,12 +257,13 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   (antes compilava só `fuzz_target.cpp`/`lz77_cpu.cpp`, o que não linkava os
   decoders das Ondas 2-3 no Linux).
 - **Limitações assumidas da Onda 3**: CPU-only (sem kernels CUDA novos);
-  LZMA2/xz no encode usa 1 bloco LZMA2 por chunk com CRC64 e o decoder aceita
-  apenas filtro LZMA2 (sem Delta/BCJ internos do xz; os filtros do projeto são
-  aplicados pelo core); LZMA usa LZMA-alone (não `.lzma` raw sem header);
-  PPMd usa var.I/Ppmd8 com header interno próprio (não é var.H nem stream
-  externo padronizado); ZPAQ é bloco nível 2 `libzpaq` em interpretador
-  (`NOJIT`) e aceita bytes extras após o bloco; Brotli default é nível 6;
+  LZMA2/xz no encode usa 1 bloco LZMA2 puro por chunk com CRC64 (o decoder
+  lê cadeias Delta/BCJ x86 + LZMA2, mas o encoder não emite filtros internos
+  do xz; os filtros do projeto são aplicados pelo core); filtros xz além de
+  Delta/BCJ x86 (ex.: ARM/IA64/SPARC) são rejeitados; LZMA usa LZMA-alone
+  (não `.lzma` raw sem header); PPMd usa var.I/Ppmd8 com header interno
+  próprio (não é var.H nem stream externo padronizado); ZPAQ é bloco nível 2
+  `libzpaq` em interpretador (`NOJIT`); Brotli default é nível 6;
   Python CLI/daemon/GUI ainda não expõem os codecs novos (Onda 5); release
   local `dist/release/v0.2.0/` não regenerada.
 
@@ -530,7 +538,7 @@ benchmarks em `docs/resultados.md` e commit próprio.
 | **0 — Fundação (concluída)** | registro, contrato e oráculos | `gpurar_codec_api.h`, tabela de IDs, `gpurar codecs`, mini-header de payload, harness de referência (zlib/bz2/lzma; oráculos externos opcionais), `THIRD_PARTY_NOTICES.md`, RLE, LZSS, LZRW, LZP, LZW/LZC, Huffman estático, Deflate raw, filtros delta/BCJ/shuffle (range/aritmético e módulo `gpurar_codecs` ficam nas Ondas 2–3) | filtros em GPU (opcional; adiado) | 1–2 semanas (feito) |
 | **1 - LZ rápidos (concluída em CPU/frames + GPU em lote funcional)** | throughput e compatibilidade de frame | LZ4 block/frame + HC (legacy fora), Snappy raw/framing, LZF, FastLZ 1/2, LZAV (vendorizado), LZJB, LZFX (alias LZF), Lizard 10..19 (codewords LZ4); LZO/Faixa B fora; Lizard 20..49 e Density ficam para a Onda 2 | GPU em lote implementada para LZ4/Snappy/LZF/LZFX (funcional; mais lenta que CPU; auto=CPU, --motor cuda força) | 2-4 semanas (feito) |
 | **2 — Modernos + entropia (concluída)** | FSE/tANS, frames e razão média | Zstd 1.5.7 vendorizado (frame RFC 8878, níveis 1..19/0=3), LZFSE/LZVN vendorizados (EOS validado), Density 0.14.2 vendorizado (Chameleon/Cheetah/Lion, 0=Cheetah; verificação de roundtrip + fallback), LZHAM 1.0.1 (domínio público, níveis 1..5/0=3, dicionário 1 MiB, build ANSI single-thread) e Lizard 2.2.0 níveis 20..49 (LIZv1/Huffman vendorizados; 10..19 próprios) | CPU-only nesta rodada (FSE/Zstd/LZFSE em GPU adiados) | 4-8 semanas (feito) |
-| **3 - Alto razão (concluída)** | formatos de referência e modelagem | Brotli 1.1.0 (RFC 7932, níveis 1..11/0=6), LZMA SDK 24.09 em LZMA-alone (1..9/0=6), LZMA2 + container `.xz` próprio (1..9/0=6; CRC64/CRC32/SHA256 na leitura), bzip2 1.0.8 (1..9/0=9), PPMd var.I/Ppmd8 (1..5/0=3; header interno de 3 B) e libzpaq 7.15/ZPAQ nível 2 (1..5/0=3; interpretador NOJIT); todos vendorizados em `native/third_party/` (domínio público/MIT/BSD/Unlicense) | CPU-only nesta rodada | 6-12 semanas (feito) |
+| **3 - Alto razão (concluída)** | formatos de referência e modelagem | Brotli 1.1.0 (RFC 7932, níveis 1..11/0=6), LZMA SDK 24.09 em LZMA-alone (1..9/0=6), LZMA2 + container `.xz` próprio (1..9/0=6; CRC64/CRC32/SHA256 na leitura, multi-bloco e filtros Delta/BCJ x86 internos no decoder), bzip2 1.0.8 (1..9/0=9), PPMd var.I/Ppmd8 (1..5/0=3; header interno de 3 B) e libzpaq 7.15/ZPAQ nível 2 (1..5/0=3; interpretador NOJIT; blocos concatenados, rejeita lixo/bytes extras); todos vendorizados em `native/third_party/` (domínio público/MIT/BSD/Unlicense) | CPU-only nesta rodada | 6-12 semanas (feito) |
 | **4 — Legado e contêineres** | interoperabilidade histórica | `.Z` (LZW), LZH/LHA, `tar` + codecs, gzip/bzip2/xz/zst/br/lz4/lzfse/lzma standalone, `--formato auto`; leitura opcional de ZIP bzip2/LZMA/Zstd, CAB (MSZIP; LZX se aprovado), MS-XCA (XPRESS/LZNT1/LZX read-only), 7z (LZMA/LZMA2/BCJ/Delta); LZX/MS-XCA só após revisão legal | filtros e descompressão em lote quando simples | 4–8 semanas |
 | **5 — Produto e hardening** | exposição e garantia de qualidade | CLI Rust/Python/daemon/GUI com seletor de codec e perfis “rápido/equilibrado/máximo”, progresso/cancelamento/limites em todos, benchmarks comparativos com referências, fuzz/ASan por decoder, avisos de licença, empacotamento wheel/portátil/release, CI (CPU + CUDA self-hosted) | política `--motor auto` por codec | 3–5 semanas (contínua) |
 

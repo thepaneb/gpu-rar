@@ -675,21 +675,31 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   libzpaq; 1..5/0=3), todos `gpu=0` (CPU-only), com filtros/API C preservados.
   Robustez: Brotli streaming rejeita truncado/extra; bzip2 streaming valida
   `BZ_STREAM_END`/`avail_in==0`/sentinela; LZMA valida props/dict (<=64 MiB)/
-  tamanho/consumo; xz valida CRC/padding/index/footer/checks/tamanho; PPMd
+  tamanho/consumo; xz valida CRC/padding/index/footer/checks/tamanho, aceita
+  multi-bloco e filtros internos Delta/BCJ x86 (com start offset) antes do
+  LZMA2 via `Bra.c`/`Bra86.c`/`Delta.c`/`XzCrc64..`, rejeitando outros; PPMd
   valida header/fim/consumo/memória (<=64 MiB); ZPAQ captura `error()` como
-  exceção, limita memória declarada (512 MiB), valida tamanho e SHA1 (mas
-  `libzpaq` ignora bytes extras após o bloco). Testes: roundtrip/formato em
-  todas as amostras, níveis/rejeições, filtros, `max_out`, 11 truncamentos por
-  codec, corrupções (LZMA/brotli/bzip2/PPMd/ZPAQ/xz), byte extra rejeitado
-  exceto ZPAQ, interop nos dois sentidos com `lzma`/`bz2` da stdlib (xz com
-  checks None/CRC32/CRC64/SHA256) e `brotli` opcional (localmente presente),
-  CLI `.gpurar`/`codec`/JSON/progresso/erros; `fuzz_target.cpp` ampliado para
-  26 codecs (Ondas 0+1+2+3) e rodado com ASan ok. Benchmark (mesmo dataset
-  4 MiB misto, CLI, CPU, chunk 1 MiB, mediana de 7; `docs/resultados.md`):
-  brotli nv6 140,5/144,4 (razao 13,60x); brotli nv11 6,5/145,3 (razao 13,60x); lzma nv6 38,0/115,5 (razao 13,38x); lzma2 nv6 38,1/147,8 (razao 13,53x); bzip2 nv9 6,7/79,3 (razao 13,25x); ppmd nv3 37,7/34,0 (razao 13,11x); zpaq nv3 17,0/13,9 (razao 13,50x). Limitações: CPU-only; xz com 1 filtro LZMA2 por chunk (sem
-  Delta/BCJ internos do xz); PPMd var.I com header próprio; ZPAQ em
-  interpretador `NOJIT` e aceita bytes extras após o bloco; Python CLI/daemon/
-  GUI ainda não expõem os codecs novos (Onda 5); release local não regenerada.
+  exceção, limita memória declarada (512 MiB), valida tamanho/SHA1 e a
+  assinatura de 13 B de cada bloco (Reader próprio + posição lógica),
+  rejeitando lixo/bytes extras e aceitando blocos concatenados. Testes:
+  roundtrip/formato em todas as amostras, níveis/rejeições, filtros, `max_out`,
+  11 truncamentos por codec, corrupções (LZMA/brotli/bzip2/PPMd/ZPAQ/xz), byte
+  extra rejeitado nos 6 codecs (inclusive ZPAQ e streams das referências),
+  xz multi-bloco e filtros Delta/BCJ x86 (+start offset 16) e rejeição de ARM,
+  ZPAQ multi-bloco (inclusive corpo >64 KiB), interop nos dois sentidos em todas as amostras com
+  `lzma`/`bz2` da stdlib (xz com checks None/CRC32/CRC64/SHA256) e `brotli`
+  opcional (localmente presente), CLI `.gpurar`/`codec`/JSON/progresso/erros;
+  `fuzz_target.cpp` ampliado para 26 codecs (Ondas 0+1+2+3) e rodado com ASan
+  ok. Benchmark (mesmo dataset 4 MiB misto, CLI, CPU, chunk 1 MiB, mediana de
+  7; `docs/resultados.md`): brotli nv6 140,5/144,4 (razao 13,60x); brotli nv11
+  6,5/145,3 (razao 13,60x); lzma nv6 38,0/115,5 (razao 13,38x); lzma2 nv6
+  38,1/147,8 (razao 13,53x); bzip2 nv9 6,7/79,3 (razao 13,25x); ppmd nv3
+  37,7/34,0 (razao 13,11x); zpaq nv3 17,0/13,9 (razao 13,50x). Limitações:
+  CPU-only; xz encoder emite 1 bloco LZMA2 puro por chunk com CRC64 (decoder
+  lê Delta/BCJ x86, encoder não emite filtros internos do xz; filtros do
+  projeto vêm do core); PPMd var.I com header próprio; ZPAQ em interpretador
+  `NOJIT`; Python CLI/daemon/GUI ainda não expõem os codecs novos (Onda 5);
+  release local não regenerada.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

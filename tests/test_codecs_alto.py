@@ -59,6 +59,59 @@ def campo(b: bytes) -> str:
     return b.split(b"\x00", 1)[0].decode("utf-8", "replace")
 
 
+def vli_enc(n: int) -> bytes:
+    out = bytearray()
+    while n >= 0x80:
+        out.append((n & 0x7F) | 0x80)
+        n >>= 7
+    out.append(n)
+    return bytes(out)
+
+
+def vli_dec(buf: bytes, pos: int) -> tuple[int, int]:
+    val = 0
+    shift = 0
+    while True:
+        b = buf[pos]
+        pos += 1
+        val |= (b & 0x7F) << shift
+        if not (b & 0x80):
+            return val, pos
+        shift += 7
+
+
+def xz_multiblock(parts: list[bytes], check: int) -> bytes:
+    """Monta um stream .xz valido com um bloco por parte (para testar o
+    parser de multiplos blocos/indice do decoder)."""
+    import zlib
+    streams = [lzma.compress(p, format=lzma.FORMAT_XZ, check=check) for p in parts]
+    blocks = []
+    recs = []
+    for s in streams:
+        idx_size = (int.from_bytes(s[-8:-4], "little") + 1) * 4
+        idx_start = len(s) - 12 - idx_size
+        blocks.append(s[12:idx_start])
+        idx = s[idx_start:len(s) - 12]
+        pos = 2  # indicador 0 + contagem 1 (streams de 1 bloco)
+        unpad, pos = vli_dec(idx, pos)
+        unpack, pos = vli_dec(idx, pos)
+        recs.append((unpad, unpack))
+    hdr = streams[0][:12]
+    idx = bytearray([0]) + vli_enc(len(recs))
+    for unpad, unpack in recs:
+        idx += vli_enc(unpad) + vli_enc(unpack)
+    while len(idx) % 4:
+        idx.append(0)
+    idx += zlib.crc32(idx).to_bytes(4, "little")
+    backward = (len(idx) // 4) - 1
+    fields = backward.to_bytes(4, "little") + bytes([0, check & 0x0F])
+    footer = zlib.crc32(fields).to_bytes(4, "little") + fields + b"YZ"
+    out = hdr + b"".join(blocks) + bytes(idx) + footer
+    if lzma.decompress(out) != b"".join(parts):
+        raise ValueError("multi-bloco xz invalido")
+    return out
+
+
 def main() -> int:
     falhas = 0
 
@@ -230,16 +283,17 @@ def main() -> int:
                 else:
                     ok = ok and dec_ref(cid, body, data)
             checa(ok, f"{nome}/{rotulo}: roundtrip + formato/referencia ({len(data)} B -> {len(body)} B)")
-            if cid in (18, 19, 20, 21) and rotulo == "texto":
+            if cid in (18, 19, 20, 21):
                 if cid == 18 and _brotli is None:
-                    print("  OK  brotli: pacote Python ausente; cross-check reverso pulado")
+                    if rotulo == "texto":
+                        print("  OK  brotli: pacote Python ausente; cross-check reverso pulado")
                 else:
                     refb = enc_ref(cid, data)
                     try:
                         ok_ref = decomp(cid, mini(cid, len(data)) + refb, len(data)) == data
                     except Exception:  # noqa: BLE001
                         ok_ref = False
-                    checa(ok_ref, f"{nome}: core le stream gerado pela referencia Python")
+                    checa(ok_ref, f"{nome}/{rotulo}: core le stream gerado pela referencia Python")
             if data:
                 try:
                     decomp(cid, payload, len(data) - 1)
@@ -324,6 +378,73 @@ def main() -> int:
             pass
     checa(todos and len(body_xz) > 12, f"xz: {len(cortes_xz)} corrupcoes rejeitadas")
 
+    # xz multi-bloco (varios blocos + registros no indice)
+    print("[LZMA2/xz: multiplos blocos e indice]")
+    partes_xz = [texto[:len(texto) // 2], texto[len(texto) // 2:], b"terceiro bloco xz!"]
+    total_partes = sum(len(x) for x in partes_xz)
+    for chk in (lzma.CHECK_NONE, lzma.CHECK_CRC32, lzma.CHECK_CRC64):
+        try:
+            mb = xz_multiblock(partes_xz, chk)
+            ok = decomp(20, mini(20, total_partes) + mb, total_partes) == b"".join(partes_xz)
+        except Exception:  # noqa: BLE001
+            ok = False
+        checa(ok, f"xz multi-bloco: {len(partes_xz)} blocos, check {chk}")
+
+    # xz com filtros internos Delta e BCJ x86 (cadeia antes do LZMA2)
+    print("[LZMA2/xz: filtros internos Delta e BCJ x86]")
+    for rotulo_xf, dado_xf, filtros_xf in (
+        ("delta4", texto, [{"id": lzma.FILTER_DELTA, "dist": 4},
+                           {"id": lzma.FILTER_LZMA2, "preset": 6}]),
+        ("x86", dados_bcj, [{"id": lzma.FILTER_X86},
+                            {"id": lzma.FILTER_LZMA2, "preset": 6}]),
+        ("x86+start16", dados_bcj, [{"id": lzma.FILTER_X86, "start_offset": 16},
+                                    {"id": lzma.FILTER_LZMA2, "preset": 6}]),
+        ("delta2+x86", dados_bcj, [{"id": lzma.FILTER_DELTA, "dist": 2},
+                                   {"id": lzma.FILTER_X86},
+                                   {"id": lzma.FILTER_LZMA2, "preset": 6}]),
+    ):
+        body_xf = lzma.compress(dado_xf, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC64,
+                                filters=filtros_xf)
+        try:
+            ok_xf = decomp(20, mini(20, len(dado_xf)) + body_xf, len(dado_xf)) == dado_xf
+        except Exception:  # noqa: BLE001
+            ok_xf = False
+        checa(ok_xf, f"xz/filtro interno {rotulo_xf}: stream Python -> core")
+    filtro_arm = getattr(lzma, "FILTER_ARM", None)
+    if filtro_arm is not None:
+        body_arm = lzma.compress(texto, format=lzma.FORMAT_XZ, check=lzma.CHECK_CRC32,
+                                 filters=[{"id": filtro_arm}, {"id": lzma.FILTER_LZMA2, "preset": 6}])
+        p = ctypes.c_void_p()
+        n = ctypes.c_uint64(0)
+        rc = lib.gpurar_core_codec_descomprimir(
+            20, mini(20, len(texto)) + body_arm, 16 + len(body_arm), len(texto),
+            None, None, ctypes.byref(p), ctypes.byref(n),
+        )
+        if rc == 0:
+            lib.gpurar_core_free(p)
+        checa(rc != 0, "xz: filtro interno nao suportado (ARM) rejeitado")
+
+    # ZPAQ multi-bloco (blocos validos concatenados)
+    pa = comp(23, texto[:len(texto) // 2])
+    pb = comp(23, texto[len(texto) // 2:])
+    body_multi = pa[16:] + pb[16:]
+    try:
+        ok = decomp(23, mini(23, len(texto)) + body_multi, len(texto)) == texto
+    except Exception:  # noqa: BLE001
+        ok = False
+    checa(ok, "zpaq multi-bloco: 2 blocos validos concatenados")
+    # dois blocos cujo corpo combinado passa de 64 KiB (buffer interno do decoder)
+    r70 = random.Random(70).randbytes(70000)
+    qa = comp(23, r70[:35000], 1)
+    qb = comp(23, r70[35000:], 1)
+    body_q = qa[16:] + qb[16:]
+    try:
+        ok = decomp(23, mini(23, len(r70)) + body_q, len(r70)) == r70
+    except Exception:  # noqa: BLE001
+        ok = False
+    checa(ok and len(body_q) > 65536,
+          f"zpaq multi-bloco grande: 2 blocos, corpo {len(body_q)} B (> 64 KiB)")
+
     # corrupcoes estruturais extras
     print("[corrupcoes estruturais]")
     for rotulo, cid, payload in (
@@ -334,6 +455,7 @@ def main() -> int:
         ("ppmd versao invalida", 22, mini(22, len(texto)) + b"\x02\x08\x10\x00"),
         ("ppmd ordem invalida", 22, mini(22, len(texto)) + b"\x01\x01\x10\x00"),
         ("zpaq lixo", 23, mini(23, len(texto)) + b"nao e zpaq"),
+        ("zpaq prefixo lixo", 23, mini(23, len(texto)) + b"lixo" + comp(23, texto)[16:]),
     ):
         p = ctypes.c_void_p()
         n = ctypes.c_uint64(0)
@@ -345,9 +467,8 @@ def main() -> int:
             lib.gpurar_core_free(p)
         checa(rc != 0, f"corrupcao rejeitada: {rotulo}")
 
-    # byte extra (Brotli/LZMA/LZMA2/bzip2/PPMd rejeitam; ZPAQ/libzpaq ignora
-    # bytes apos o bloco - limitacao documentada)
-    for cid in (18, 19, 20, 21, 22):
+    # byte extra rejeitado em todos os 6 codecs (ZPAQ valida tag do proximo bloco)
+    for cid in (18, 19, 20, 21, 22, 23):
         pl = comp(cid, texto, 0)
         p = ctypes.c_void_p()
         n = ctypes.c_uint64(0)
@@ -358,6 +479,20 @@ def main() -> int:
         if rc == 0:
             lib.gpurar_core_free(p)
         checa(rc != 0, f"{nomes[cid]}: byte extra rejeitado")
+    # e byte extra em streams gerados pelas referencias Python
+    for cid in (18, 19, 20, 21):
+        if cid == 18 and _brotli is None:
+            continue
+        payload = mini(cid, len(texto)) + enc_ref(cid, texto) + b"\x00"
+        p = ctypes.c_void_p()
+        n = ctypes.c_uint64(0)
+        rc = lib.gpurar_core_codec_descomprimir(
+            cid, payload, len(payload), len(texto), None, None,
+            ctypes.byref(p), ctypes.byref(n),
+        )
+        if rc == 0:
+            lib.gpurar_core_free(p)
+        checa(rc != 0, f"{nomes[cid]}: byte extra em stream da referencia rejeitado")
 
     print("[CLI Rust: .gpurar com Brotli/LZMA/LZMA2/bzip2/PPMd/ZPAQ]")
     rc, out, _err = rodar(["codecs", "--json"])

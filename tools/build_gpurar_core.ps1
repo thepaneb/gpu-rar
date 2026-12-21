@@ -84,7 +84,8 @@ $vendor = @(
     "third_party\lzma\CpuArch.c"
     "third_party\lzma\XzCrc64.c", "third_party\lzma\XzCrc64Opt.c"
     "third_party\lzma\Sha256.c"
-    "third_party\lzma\Sha256Opt.c"
+    "third_party\lzma\Sha256Opt.c", "third_party\lzma\Bra.c",
+    "third_party\lzma\Bra86.c", "third_party\lzma\Delta.c"
 )
 
 # Fontes C++ vendorizados do LZHAM (dominio publico; ver THIRD_PARTY_NOTICES.md).

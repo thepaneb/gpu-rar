@@ -50,6 +50,8 @@
 #include "third_party/lzma/7zCrc.h"
 #include "third_party/lzma/XzCrc64.h"
 #include "third_party/lzma/Sha256.h"
+#include "third_party/lzma/Delta.h"
+#include "third_party/lzma/Bra.h"
 #include "third_party/zpaq/libzpaq.h"
 
 namespace libzpaq {
