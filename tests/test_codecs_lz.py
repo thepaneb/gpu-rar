@@ -1519,6 +1519,57 @@ def main() -> int:
                     checa(ok_ref and rc2 == 0 and motor_d == "gpu" and out_gpu == dados,
                           f"CUDA API {nome}: lote chunk={chunk_gpu} (motor {motor_c}/{motor_d}, {len(blob)} B)")
 
+                # filtros fundidos no dispositivo (compressao e descompressao)
+                for cid, nome in ((3, "lz4"), (4, "snappy"), (5, "lzf"), (9, "lzfx")):
+                    for f, fname in ((1, "delta"), (2, "bcj"), (3, "shuffle")):
+                        p = ctypes.c_void_p()
+                        ln = ctypes.c_uint64(0)
+                        rc = cudalib.gpurar_cuda_gpurar_compress_ex_progresso(
+                            dados, len(dados), chunk_gpu, cid, 0, f, None, None,
+                            ctypes.byref(p), ctypes.byref(ln),
+                        )
+                        blob = ctypes.string_at(p, ln.value) if rc == 0 else b""
+                        if rc == 0:
+                            cudalib.gpurar_cuda_free(p)
+                        okf = rc == 0 and cuda_motor() == "gpu"
+                        if okf:
+                            try:
+                                alg_hdr, chunks = ler_chunks_gpurar(blob)
+                                pos = 0
+                                for algc, payload, clen in chunks:
+                                    esperado = dados[pos:pos + clen]
+                                    pos += clen
+                                    if algc == 0:
+                                        okf = okf and payload == esperado
+                                        continue
+                                    hdr = struct.unpack("<8BQ", payload[:16])
+                                    body = payload[16:]
+                                    if hdr[1] == 3:
+                                        dec_body = lz4_block_dec(body, clen)
+                                    elif hdr[1] == 4:
+                                        dec_body = snappy_dec(body, clen)
+                                    else:
+                                        dec_body = lzf_dec(body, clen)
+                                    okf = (okf and alg_hdr == cid and hdr[1] == cid and
+                                           hdr[3] == f and
+                                           filtro_enc(f, esperado) == dec_body and
+                                           filtro_dec(f, dec_body) == esperado)
+                                okf = okf and pos == len(dados)
+                            except Exception as e:  # noqa: BLE001
+                                okf = False
+                                print(f"    GPU {nome}/{fname} parse/ref: {e!r}")
+                        q = ctypes.c_void_p()
+                        qn = ctypes.c_uint64(0)
+                        rc2 = cudalib.gpurar_cuda_gpurar_decompress_limit_progresso(
+                            blob if blob else b"\x00", len(blob), len(dados), None, None,
+                            ctypes.byref(q), ctypes.byref(qn),
+                        ) if rc == 0 else 1
+                        out_gpu = ctypes.string_at(q, qn.value) if rc2 == 0 else b""
+                        if rc2 == 0:
+                            cudalib.gpurar_cuda_free(q)
+                        checa(okf and rc2 == 0 and cuda_motor() == "gpu" and out_gpu == dados,
+                              f"CUDA {nome} + filtro {fname} fundido no lote")
+
                 # CLI: compress/decompress com --motor cuda (lote) e fallback CPU
                 for cid, nome in ((3, "lz4"), (4, "snappy"), (5, "lzf"), (9, "lzfx")):
                     g = d / f"{nome}_cuda.gpurar"

@@ -55,6 +55,11 @@ int gpurar_lz77_greedy(const uint8_t* in, uint32_t n, int32_t min_len, int32_t m
                        int32_t janela, int32_t cadeia, int32_t lazy, int32_t max_lazy,
                        int32_t too_far, int32_t* out_starts, int32_t* out_lens,
                        int32_t* out_dists, int64_t* out_count);
+int gpurar_lz77_greedy_dev(const uint8_t* d_in, uint32_t n, int32_t min_len,
+                           int32_t max_len, int32_t janela, int32_t cadeia,
+                           int32_t lazy, int32_t max_lazy, int32_t too_far,
+                           int32_t* out_starts, int32_t* out_lens,
+                           int32_t* out_dists, int64_t* out_count);
 int gpurar_lz77_pareto(const uint8_t* in, uint32_t n, int32_t min_len, int32_t max_len,
                        int32_t janela, int32_t cadeia, int32_t too_far, int32_t* out_off,
                        uint32_t* out_pairs, uint32_t cap_pairs, int64_t* out_total,
@@ -2104,6 +2109,26 @@ bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_si
     }
     size_t nch = (n + chunk_size - 1) / chunk_size;
     bodies.assign(nch, {});
+    if (!le_alloc(reinterpret_cast<void**>(&g_le.in), g_le.cap_in, n)) return false;
+    if (cudaMemcpy(g_le.in, in, n, cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    const uint8_t* src_dev = g_le.in;
+    std::vector<uint8_t> filt_host;
+    const uint8_t* body_src = in;
+    if (filtro != 0) {
+        if (n > 0x7FFFFFFFull) return false;
+        if (!le_alloc(reinterpret_cast<void**>(&g_le.filt), g_le.cap_filt, n)) return false;
+        if (!filtro_aplicar_chunks_dev(filtro, g_le.in, g_le.filt, n, chunk_size)) return false;
+        src_dev = g_le.filt;
+        filt_host.resize(n);
+        if (cudaMemcpy(filt_host.data(), g_le.filt, n, cudaMemcpyDeviceToHost) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        body_src = filt_host.data();
+    }
     std::vector<int32_t> starts, lens, dists;
     size_t cap_vet = 0;
     cudaGetLastError();
@@ -2121,22 +2146,23 @@ bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_si
             cap_vet = len;
         }
         int64_t nm = 0;
-        int rc = gpurar_lz77_greedy(in + off, (uint32_t)len, min_len, max_len, janela, cadeia,
-                                    0, 0, 0, starts.data(), lens.data(), dists.data(), &nm);
+        int rc = gpurar_lz77_greedy_dev(src_dev + off, (uint32_t)len, min_len, max_len,
+                                        janela, cadeia, 0, 0, 0, starts.data(), lens.data(),
+                                        dists.data(), &nm);
         if (rc != 0) return false;
         if (nm < 0 || (uint64_t)nm > (uint64_t)len) return false;
         if (alg == 3)
-            bodies[ci] = codec_lz4_body_from_matches(in + off, len, starts.data(), lens.data(),
-                                                     dists.data(), nm);
+            bodies[ci] = codec_lz4_body_from_matches(body_src + off, len, starts.data(),
+                                                     lens.data(), dists.data(), nm);
         else if (alg == 4)
-            bodies[ci] = codec_snappy_body_from_matches(in + off, len, starts.data(),
+            bodies[ci] = codec_snappy_body_from_matches(body_src + off, len, starts.data(),
                                                         lens.data(), dists.data(), nm);
         else if (alg == 25)
-            bodies[ci] = codec_lzvn_body_from_matches(in + off, len, starts.data(), lens.data(),
-                                                      dists.data(), nm);
+            bodies[ci] = codec_lzvn_body_from_matches(body_src + off, len, starts.data(),
+                                                      lens.data(), dists.data(), nm);
         else
-            bodies[ci] = codec_lzf_body_from_matches(in + off, len, starts.data(), lens.data(),
-                                                     dists.data(), nm);
+            bodies[ci] = codec_lzf_body_from_matches(body_src + off, len, starts.data(),
+                                                     lens.data(), dists.data(), nm);
     }
     g_ultimo_gpu = true;
     return true;

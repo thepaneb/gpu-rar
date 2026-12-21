@@ -817,21 +817,9 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
     // host; em qualquer falha/ausencia de device cai no loop CPU abaixo.
     if (n > 0 && (alg == 3 || alg == 4 || alg == 5 || alg == 9 || alg == 25)) {
         uint64_t nch = (uint64_t)((n + chunk_size - 1) / chunk_size);
-        // LZVN <=64 KiB: filtro aplicado no dispositivo dentro do kernel de
-        // encoding (sem filt_buf/H2D-D2H extra). Demais caminhos ainda usam o
-        // filtro CPU sobre a entrada antes do matcher host/GPU.
-        bool filtro_gpu_lote = (alg == 25 && chunk_size <= 65536);
-        std::vector<uint8_t> filt_buf;
-        const uint8_t* src = in;
-        if (filtro != 0 && !filtro_gpu_lote) {
-            filt_buf.resize(n);
-            for (uint64_t ci = 0; ci < nch; ++ci) {
-                size_t off = (size_t)(ci * chunk_size);
-                size_t clen = std::min(chunk_size, n - off);
-                codec_aplicar_filtro(filtro, in + off, filt_buf.data() + off, clen);
-            }
-            src = filt_buf.data();
-        }
+        // Todos os caminhos LZ em lote fundem o filtro no dispositivo
+        // (aplicado por chunk na GPU; entrada original segue para o CRC).
+        (void)0;
         std::vector<uint64_t> clens((size_t)nch);
         for (uint64_t ci = 0; ci < nch; ++ci) {
             size_t off = (size_t)(ci * chunk_size);
@@ -847,8 +835,8 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
         std::vector<std::vector<uint8_t>> bodies;
         bool ok = false;
         try {
-            ok = gpurar_gpu::compress_batch_lz_gpu(alg, src, n, chunk_size, nivel,
-                                                   filtro_gpu_lote ? filtro : 0, bodies);
+            ok = gpurar_gpu::compress_batch_lz_gpu(alg, in, n, chunk_size, nivel,
+                                                   filtro, bodies);
         } catch (...) {
             ok = false;
         }

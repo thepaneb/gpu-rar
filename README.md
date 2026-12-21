@@ -816,6 +816,25 @@ cai no CPU com >~12,5% de E8/E9; em 1 MiB com o dataset filtrado a
 descompressao GPU ficou atras do CPU por custo do parser/pointer jumping;
 SHA-256 permanece CPU.
 
+**Onda CUDA moderna 4 - fusao de filtro na compressao LZ4/Snappy/LZF/LZFX e
+LZVN >64 KiB (concluida em 2026-12-21)**: `gpurar_compress_cpp` agora passa a
+entrada original + `filtro` ao lote CUDA (sem `filt_buf` host) para todos os
+codecs LZ; `filtro_aplicar_chunks_dev` filtra por chunk no dispositivo,
+`gpurar_lz77_greedy_dev` (novo export de `lz77_native.cu`) roda o pipeline
+LZ77+CUB sobre o buffer de dispositivo sem copiar cada chunk e o conversor
+de matches usa uma copia D2H unica dos bytes filtrados (ou nenhuma no LZVN
+<=64 KiB, que codifica direto no dispositivo). Testes novos em
+`test_codecs_lz.py` (12 casos LZ4/Snappy/LZF/LZFX x delta/BCJ/shuffle,
+validados contra decoders Python e `filtro_enc/dec`). Medido em 4 MiB com
+chamadas E8/E9, chunks 32 KiB (CPU x GPU, MiB/s): lz4 delta 195,9 x 32,8 /
+BCJ 211,7 x 41,0 / shuffle 206,5 x 30,4; snappy 317,6 x 39,3 / 266,2 x 40,4 /
+254,7 x 30,3; lzf 202,0 x 32,6 / 155,9 x 33,0 / 166,1 x 25,8; lzfx 202,5 x
+36,1 / 164,2 x 36,2 / 179,4 x 27,3; lzvn <=64 KiB 91,3 x 346,8 / 77,2 x
+300,1 / 70,1 x 259,5. Limitacoes: LZ4/Snappy/LZF/LZFX continuam dominados
+pelo matcher LZ77+CUB por chunk (GPU ~5-8x mais lenta em 32 KiB; auto segue
+CPU) e ainda ha uma copia D2H unica do buffer filtrado para montar
+literais/stream no host nesses quatro codecs e no LZVN >64 KiB.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |

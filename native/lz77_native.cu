@@ -295,30 +295,32 @@ static int preparar_tmp(size_t precisa) {
     return 0;
 }
 
-extern "C" {
-
-GPURAR_EXPORT int gpurar_lz77_greedy(const uint8_t* in, uint32_t n, int32_t min_len,
-                                     int32_t max_len, int32_t janela, int32_t cadeia,
-                                     int32_t lazy, int32_t max_lazy, int32_t too_far,
-                                     int32_t* out_starts, int32_t* out_lens,
-                                     int32_t* out_dists, int64_t* out_count) {
+static int lz77_greedy_impl(const uint8_t* in, const uint8_t* dev_in, uint32_t n,
+                            int32_t min_len, int32_t max_len, int32_t janela,
+                            int32_t cadeia, int32_t lazy, int32_t max_lazy, int32_t too_far,
+                            int32_t* out_starts, int32_t* out_lens, int32_t* out_dists,
+                            int64_t* out_count) {
     if (!out_count) return 1;
     *out_count = 0;
-    if (!in || n == 0 || min_len < 1) return 0;
+    if ((!in && !dev_in) || n == 0 || min_len < 1) return 0;
     int m = (int)n - min_len + 1;
     if (m < 2) return 0;
     int C = cadeia < 1 ? 1 : cadeia;
     int bloco = 256;
 
-    if (crescer((void**)&g.in, &g.in_cap, n)) return 1;
     if (crescer((void**)&g.keysA, &g.keys_cap, (size_t)m * sizeof(uint64_t))) return 1;
     if (crescer((void**)&g.keysB, &g.keysB_cap, (size_t)m * sizeof(uint64_t))) return 1;
     if (preparar((size_t)m)) return 1;
 
-    CUDA_OK(cudaMemcpy(g.in, in, n, cudaMemcpyHostToDevice));
+    const uint8_t* src_dev = dev_in;
+    if (!src_dev) {
+        if (crescer((void**)&g.in, &g.in_cap, n)) return 1;
+        CUDA_OK(cudaMemcpy(g.in, in, n, cudaMemcpyHostToDevice));
+        src_dev = g.in;
+    }
 
     int grid = (m + bloco - 1) / bloco;
-    k_hash_keys<<<grid, bloco>>>(g.in, m, min_len, g.keysA);
+    k_hash_keys<<<grid, bloco>>>(src_dev, m, min_len, g.keysA);
     CUDA_OK(cudaGetLastError());
 
     // sort das chaves u64 (hash<<32 | pos) via CUB
@@ -329,7 +331,7 @@ GPURAR_EXPORT int gpurar_lz77_greedy(const uint8_t* in, uint32_t n, int32_t min_
 
     k_rank<<<grid, bloco>>>(g.keysB, m, g.rank);
     CUDA_OK(cudaGetLastError());
-    k_cands<<<grid, bloco>>>(g.keysB, g.rank, g.in, (int)n, m, min_len, max_len, janela,
+    k_cands<<<grid, bloco>>>(g.keysB, g.rank, src_dev, (int)n, m, min_len, max_len, janela,
                              C, too_far, g.cand, g.clen);
     CUDA_OK(cudaGetLastError());
     k_elig<<<grid, bloco>>>(g.clen, m, min_len, lazy, max_lazy, g.endv, g.sc);
@@ -386,6 +388,26 @@ GPURAR_EXPORT int gpurar_lz77_greedy(const uint8_t* in, uint32_t n, int32_t min_
     CUDA_OK(cudaMemcpy(out_dists, g.od, (size_t)chain_len * sizeof(int), cudaMemcpyDeviceToHost));
     *out_count = chain_len;
     return 0;
+}
+
+extern "C" {
+
+GPURAR_EXPORT int gpurar_lz77_greedy(const uint8_t* in, uint32_t n, int32_t min_len,
+                                     int32_t max_len, int32_t janela, int32_t cadeia,
+                                     int32_t lazy, int32_t max_lazy, int32_t too_far,
+                                     int32_t* out_starts, int32_t* out_lens,
+                                     int32_t* out_dists, int64_t* out_count) {
+    return lz77_greedy_impl(in, nullptr, n, min_len, max_len, janela, cadeia, lazy,
+                            max_lazy, too_far, out_starts, out_lens, out_dists, out_count);
+}
+
+GPURAR_EXPORT int gpurar_lz77_greedy_dev(const uint8_t* d_in, uint32_t n, int32_t min_len,
+                                         int32_t max_len, int32_t janela, int32_t cadeia,
+                                         int32_t lazy, int32_t max_lazy, int32_t too_far,
+                                         int32_t* out_starts, int32_t* out_lens,
+                                         int32_t* out_dists, int64_t* out_count) {
+    return lz77_greedy_impl(nullptr, d_in, n, min_len, max_len, janela, cadeia, lazy,
+                            max_lazy, too_far, out_starts, out_lens, out_dists, out_count);
 }
 
 GPURAR_EXPORT int gpurar_lz77_pareto(const uint8_t* in, uint32_t n,

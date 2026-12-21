@@ -2315,3 +2315,59 @@ Dataset com chamadas E8/E9 (`bench_lzvn_filtros.py`), chunks de 32 KiB:
   no fallback CPU; chunks >64 KiB no LZVN não têm filtro fundido na
   compressão (mas CRC32/CRC64 e reversão de filtro na descompressão são
   GPU); SHA-256 permanece CPU.
+
+## Fase 6 - Onda CUDA moderna 4 (fusão de filtro na compressão de todos os codecs LZ em lote)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **Fusão de filtro estendida a LZ4 (3), Snappy (4), LZF (5), LZFX (9) e
+  LZVN >64 KiB**: `gpurar_compress_cpp` no caminho GPU passa a entregar a
+  entrada original + `filtro` a `compress_batch_lz_gpu` (sem `filt_buf`
+  host). No dispositivo, `filtro_aplicar_chunks_dev` aplica delta/BCJ/
+  shuffle por chunk sobre a cópia única da entrada; `gpurar_lz77_greedy_dev`
+  (novo export de `lz77_native.cu`, com o pipeline LZ77+CUB aceitando
+  ponteiro de dispositivo em vez de copiar cada chunk) casa direto sobre o
+  buffer filtrado; o conversor de matches usa uma única cópia D2H dos bytes
+  filtrados (para literais) — sem filter CPU/H2D extra por chunk.
+- **LZVN <=64 KiB** continua com o kernel sequencial integralmente no
+  dispositivo (sem cópia intermediária de volta para literais).
+- **Testes**: `tests/test_codecs_lz.py` cobre LZ4/Snappy/LZF/LZFX com
+  delta/BCJ/shuffle fundidos (12 casos: roundtrip GPU, `motor="gpu"` e
+  chunks validados contra decoders Python + `filtro_enc/dec`); os testes de
+  LZVN fundido seguem em `tests/test_codecs_modern.py`.
+
+### Benchmark (4 MiB com chamadas E8/E9, chunks 32 KiB, API C, mediana de 5)
+
+Compressão CPU (core, filtro CPU + codec CPU) x GPU (CUDA, filtro fundido):
+| codec | filtro delta CPU -> GPU (MiB/s) | BCJ CPU -> GPU | shuffle CPU -> GPU |
+|---|---:|---:|---:|
+| lz4 | 195,9 -> 32,8 | 211,7 -> 41,0 | 206,5 -> 30,4 |
+| snappy | 317,6 -> 39,3 | 266,2 -> 40,4 | 254,7 -> 30,3 |
+| lzf | 202,0 -> 32,6 | 155,9 -> 33,0 | 166,1 -> 25,8 |
+| lzfx | 202,5 -> 36,1 | 164,2 -> 36,2 | 179,4 -> 27,3 |
+| lzvn | 91,3 -> 346,8 | 77,2 -> 300,1 | 70,1 -> 259,5 |
+
+Leitura: a fusão foi concluída e validada byte a byte (corpo do codec =
+codec(filtro(chunk))), eliminando o filtro CPU/H2D por chunk no caminho
+CUDA. Em LZVN <=64 KiB o kernel sequencial no dispositivo continua muito
+mais rápido que o CPU; em LZ4/Snappy/LZF/LZFX a compressão GPU segue
+dominada pelo pipeline LZ77+CUB por chunk (já mais lento que o CPU desde a
+Onda 1; chunks de 32 KiB amplificam sorts/scans/launches) — a fusão não
+muda o matcher, apenas remove o custo/transferência do filtro host, então
+esses codecs continuam recomendados em CPU (`--motor auto`).
+
+### Validação
+
+- **18 suítes Python verdes**; novos 12 casos de filtros fundidos em
+  `test_codecs_lz.py` passam; `test_codecs_modern.py` (LZVN fundido +
+  filtros/CRC diretos) e `test_produto.py` (wrapper CUDA, xz/LZMA2 CRC64,
+  `.gpurar` 1 MiB) seguem verdes.
+- Builds: `gpurar_core.dll` 2.283.008 B; `gpurar_cuda.dll` 3.801.600 B.
+- **Limitações**: a lentidão de compressão dos codecs LZ rápidos em GPU
+  permanece (matcher CUB por chunk); em chunk 32 KiB a GPU fica ~5-8x atrás
+  do CPU nesses quatro codecs; para LZ4/Snappy/LZF/LZFX/LZVN>64 KiB ainda
+  há uma cópia D2H única do buffer filtrado para montar literais no host
+  (o stream é montado no host); a fusão total sem cópia D2H só no LZVN
+  <=64 KiB (encoder no dispositivo).

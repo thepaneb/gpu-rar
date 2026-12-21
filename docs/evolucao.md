@@ -829,6 +829,19 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   `test_produto.py`; 18 suítes verdes. Limitações: fusão de filtro na
   compressão só LZVN <=64 KiB; shuffle/misto na descompressão usa kernel
   por job; BCJ cai no CPU com >~12,5% de E8/E9; SHA-256 segue CPU.
+- **Onda CUDA moderna 4 — fusão de filtro na compressão de todos os codecs
+  LZ em lote (concluída em 2026-12-21)**: `gpurar_compress_cpp` entrega
+  entrada original + filtro ao lote CUDA para LZ4/Snappy/LZF/LZFX/LZVN;
+  `filtro_aplicar_chunks_dev` filtra por chunk no dispositivo e
+  `gpurar_lz77_greedy_dev` (lz77_native.cu) casa sobre o buffer de
+  dispositivo sem H2D por chunk; os bytes filtrados voltam em uma única
+  cópia D2H para montar literais/stream (LZVN <=64 KiB codifica direto no
+  dispositivo, sem cópia). Testes novos em `test_codecs_lz.py` (12 casos
+  LZ4/Snappy/LZF/LZFX x delta/BCJ/shuffle com validação por referência
+  Python). Benchmark 4 MiB filtrado chunk 32 KiB (CPU x GPU): esses quatro
+  codecs ficam ~5-8x mais lentos na GPU (matcher LZ77+CUB por chunk domina;
+  fusão removeu o filtro host), enquanto LZVN <=64 KiB fica 3-4x mais rápido
+  (259-347 MiB/s contra 70-91). 18 suítes verdes.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

@@ -464,6 +464,19 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   compressão só LZVN <=64 KiB; em 1 MiB filtrado a descompressão GPU ficou
   atrás do CPU; SHA-256 permanece CPU.
 
+- **Onda CUDA moderna 4 - fusão de filtro na compressão de todos os codecs
+  LZ em lote (concluída em 2026-12-21)**: `gpurar_compress_cpp` passa
+  entrada original + filtro ao lote CUDA também para LZ4/Snappy/LZF/LZFX e
+  LZVN >64 KiB; `filtro_aplicar_chunks_dev` filtra no dispositivo e
+  `gpurar_lz77_greedy_dev` (novo export de `lz77_native.cu`) casa direto do
+  buffer de dispositivo, sem H2D por chunk. Uma cópia D2H única do buffer
+  filtrado alimenta a montagem host de literais/stream (LZVN <=64 KiB não
+  tem cópia intermediária). Testes em `test_codecs_lz.py` (12 casos com
+  delta/BCJ/shuffle contra decoders Python). Benchmark 4 MiB filtrado, 32
+  KiB: lz4 30-41 MiB/s GPU x 196-212 CPU; snappy 30-40 x 255-318; lzf
+  26-33 x 156-202; lzfx 27-36 x 164-203 (matcher LZ77+CUB por chunk domina);
+  lzvn 260-347 x 70-91 (GPU 3-4x mais rápida). 18 suítes verdes.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -816,7 +829,17 @@ SHA-256 permanece CPU por ser sequencial.
 com delta/BCJ em lote e shuffle por job) e CRC32 de todos os chunks em um
 kernel com descritores. 32 KiB GPU passou a ~324 MiB/s compressão e
 461-502 MiB/s descompressão sem filtro (CPU 112/305); com filtros,
-280-372 comp e 332-460 decomp. Próximo passo possível: revisar a entrega
+280-372 comp e 332-460 decomp.
+
+**Onda CUDA moderna 4 (filtro fundido na compressão de todos os codecs LZ)**
+concluída em 2026-12-21: LZ4/Snappy/LZF/LZFX e LZVN >64 KiB passam a filtrar
+por chunk no dispositivo (`filtro_aplicar_chunks_dev`) e casar direto do
+buffer de dispositivo (`gpurar_lz77_greedy_dev`), com uma única cópia D2H
+dos bytes filtrados para montar o stream no host; LZVN <=64 KiB continua
+sem cópia intermediária. Validação nova em `test_codecs_lz.py` (12 casos).
+Em 32 KiB os quatro codecs LZ rápidos seguem limitados pelo matcher
+LZ77+CUB (GPU ~5-8x mais lenta; auto mantém CPU), enquanto LZVN <=64 KiB
+fica 3-4x mais rápido que o CPU. Próximo passo possível: revisar a entrega
 ou avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
