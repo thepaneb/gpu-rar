@@ -1520,8 +1520,8 @@ def main() -> int:
                           f"CUDA API {nome}: lote chunk={chunk_gpu} (motor {motor_c}/{motor_d}, {len(blob)} B)")
 
                 # filtros fundidos no dispositivo (compressao e descompressao)
-                # em 32 KiB (kernel sequencial/1 thread) e 64 KiB (split p/ Snappy/LZF/LZFX;
-                # LZ4 com tabela maior em 1 thread)
+                # em 32 KiB (kernel sequencial/1 thread) e 64 KiB (split em 2
+                # warps; LZ4 usa tabela pre-preenchida + merge no host)
                 for chunk_t in (chunk_gpu, 64 * 1024):
                     for filtro, fname in ((0, "none"), (1, "delta"), (2, "bcj"),
                                           (3, "shuffle")):
@@ -1576,6 +1576,55 @@ def main() -> int:
                                 cudalib.gpurar_cuda_free(q)
                             checa(okf and rc2 == 0 and cuda_motor() == "gpu" and out_gpu == dados,
                                   f"CUDA {nome} chunk {chunk_t // 1024} KiB + filtro {fname}")
+
+                # LZ4 split 64 KiB: tamanhos pequenos/impares e chunks parciais
+                # (metades <13 B, segunda metade vazia, fronteira 32 KiB etc.)
+                for ln_t in (1, 2, 4, 5, 12, 13, 19, 20, 25, 26, 100,
+                             32767, 32768, 32769, 65535, 65536, 65537, 131073):
+                    dint = bytes((i * 37 + (i >> 3)) & 255 for i in range(ln_t))
+                    for filtro_t in (0, 1) if ln_t in (65537, 131073) else (0,):
+                        p = ctypes.c_void_p()
+                        ln = ctypes.c_uint64(0)
+                        rc = cudalib.gpurar_cuda_gpurar_compress_ex_progresso(
+                            dint, len(dint), 64 * 1024, 3, 0, filtro_t, None, None,
+                            ctypes.byref(p), ctypes.byref(ln),
+                        )
+                        blob = ctypes.string_at(p, ln.value) if rc == 0 else b""
+                        if rc == 0:
+                            cudalib.gpurar_cuda_free(p)
+                        ok_e = rc == 0 and cuda_motor() == "gpu"
+                        if ok_e:
+                            try:
+                                alg_hdr, chunks = ler_chunks_gpurar(blob)
+                                pos = 0
+                                for algc, payload, clen in chunks:
+                                    esperado = dint[pos:pos + clen]
+                                    pos += clen
+                                    if algc == 0:
+                                        ok_e = ok_e and payload == esperado
+                                    else:
+                                        hdr = struct.unpack("<8BQ", payload[:16])
+                                        dec_c = lz4_block_dec(payload[16:], clen)
+                                        if filtro_t == 0:
+                                            ok_e = ok_e and alg_hdr == 3 and hdr[1] == 3 and dec_c == esperado
+                                        else:
+                                            ok_e = (ok_e and hdr[3] == filtro_t and
+                                                    filtro_enc(filtro_t, esperado) == dec_c)
+                                ok_e = ok_e and pos == len(dint)
+                            except Exception as e:  # noqa: BLE001
+                                ok_e = False
+                                print(f"    GPU lz4 split edge {ln_t}: {e!r}")
+                        q = ctypes.c_void_p()
+                        qn = ctypes.c_uint64(0)
+                        rc2 = cudalib.gpurar_cuda_gpurar_decompress_limit_progresso(
+                            blob if blob else b"\x00", len(blob), len(dint), None, None,
+                            ctypes.byref(q), ctypes.byref(qn),
+                        ) if rc == 0 else 1
+                        out_gpu = ctypes.string_at(q, qn.value) if rc2 == 0 else b""
+                        if rc2 == 0:
+                            cudalib.gpurar_cuda_free(q)
+                        checa(ok_e and rc2 == 0 and cuda_motor() == "gpu" and out_gpu == dint,
+                              f"CUDA lz4 split 64 KiB borda len={ln_t} filtro={filtro_t}")
 
                 # CLI: compress/decompress com --motor cuda (lote) e fallback CPU
                 for cid, nome in ((3, "lz4"), (4, "snappy"), (5, "lzf"), (9, "lzfx")):

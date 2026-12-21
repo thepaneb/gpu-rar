@@ -873,6 +873,17 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   GPU 1,2-3,2x à frente; em 64 KiB LZF/LZFX/LZVN ~1,5-2x à frente e
   LZ4/Snappy ~1,2-1,5x atrás. Testes de filtros LZVN em 32/64 KiB em
   `test_codecs_modern.py`; 18 suítes verdes.
+- **Onda CUDA moderna 8 — velocidade em 64 KiB (concluída em 2026-12-21)**:
+  LZ4 64 KiB com split em 2 warps, tabela da 2ª metade pré-preenchida em
+  paralelo (`atomicMax` em 4096 buckets) e merge no host (prefixo de A +
+  token combinado + resto de B); Snappy/LZF/LZFX com metades em warps
+  distintos (threads 0 e 32). 64 KiB (CPU -> GPU, MiB/s, delta/BCJ/shuffle):
+  lz4 270->277 / 225->295 / 229->247; snappy 326->282 / 259->281 /
+  277->301; lzf 230->362 / 196->311 / 190->289; lzfx 212->313 / 202->290 /
+  198->291; lzvn 115->191 / 111->186 / 114->181. Streams 64 KiB (none/delta)
+  vs CPU: lz4 -3,6%/-1,6%, snappy 0,0%/+1,7%, lzf/lzfx -0,9%/-2,3%, lzvn
+  +0,1%/+3,1%. 19 casos de borda do LZ4 split em `test_codecs_lz.py`;
+  18 suítes verdes.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

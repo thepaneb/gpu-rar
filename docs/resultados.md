@@ -2560,3 +2560,66 @@ ficam ~1,2-1,5x atras do CPU (1 thread / split). `--motor auto` segue CPU.
   stream Snappy 64 KiB ~1-2% maior; chunks >64 KiB seguem no CUB.
 - **Validacao**: 38 casos de filtros/chunks nos testes de codecs LZ/LZVN;
   **18 suites Python verdes**; build `gpurar_cuda.dll` 3.925.504 B.
+
+## Fase 6 - Onda CUDA moderna 8 (velocidade em 64 KiB: LZ4 split+merge e 2 warps)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **LZ4 em 64 KiB: split em 2 warps + tabela pre-preenchida + merge no host**
+  (`k_encode_lz4_chunks_split` + `lz4_merge_split_host`): a primeira metade
+  e a segunda rodam em warps distintos (threads 0 e 32). Antes de codificar,
+  as 256 threads preenchem em paralelo uma tabela de 4096 buckets com a
+  ultima posicao de cada hash da primeira metade (`atomicMax` em `uint32`);
+  a tabela da segunda metade recebe esse estado, entao matches que cruzam o
+  meio do chunk sao encontrados pelo caminho normal (sem custo de lookup
+  extra por posicao). O host funde os streams LZ4: prefixo de A + token
+  combinado (literal final de A + primeiro literal de B + match de B) +
+  resto de B. Inclui casos de borda (metades <13 B, segunda metade vazia,
+  chunks parciais).
+- **Split de Snappy/LZF/LZFX em warps distintos**: as duas metades agora
+  usam thread 0 e thread 32 (em vez de lanes 0/1 do mesmo warp), evitando
+  divergencia SIMT entre as metades; padding de 32 entradas entre as tabelas.
+- **Testes**: `test_codecs_lz.py` ganhou 19 casos de borda do LZ4 split
+  64 KiB (tamanhos 1..131073, inclusive impares/parciais e com filtro delta).
+
+### Benchmark (4 MiB com E8/E9, API C, MiB/s, CPU -> GPU, delta/BCJ/shuffle)
+
+Chunks de 64 KiB:
+| codec | delta CPU -> GPU | BCJ CPU -> GPU | shuffle CPU -> GPU |
+|---|---:|---:|---:|
+| lz4 | 269,6 -> 276,8 | 224,6 -> 295,2 | 228,7 -> 246,9 |
+| snappy | 326,1 -> 282,2 | 258,7 -> 280,9 | 276,9 -> 300,9 |
+| lzf | 230,2 -> 362,3 | 196,3 -> 311,4 | 190,0 -> 289,0 |
+| lzfx | 211,8 -> 312,7 | 202,1 -> 290,0 | 197,8 -> 291,1 |
+| lzvn | 115,1 -> 190,7 | 110,5 -> 185,7 | 113,7 -> 180,6 |
+
+Chunks de 32 KiB (sem regressao; kernel inalterado):
+| codec | delta CPU -> GPU | BCJ CPU -> GPU | shuffle CPU -> GPU |
+|---|---:|---:|---:|
+| lz4 | 234,6 -> 297,6 | 211,1 -> 294,0 | 200,6 -> 277,9 |
+| snappy | 310,5 -> 287,2 | 267,9 -> 279,5 | 246,3 -> 264,1 |
+| lzf | 207,4 -> 390,1 | 186,3 -> 348,6 | 194,4 -> 296,1 |
+| lzfx | 218,6 -> 357,5 | 190,4 -> 364,4 | 190,8 -> 286,5 |
+| lzvn | 123,0 -> 367,1 | 110,6 -> 368,1 | 103,2 -> 290,3 |
+
+Tamanhos do stream GPU vs CPU (~4 MiB, filtro none / delta):
+| codec | 32 KiB none / delta | 64 KiB none / delta |
+|---|---:|---:|
+| lz4 | -4,4% / -3,2% | -3,6% / -1,6% |
+| snappy | -2,0% / -1,0% | 0,0% / +1,7% |
+| lzf / lzfx | -3,0% / -2,9% | -0,9% / -2,3% |
+| lzvn | +0,1% / +2,9% | +0,1% / +3,1% |
+
+Leitura: em 64 KiB o LZ4 subiu de ~155-187 para **247-295 MiB/s** (mais
+rapido que o CPU em BCJ/shuffle e ~igual em delta) mantendo stream menor
+que o CPU (-3,6% none / -1,6% delta); Snappy 64 KiB ficou em 281-301 MiB/s
+(perto do CPU), LZF/LZFX em 289-362 MiB/s (~1,4-1,7x o CPU) e LZVN em
+181-191 MiB/s (~1,6-1,9x o CPU). Em 32 KiB a GPU segue 1,2-3,6x a frente.
+- **Limitacoes**: LZ4 64 KiB usa 4096 buckets por metade (perda de ~0,5%
+  de razao vs tabela unica de 16384); Snappy 64 KiB segue ~1-2% maior que
+  o CPU em delta; chunks >64 KiB seguem no CUB; `--motor auto` segue CPU.
+- **Validacao**: 19 casos de borda LZ4 split + 32 casos 32/64 KiB x
+  codecs x filtros; **18 suites Python verdes**; build `gpurar_cuda.dll`
+  3.951.616 B.

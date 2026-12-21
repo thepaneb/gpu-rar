@@ -509,6 +509,17 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   LZ4/Snappy ~1,2-1,5x atrás do CPU. Filtros LZVN testados em 32 e 64 KiB
   em `test_codecs_modern.py`; 18 suítes verdes.
 
+- **Onda CUDA moderna 8 - velocidade em 64 KiB (concluída em 2026-12-21)**:
+  LZ4 64 KiB com split em 2 warps + tabela da 2ª metade pré-preenchida em
+  paralelo (`atomicMax` em 4096 buckets) + merge no host; Snappy/LZF/LZFX
+  com metades em warps distintos (threads 0 e 32). 64 KiB (CPU -> GPU,
+  MiB/s, delta/BCJ/shuffle): lz4 270->277 / 225->295 / 229->247; snappy
+  326->282 / 259->281 / 277->301; lzf 230->362 / 196->311 / 190->289;
+  lzfx 212->313 / 202->290 / 198->291; lzvn 115->191 / 111->186 / 114->181.
+  Streams 64 KiB (none/delta) vs CPU: lz4 -3,6%/-1,6%, snappy 0,0%/+1,7%,
+  lzf/lzfx -0,9%/-2,3%, lzvn +0,1%/+3,1%. 19 casos de borda do LZ4 split em
+  `test_codecs_lz.py`; 18 suítes verdes.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -898,8 +909,17 @@ bytes em LZ4/LZVN e LZVN com 16384 buckets em 64 KiB. Streams GPU x CPU
 snappy -2,0%/-1,0% e 0,0%/+1,7%; lzf/lzfx -3,0%/-2,9% e -0,9%/-2,3%;
 lzvn +0,1%/+2,9% e +0,1%/+3,1%. Em 32 KiB GPU 1,2-3,2x à frente; em
 64 KiB LZF/LZFX/LZVN ~1,5-2x à frente e LZ4/Snappy ~1,2-1,5x atrás do
-CPU. Próximo passo possível: revisar a entrega ou avaliar 7z/CAB (Faixa
-B).
+CPU.
+
+**Onda CUDA moderna 8 (velocidade em 64 KiB)** concluída em 2026-12-21:
+LZ4 64 KiB com split em 2 warps, tabela da 2ª metade pré-preenchida em
+paralelo (4096 buckets, `atomicMax`) e merge no host; Snappy/LZF/LZFX com
+metades em warps distintos. 64 KiB (CPU -> GPU, MiB/s, delta/BCJ/shuffle):
+lz4 270->277 / 225->295 / 229->247; snappy 326->282 / 259->281 / 277->301;
+lzf 230->362 / 196->311 / 190->289; lzfx 212->313 / 202->290 / 198->291;
+lzvn 115->191 / 111->186 / 114->181. Streams 64 KiB (none/delta) vs CPU:
+lz4 -3,6%/-1,6%, snappy 0,0%/+1,7%, lzf/lzfx -0,9%/-2,3%, lzvn +0,1%/+3,1%.
+Próximo passo possível: revisar a entrega ou avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

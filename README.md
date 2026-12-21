@@ -878,6 +878,19 @@ LZVN ficam ~1,5-2x a frente e LZ4/Snappy ~1,2-1,5x atras. Testes de
 `test_codecs_modern.py` cobrem filtros LZVN em 32 e 64 KiB. **18 suites
 verdes**.
 
+**Onda CUDA moderna 8 - velocidade em 64 KiB (concluida em 2026-12-21)**:
+LZ4 em 64 KiB passou a usar split em 2 warps com tabela da segunda metade
+pre-preenchida em paralelo com as ultimas posicoes da primeira (`atomicMax`
+em 4096 buckets) e merge dos streams no host (prefixo de A + token
+combinado + resto de B); Snappy/LZF/LZFX usam warps distintos (threads 0 e
+32) para as duas metades. Benchmark 64 KiB (CPU -> GPU, MiB/s, delta/BCJ/
+shuffle): lz4 270->277 / 225->295 / 229->247; snappy 326->282 / 259->281 /
+277->301; lzf 230->362 / 196->311 / 190->289; lzfx 212->313 / 202->290 /
+198->291; lzvn 115->191 / 111->186 / 114->181. Tamanhos 64 KiB (none/delta)
+vs CPU: lz4 -3,6%/-1,6%, snappy 0,0%/+1,7%, lzf/lzfx -0,9%/-2,3%, lzvn
++0,1%/+3,1%. Testes de borda do LZ4 split (1..131073 B) em
+`test_codecs_lz.py`. **18 suites verdes**.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |
