@@ -1996,3 +1996,46 @@ Onda 4 estão na seção anterior.
   e rejeita IDs fora de 1..30; CAB/7z adiados; kernels CUDA para codecs
   modernos e assinatura Authenticode da release local ficam para decisão/
   infraestrutura futura.
+
+## Fase 6 - Backlog de hardening (pós-Onda 5)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **Paridade Python do TAR ustar** (`gpurar/tarmod.py`): `escrever_tar`
+  (arquivos regulares, cabeçalho ustar com checksum e dois blocos finais),
+  `extrair_tar_seguro` (valida checksum/tamanho/blocos finais e extrai apenas
+  arquivos regulares e diretórios) e `pasta_untar_padrao`. Rejeita travessia
+  (`..`), caminhos absolutos, backslash/drive, symlink/hardlink/dispositivo,
+  PAX/GNU longname, checksum inválido, truncamento e lixo não-zero após o
+  trailer; aplica limite total de expansão.
+- **CLI Python, daemon e GUI Tk** ganharam `tar`/`untar` (wrapper em
+  `gpurar/ops.py`): `tar` aceita um ou mais arquivos regulares, `--formato`
+  `auto|tar|gzip|bzip2|xz|lzma|zstd|brotli|lz4|lzfse`, `--nivel`, `-o` e
+  `--progresso`; `untar` detecta formato por magic/extensão, aceita
+  `--formato`, `--limite-mib` e `--progresso`, com JSON `formato`, `arquivos`,
+  `n_arquivos`, `tar_bytes` e `entrada/entrada_bytes/saida_bytes`.
+- **Fuzz/ASan**: `native/fuzz_target.cpp` passou a gerar sementes válidas dos
+  11 contêineres standalone (via `container_compress_interno`) e 80 mutações/
+  truncamentos de cada uma antes do laço de codecs, aumentando a cobertura das
+  APIs de contêiner no ASan/libFuzzer.
+- **CI**: `tests/test_hardening.py` incluído em `.github/workflows/ci.yml` e
+  `cuda.yml`.
+
+### Validação e testes
+
+- `tests/test_hardening.py` (18ª suíte): TAR direto + interop `tarfile`
+  (Python e nosso), casos maliciosos (traversal, absoluto, symlink, hardlink,
+  fifo, char), checksum inválido, truncamento, lixo após trailer, 9 formatos
+  (`tar`, gzip, bzip2, xz, zstd, brotli, lz4, lzfse, lzma) via CLI com JSON,
+  `--progresso`, erros esperados, limite de expansão, GUI (`_OPERACOES`,
+  `_params_job`, `_linha_log`), daemon JSON-RPC (`tar`/`untar` gzip) e smoke de
+  packaging; **tudo certo**.
+- **Suítes afetadas**: `test_cli.py`, `test_daemon.py`, `test_formatos.py`,
+  `test_produto.py`, `test_hardening.py` e `test_fuzz_nativo.py` verdes;
+  `cargo test --release` desktop 3 ok; `node --check desktop/ui/app.js` ok;
+  YAML dos workflows válido.
+- **Fuzz/ASan**: `tools/build_fuzz_asan.ps1 -Seed 42 -Iteracoes 400`
+  recompilado com as sementes de contêineres: `fuzz standalone ok` /
+  `fuzz ASan ok`.

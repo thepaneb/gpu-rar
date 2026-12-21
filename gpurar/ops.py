@@ -15,6 +15,7 @@ from pathlib import Path
 __all__ = [
     "executar", "op_compress", "op_decompress", "op_deflate", "op_inflate",
     "op_zip", "op_unzip", "op_codecs", "op_codec", "op_container",
+    "op_tar", "op_untar",
 ]
 
 _EXT_FORMATO = {
@@ -29,6 +30,21 @@ _FORMATO_EXT = {
     "lz4": "lz4", "lzfse": "lzfse", "z": "Z", "compress": "Z", "zpaq": "zpaq",
     "lzh": "lzh", "lha": "lzh",
 }
+_EXT_TAR = {
+    ".tar.gz": "gzip", ".tgz": "gzip", ".tar.bz2": "bzip2", ".tbz2": "bzip2",
+    ".tbz": "bzip2", ".tar.xz": "xz", ".txz": "xz", ".tar.zst": "zstd",
+    ".tzst": "zstd", ".tar.br": "brotli", ".tar.lz4": "lz4",
+    ".tar.lzfse": "lzfse", ".tar.lzma": "lzma", ".tar.z": "z",
+    ".tar": "tar",
+}
+
+
+def _formato_tar_extensao(nome: str):
+    low = str(nome).lower()
+    for suf in sorted(_EXT_TAR, key=len, reverse=True):
+        if low.endswith(suf):
+            return _EXT_TAR[suf]
+    return None
 
 
 def _motor_valido(nome: str) -> str:
@@ -490,6 +506,99 @@ def op_unzip(entrada, saida=None, device: str = "auto", limite_mib: float = 1024
     }
 
 
+def op_tar(entradas, saida=None, formato: str = "auto", nivel: int = 0,
+           progresso=None) -> dict:
+    from . import codecs, tarmod
+    caminhos = [Path(p) for p in (entradas if isinstance(entradas, (list, tuple)) else [entradas])]
+    if not caminhos:
+        raise ValueError("informe ao menos um arquivo para o tar")
+    out_path = Path(saida) if saida else Path(str(caminhos[0]) + ".tar")
+    if str(formato).lower() == "auto":
+        fmt = _formato_tar_extensao(out_path.name)
+        if fmt is None:
+            raise ValueError(
+                "formato auto: extensão desconhecida na saída (use -o arq.tar[.gz|.bz2|.xz|.zst|.br|.lz4|.lzfse|.lzma] ou --formato)")
+    else:
+        fmt = str(formato).lower()
+    if progresso is not None:
+        progresso(0, 0)
+    t0 = time.perf_counter()
+    tar_bytes, nomes, total_orig = tarmod.escrever_tar(caminhos)
+    if fmt == "tar":
+        out = tar_bytes
+        formato_nome = "tar"
+    else:
+        cid = codecs.container_id_por_nome(fmt)
+        if cid is None or fmt == "tar":
+            raise ValueError(f"formato de compressão desconhecido para tar: {fmt!r}")
+        formato_nome = codecs.container_nome(cid) or fmt
+        out = codecs.container_comprimir(cid, tar_bytes, int(nivel), progresso=progresso)
+        if progresso is not None:
+            progresso(len(out), len(out))
+    out_path.write_bytes(out)
+    dt = time.perf_counter() - t0
+    if progresso is not None and fmt == "tar":
+        progresso(total_orig, total_orig)
+    return {
+        "ok": True, "comando": "tar", "formato": formato_nome,
+        "entrada": [str(p) for p in caminhos], "entradas": nomes, "arquivos": nomes,
+        "saida": str(out_path), "entrada_bytes": total_orig,
+        "tar_bytes": len(tar_bytes), "saida_bytes": len(out),
+        "razao": round(total_orig / len(out), 4) if len(out) else 0.0,
+        "tempo_ms": round(dt * 1e3, 2),
+        "mib_s": round((total_orig / (1 << 20)) / dt, 2) if dt > 0 else 0.0,
+        "n_arquivos": len(nomes), "nivel": int(nivel), "motor": "nativo_cpu",
+    }
+
+
+def op_untar(entrada, saida=None, formato: str = "auto", limite_mib: float = 1024.0,
+             progresso=None) -> dict:
+    from . import codecs, tarmod
+    entrada_p = Path(entrada)
+    blob = entrada_p.read_bytes()
+    limite_bytes = int(float(limite_mib) * (1 << 20))
+    if limite_bytes <= 0:
+        raise ValueError("limite-mib deve ser >= 1")
+    fmt_req = str(formato).lower()
+    descomp = None
+    formato_nome = "tar"
+    if fmt_req != "tar":
+        cid = None
+        if fmt_req == "auto":
+            cid = codecs.container_detectar(blob)
+            if cid < 0:
+                ext_fmt = _formato_tar_extensao(entrada_p.name)
+                if ext_fmt and ext_fmt != "tar":
+                    cid = codecs.container_id_por_nome(ext_fmt)
+        else:
+            cid = codecs.container_id_por_nome(fmt_req)
+            if cid is None:
+                raise ValueError(f"formato de container desconhecido: {fmt_req!r}")
+        if cid is not None and cid >= 0:
+            formato_nome = codecs.container_nome(cid) or str(fmt_req)
+            if progresso is not None:
+                progresso(0, 0)
+            descomp = codecs.container_descomprimir(
+                cid, blob, max_out=limite_bytes, progresso=progresso)
+        elif fmt_req != "auto":
+            raise ValueError(f"formato de container desconhecido: {fmt_req!r}")
+    tar_bytes = descomp if descomp is not None else blob
+    out_dir = Path(saida) if saida else tarmod.pasta_untar_padrao(entrada)
+    t0 = time.perf_counter()
+    arquivos, total = tarmod.extrair_tar_seguro(
+        tar_bytes, out_dir, limite_bytes=limite_bytes, progresso=progresso)
+    dt = time.perf_counter() - t0
+    return {
+        "ok": True, "comando": "untar", "formato": formato_nome,
+        "entrada": str(entrada_p), "saida": str(out_dir),
+        "arquivos": arquivos, "n_arquivos": len(arquivos),
+        "entrada_bytes": len(blob), "saida_bytes": total,
+        "tempo_ms": round(dt * 1e3, 2),
+        "mib_s": round((total / (1 << 20)) / dt, 2) if dt > 0 else 0.0,
+        "limite_mib": limite_mib, "motor": "nativo_cpu",
+    }
+
+
 _FUNCOES = {
     "codecs": op_codecs,
     "compress": op_compress,
@@ -500,9 +609,12 @@ _FUNCOES = {
     "unzip": op_unzip,
     "codec": op_codec,
     "container": op_container,
+    "tar": op_tar,
+    "untar": op_untar,
 }
 
-_COM_PROGRESSO = {"compress", "decompress", "deflate", "zip", "unzip", "codec", "container"}
+_COM_PROGRESSO = {"compress", "decompress", "deflate", "zip", "unzip", "codec",
+                  "container", "tar", "untar"}
 
 
 def executar(comando: str, params: dict | None = None, progresso=None) -> dict:

@@ -133,6 +133,25 @@ int main(int argc, char** argv) {
         std::vector<uint8_t> amostra;
         for (int i = 0; i < 4096; ++i) amostra.push_back((uint8_t)((i * 37 + (i >> 3)) & 0xFF));
         for (int i = 0; i < 512; ++i) amostra.push_back((uint8_t)(i & 7));
+        // Sementes validas dos 11 conteineres standalone (Onda 4/5): o corpo
+        // gerado pelo proprio encoder passa pelos decoders e por mutacoes/truncamentos.
+        for (int cid = 1; cid <= GPURAR_CONTAINER_MAX; ++cid) {
+            try {
+                std::vector<uint8_t> blob = container_compress_interno(
+                    cid, amostra.data(), amostra.size(), 0);
+                if (blob.empty()) continue;
+                LLVMFuzzerTestOneInput(blob.data(), blob.size());
+                for (int k = 0; k < 80; ++k) {
+                    std::vector<uint8_t> mut = blob;
+                    if (k % 3 == 0 && mut.size() > 1)
+                        mut.resize((size_t)(proximo(s) % mut.size()));
+                    else if (!mut.empty())
+                        mut[(size_t)(proximo(s) % mut.size())] ^= (uint8_t)(1u << (proximo(s) & 7u));
+                    LLVMFuzzerTestOneInput(mut.data(), mut.size());
+                }
+            } catch (...) {
+            }
+        }
         for (int cid : GPURAR_FUZZ_CODECS) {
             // Lizard cobre tambem o caminho vendorizado LIZv1/Huffman (nivel 35)
             // e LZHAM o nivel 5 (UBER); os demais usam o default (nivel 0).

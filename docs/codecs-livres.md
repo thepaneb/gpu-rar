@@ -404,6 +404,17 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   núcleo rejeitar codecs planejados; CAB/7z seguem fora (LZX/MS-XCA Faixa B;
   7z adiado); release local foi gerada com wheel/CLI zip/desktop zip (sem bundles NSIS/MSI/Inno nem assinatura Authenticode nesta execução).
 
+- **Backlog de hardening (concluído em 2026-12-21, `tests/test_hardening.py`,
+  18ª suíte)**: paridade Python do `tar`/`untar` ustar da CLI Rust
+  (`gpurar/tarmod.py` + subcomandos na CLI Python, daemon JSON-RPC e GUI Tk),
+  com escrita ustar válida (checksum/dois blocos finais), extração segura
+  (rejeita traversal, absolutos, symlink/hardlink/dispositivo/PAX/GNU
+  longname, checksum inválido, truncamento e lixo após o trailer) e
+  `--limite-mib`; formatos tar/gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse com
+  `auto` por extensão/magic e progresso JSON. `native/fuzz_target.cpp` passou
+  a gerar sementes válidas dos 11 contêineres standalone e mutações/
+  truncamentos delas no ASan/libFuzzer; CI passou a rodar `test_hardening.py`.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 concluídas; itens adiados (CAB/7z e kernels
 CUDA para codecs modernos) ficam para decisão futura.
@@ -723,6 +734,13 @@ Decisões de **2026-12-20/21**: Onda 0 concluída primeiro; estratégia **híbri
 cooperativo nativo, limites/progresso em ZIP/inflate, packaging wheel/sdist e
 release local regenerada. Itens adiados: CAB/7z (LZX/MS-XCA Faixa B; 7z
 avaliação futura) e kernels CUDA para codecs modernos.
+
+**Backlog de hardening** concluído em 2026-12-21 (escolhido após a Onda 5):
+paridade Python de `tar`/`untar` ustar (`gpurar/tarmod.py`, CLI/daemon/GUI),
+sementes/mutações dos 11 contêineres no fuzz/ASan (`fuzz_target.cpp`) e nova
+suíte `tests/test_hardening.py` (18ª). Itens ainda adiados: kernels CUDA para
+codecs modernos, assinatura Authenticode/instaladores NSIS/MSI/Inno e
+CAB/7z (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

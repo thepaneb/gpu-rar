@@ -16,7 +16,7 @@ from pathlib import Path
 from . import __version__
 
 _COMANDOS = ("bench", "compress", "decompress", "deflate", "inflate", "zip",
-             "unzip", "codecs", "codec", "container", "gui", "daemon")
+             "unzip", "tar", "untar", "codecs", "codec", "container", "gui", "daemon")
 
 
 def _emitir(args: argparse.Namespace, texto: str, obj: dict) -> None:
@@ -253,6 +253,29 @@ def _rodar_container(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rodar_tar(args: argparse.Namespace) -> int:
+    from . import ops
+    r = ops.op_tar(args.entradas, saida=args.saida, formato=args.formato,
+                   nivel=args.nivel, progresso=_progresso(args, "tar"))
+    txt = (f"{len(r['entradas'])} arquivo(s) -> {r['saida']} ({r['formato']}): "
+           f"{r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"(tar {r['tar_bytes']} bytes, razão {r['razao']:.2f}x, "
+           f"{r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms)")
+    _emitir(args, txt, r)
+    return 0
+
+
+def _rodar_untar(args: argparse.Namespace) -> int:
+    from . import ops
+    r = ops.op_untar(args.entrada, saida=args.saida, formato=args.formato,
+                     limite_mib=args.limite_mib, progresso=_progresso(args, "untar"))
+    txt = (f"{r['entrada']} -> {r['saida']}/: {r['n_arquivos']} arquivo(s), "
+           f"{r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"(formato {r['formato']}, {r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms)")
+    _emitir(args, txt, r)
+    return 0
+
+
 def _rodar_gui(args: argparse.Namespace) -> int:
     from . import gui
     return gui.main(["--check"] if getattr(args, "check", False) else [])
@@ -369,6 +392,25 @@ def main(argv: list[str] | None = None) -> int:
     _add_json(pcont)
     _add_progresso(pcont)
 
+    ptar = sub.add_parser("tar", help="cria um tar ustar (opcionalmente comprimido com gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse)")
+    ptar.add_argument("entradas", nargs="+", help="arquivos regulares de entrada")
+    ptar.add_argument("-o", "--saida", default=None, help="arquivo .tar[.gz|.bz2|.xz|.zst|.br|.lz4|.lzfse|.lzma] de saída")
+    ptar.add_argument("--formato", default="auto",
+                      help="auto (extensão) ou tar/gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse")
+    ptar.add_argument("--nivel", type=int, default=0, help="nível do codec de compressão (0=default)")
+    _add_json(ptar)
+    _add_progresso(ptar)
+
+    puntar = sub.add_parser("untar", help="extrai um tar ustar (simples ou comprimido) com validação de segurança")
+    puntar.add_argument("entrada", help="arquivo .tar ou .tar.<codec>")
+    puntar.add_argument("-o", "--saida", default=None, help="pasta de saída (default: nome sem extensão .tar)")
+    puntar.add_argument("--formato", default="auto",
+                        help="auto (magic/extensão) ou tar/gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse")
+    puntar.add_argument("--limite-mib", type=float, default=1024.0,
+                        help="limite de expansão em MiB (default 1024)")
+    _add_json(puntar)
+    _add_progresso(puntar)
+
     pg = sub.add_parser("gui", help="abre a interface gráfica (tkinter) que consome o daemon/CLI")
     pg.add_argument("--check", action="store_true",
                     help="só verifica se o Tk está disponível e sai")
@@ -399,6 +441,10 @@ def main(argv: list[str] | None = None) -> int:
             return _rodar_zip(args)
         if args.cmd == "unzip":
             return _rodar_unzip(args)
+        if args.cmd == "tar":
+            return _rodar_tar(args)
+        if args.cmd == "untar":
+            return _rodar_untar(args)
         if args.cmd == "codecs":
             return _rodar_codecs(args)
         if args.cmd == "codec":

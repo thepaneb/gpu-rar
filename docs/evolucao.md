@@ -751,6 +751,19 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   `brotli`/`lz4.frame` em `docs/resultados.md`. Limitações: codecs novos
   CPU-only no wrapper; perfis fixos; CAB/7z adiados; kernels CUDA modernos
   pendentes de decisão futura.
+- **Backlog de hardening (concluído em 2026-12-21;
+  `tests/test_hardening.py`, 18ª suíte)**: paridade Python do `tar`/`untar`
+  ustar da CLI Rust via `gpurar/tarmod.py` (`escrever_tar`,
+  `extrair_tar_seguro`, `pasta_untar_padrao`) e subcomandos `tar`/`untar` na
+  CLI Python, daemon JSON-RPC e GUI Tk; escrita ustar com checksum e dois
+  blocos finais; extração segura rejeita traversal, caminhos absolutos,
+  symlink/hardlink/dispositivo/PAX/GNU longname, checksum inválido,
+  truncamento e lixo após o trailer, aplicando `--limite-mib`; formatos
+  tar/gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse com `auto` por extensão/magic e
+  progresso JSON. `native/fuzz_target.cpp` passou a gerar sementes válidas dos
+  11 contêineres standalone e mutações/truncamentos delas no ASan/libFuzzer.
+  CI (`ci.yml`/`cuda.yml`) passou a rodar `test_hardening.py`; **18 suítes
+  Python verdes**.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
@@ -786,7 +799,7 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
 
 - Núcleo Python/oráculo: `gpurar/arquivo.py`, `gpurar/deflate.py`,
   `gpurar/kernels.py`, `gpurar/lz77.py`, `gpurar/lz77_cpu.py`,
-  `gpurar/pack.py`, `gpurar/inflate.py`, `gpurar/zipmod.py`;
+  `gpurar/pack.py`, `gpurar/inflate.py`, `gpurar/zipmod.py`, `gpurar/tarmod.py`;
   CLI Python: `gpurar/cli.py`; operações: `gpurar/ops.py`; catálogo nativo Python: `gpurar/codecs.py`; daemon/cliente:
   `gpurar/daemon.py`, `gpurar/daemon_client.py`; GUI tkinter: `gpurar/gui.py`;
   libs portáteis: `gpurar/_libpath.py`.
@@ -822,7 +835,8 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   `--parsing/--podar/--iteracoes/--workers`, `container`, `tar`, `untar`,
   `--formato`, `--perfil`, leitura ZIP 12/14/93); `gpurar/codecs.py`,
   `gpurar/ops.py`, `gpurar/cli.py`, `gpurar/daemon.py`, `gpurar/gui.py` e
-  `desktop/ui|src-tauri/src/jobs.rs` atualizados na Onda 5.
+  `desktop/ui|src-tauri/src/jobs.rs` atualizados na Onda 5; `gpurar/tarmod.py`
+  e `tar`/`untar` Python/daemon/GUI adicionados no backlog de hardening.
 - Desktop Tauri v2: `desktop/` (`desktop/README.md`, `desktop/ui/`,
   `desktop/src-tauri/src/main.rs`, `jobs.rs`, `tauri.conf.json`, `icons/`).
 - Build e distribuição: `tools/build_gpurar_core.ps1`,
@@ -835,12 +849,12 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   `tools/build_fuzz_asan.ps1`, `tools/build_fuzz_asan.sh`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
 - CI/workflows: `.github/workflows/ci.yml`, `release.yml`, `cuda.yml`,
   `fuzz.yml` (fuzz Python, ASan/libFuzzer e lint), `.github/actionlint.yaml`.
-- Testes (17 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
+- Testes (18 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
   `test_mtf_par.py`, `test_native.py`, `test_zip_deflate.py`, `test_cli.py`,
   `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,
   `test_progresso_workers.py`, `test_fuzz_nativo.py`, `test_codecs.py`,
   `test_codecs_lz.py`, `test_codecs_modern.py`, `test_codecs_alto.py`,
-  `test_formatos.py`, `test_produto.py`; fixtures LZH históricas em
+  `test_formatos.py`, `test_produto.py`, `test_hardening.py`; fixtures LZH históricas em
   `tests/fixtures/lhasa/`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
 - Catálogo/plano de codecs livres e de patentes expiradas (Fase 6):
   `docs/codecs-livres.md`; avisos de licenças: `THIRD_PARTY_NOTICES.md`.

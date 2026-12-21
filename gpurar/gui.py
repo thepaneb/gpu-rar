@@ -29,6 +29,8 @@ _OPERACOES = [
     ("inflate", "Descomprimir (Deflate)"),
     ("zip", "Criar ZIP"),
     ("unzip", "Extrair ZIP"),
+    ("tar", "Criar TAR"),
+    ("untar", "Extrair TAR"),
 ]
 _ROTULO = dict(_OPERACOES)
 
@@ -47,6 +49,14 @@ def _saida_sugerida(comando: str, entrada: str) -> str:
         return str(p.with_name(p.name + ".zip"))
     if comando == "unzip":
         return str(p.with_name(p.stem or (p.name + "_extraido")))
+    if comando == "tar":
+        return str(p.with_name(p.name + ".tar"))
+    if comando == "untar":
+        try:
+            from .tarmod import pasta_untar_padrao
+            return str(p.with_name(str(pasta_untar_padrao(entrada))))
+        except Exception:
+            return str(p.with_name(p.stem or (p.name + "_extraido")))
     return str(p.with_name(p.name + ".out"))
 
 
@@ -240,6 +250,9 @@ class App:
         comando = self._comando_atual()
         if comando == "unzip":
             ft = [("ZIP", "*.zip"), ("Todos", "*.*")]
+        elif comando == "untar":
+            ft = [("TAR", "*.tar *.tar.gz *.tgz *.tar.bz2 *.tar.xz *.tar.zst *.tar.br *.tar.lz4 *.tar.lzfse *.tar.lzma"),
+                  ("Todos", "*.*")]
         elif comando == "inflate":
             ft = [("Deflate", "*.deflate *.z *.raw"), ("Todos", "*.*")]
         elif comando == "decompress":
@@ -249,11 +262,13 @@ class App:
         caminhos = self.filedialog.askopenfilenames(title="Escolher arquivo(s)", filetypes=ft)
         if not caminhos:
             return
-        if comando == "zip":
+        if comando in ("zip", "tar"):
+            ext = ".zip" if comando == "zip" else ".tar"
+            rotulo = "ZIP" if comando == "zip" else "TAR"
             saida = self.filedialog.asksaveasfilename(
-                title="Salvar ZIP", defaultextension=".zip",
-                initialfile=Path(caminhos[0]).name + ".zip",
-                filetypes=[("ZIP", "*.zip"), ("Todos", "*.*")])
+                title=f"Salvar {rotulo}", defaultextension=ext,
+                initialfile=Path(caminhos[0]).name + ext,
+                filetypes=[(rotulo, "*" + ext), ("Todos", "*.*")])
             if not saida:
                 return
             self._add_job(comando, entrada=list(caminhos), saida=saida)
@@ -314,7 +329,7 @@ class App:
         if job is None:
             return
         atual = Path(job["saida"])
-        if job["comando"] == "unzip":
+        if job["comando"] in ("unzip", "untar"):
             nova = self.filedialog.askdirectory(title="Pasta de saída",
                                                 initialdir=str(atual.parent) if atual.parent.exists() else None)
         else:
@@ -377,8 +392,10 @@ class App:
             p["filtro"] = opcoes["filtro"]
             if opcoes.get("perfil") and opcoes["perfil"] != "personalizado":
                 p["perfil"] = opcoes["perfil"]
-        if c in ("decompress", "unzip", "inflate"):
+        if c in ("decompress", "unzip", "untar", "inflate"):
             p["limite_mib"] = opcoes["limite_mib"]
+        if c == "tar":
+            p["nivel"] = opcoes["nivel"]
         if c in ("compress", "deflate", "zip"):
             p["chunk_mib"] = opcoes["chunk_mib"]
         if c in ("deflate", "zip"):
@@ -484,6 +501,10 @@ class App:
             return (f"{res.get('entrada')} -> {res.get('saida')}/: {res.get('n_arquivos')} arquivo(s), "
                     f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "
                     f"({res.get('tempo_ms', 0):.0f} ms, {res.get('device')})")
+        if comando in ("tar", "untar"):
+            return (f"{comando} ({res.get('formato')}): {res.get('n_arquivos')} arquivo(s), "
+                    f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "
+                    f"({res.get('tempo_ms', 0):.0f} ms)")
         return (f"{res.get('entrada')} -> {res.get('saida')}: "
                 f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "
                 f"(razão {res.get('razao', 0):.2f}x, {res.get('mib_s', 0):.1f} MiB/s, "

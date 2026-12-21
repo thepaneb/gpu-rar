@@ -18,6 +18,7 @@ gpurar/
   native.py      # wrapper ctypes do kernel CUDA nativo (rANS)
   deflate.py     # encoder Deflate padrão (RFC 1951, dinâmico+stored+lazy)
   zipmod.py      # contêiner ZIP: escrever (nosso Deflate) / ler / ler na GPU
+  tarmod.py      # TAR ustar: criação e extração segura (paridade Python/Rust)
   codecs.py      # wrapper ctypes: catalogo/codecs/frames/containers/.gpurar nativo e perfis (Onda 5)
   inflate.py     # wrapper ctypes do inflate CUDA nativo (1 thread por stream)
   lz77.py        # wrapper ctypes do LZ77 guloso CUDA nativo
@@ -83,6 +84,7 @@ tests/
   test_codecs_alto.py
   test_produto.py
   test_formatos.py
+  test_hardening.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   codecs-livres.md    # plano da Fase 6: codecs livres/patentes expiradas (matriz legal, ondas, arquitetura)
@@ -156,6 +158,7 @@ python tests/test_codecs_modern.py # Fase 6/Onda 2: Zstd, LZFSE, LZVN, Density, 
 python tests/test_codecs_alto.py   # Fase 6/Onda 3: Brotli, LZMA, LZMA2/xz, bzip2, PPMd, ZPAQ (refs stdlib/brotli, checks xz, CLI)
 python tests/test_formatos.py      # Fase 6/Onda 4: LZH (lhasa+LH5), .Z, gzip, containers standalone, tar/untar, ZIP bzip2/LZMA/Zstd
 python tests/test_produto.py       # Fase 6/Onda 5: codecs no Python, perfis, CLI/daemon/GUI, progresso/cancelamento/limites, packaging
+python tests/test_hardening.py     # backlog de hardening: tar/untar Python/GUI/daemon, seguranca, interop tarfile e packaging
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CUDA + CLI Rust)
@@ -720,6 +723,19 @@ comparativo in-process com referencias Python em `docs/resultados.md`.
 Limitacoes: codecs novos seguem CPU-only no wrapper/container; perfis sao
 presets fixos; CAB/7z adiados (Faixa B/avaliacao futura); kernels CUDA para
 codecs modernos ficam para decisao futura.
+
+**Backlog de hardening (pos-Onda 5, 2026-12-21)**: paridade Python do
+`tar`/`untar` ustar da CLI Rust via `gpurar/tarmod.py` e subcomandos
+`tar`/`untar` na CLI Python, daemon JSON-RPC e GUI Tk (escrita ustar com
+checksum e dois blocos finais; extracao segura que rejeita traversal,
+caminhos absolutos, symlink/hardlink/dispositivo/PAX/GNU longname, checksum
+invalido, truncamento e lixo apos o trailer, aplicando `--limite-mib`;
+formatos tar/gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse com `auto` por
+extensao/magic e progresso). `native/fuzz_target.cpp` passou a gerar
+sementes validas dos 11 conteineres standalone e mutacoes/truncamentos
+delas no ASan/libFuzzer. `tests/test_hardening.py` (18a suite) cobre
+tar/untar Python/GUI/daemon, casos maliciosos, interop `tarfile` e smoke de
+packaging; **18 suites Python verdes** e fuzz/ASan ok.
 
 ## Etapas implementadas
 
