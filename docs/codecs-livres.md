@@ -450,6 +450,20 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   (sequencial); filtros só com CUDA opt-in; BCJ cai no CPU com >~12,5% de
   bytes E8/E9.
 
+- **Onda CUDA moderna 3 - fusão de filtros e CRC no lote LZ (concluída em
+  2026-12-21)**: compressão LZVN <=64 KiB com filtro no dispositivo
+  (`filtro_aplicar_chunks_dev`) e encoding do buffer filtrado sem H2D/D2H
+  extra; descompressão dos codecs LZ em lote com reversão de filtro no
+  dispositivo (delta em lote via CUB scan + correção por job, BCJ layout
+  batch, shuffle/misto por job); CRC32 de todos os chunks em lote
+  (`crc32_chunks_gpu_host`/`k_crc32_segs_desc`) na compressão e verificação
+  da descompressão. Benchmark 4 MiB: 32 KiB GPU 324 MiB/s comp e 461-502
+  decomp sem filtro (CPU 112/305); com filtros 280-372 comp e 332-460 decomp
+  (CPU 86-126/251-317). Testes em `test_codecs_modern.py`, `test_codecs_lz.py`
+  e `test_produto.py`; 18 suítes verdes. Limitações: fusão de filtro na
+  compressão só LZVN <=64 KiB; em 1 MiB filtrado a descompressão GPU ficou
+  atrás do CPU; SHA-256 permanece CPU.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -794,8 +808,16 @@ filtros delta/shuffle4/BCJ x86 e CRC32/CRC64 em kernels CUDA com hooks nos
 codecs modernos (filtros >=256 KiB) e em xz/LZMA2/CRC32 de chunks `.gpurar`.
 CRC32/CRC64 têm ganho de 4,5-8,6x/5,3x; delta/BCJ leve ganho e shuffle mais
 lento em buffer host por causa de H2D/D2H (ficam atrás de opt-in CUDA);
-SHA-256 permanece CPU por ser sequencial. Próximo passo possível: revisar a
-entrega ou avaliar 7z/CAB (Faixa B).
+SHA-256 permanece CPU por ser sequencial.
+
+**Onda CUDA moderna 3 (fusão de filtros/CRC no lote LZ)** concluída em
+2026-12-21: filtros aplicados/revertidos no dispositivo dentro do lote LZ
+(LZVN <=64 KiB na compressão; LZ4/Snappy/LZF/LZFX/LZVN na descompressão,
+com delta/BCJ em lote e shuffle por job) e CRC32 de todos os chunks em um
+kernel com descritores. 32 KiB GPU passou a ~324 MiB/s compressão e
+461-502 MiB/s descompressão sem filtro (CPU 112/305); com filtros,
+280-372 comp e 332-460 decomp. Próximo passo possível: revisar a entrega
+ou avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

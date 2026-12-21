@@ -118,14 +118,18 @@ namespace gpurar_gpu {
 bool encode_payload_gpu(const uint8_t* ch, size_t n, int alg, std::vector<uint8_t>& out);
 bool decode_payload_gpu(const uint8_t* p, size_t len, int alg, std::vector<uint8_t>& out);
 bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_size, int nivel,
-                           std::vector<std::vector<uint8_t>>& bodies);
+                           int filtro, std::vector<std::vector<uint8_t>>& bodies);
 bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
                              const std::vector<size_t>& lens,
                              const std::vector<uint64_t>& expected,
+                             const std::vector<int>& filtros,
                              std::vector<std::vector<uint8_t>>& outs);
 bool filtro_gpu_host(int filtro, bool reverter, const uint8_t* in, uint8_t* out, size_t n);
 bool crc32_gpu_host(const uint8_t* in, size_t n, uint32_t& out);
 bool crc64_gpu_host(const uint8_t* in, size_t n, uint64_t& out);
+bool crc32_chunks_gpu_host(const uint8_t* in, size_t n,
+                           const std::vector<uint64_t>& chunk_lens,
+                           std::vector<uint32_t>& crcs);
 }  // namespace gpurar_gpu
 #endif
 
@@ -813,9 +817,13 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
     // host; em qualquer falha/ausencia de device cai no loop CPU abaixo.
     if (n > 0 && (alg == 3 || alg == 4 || alg == 5 || alg == 9 || alg == 25)) {
         uint64_t nch = (uint64_t)((n + chunk_size - 1) / chunk_size);
+        // LZVN <=64 KiB: filtro aplicado no dispositivo dentro do kernel de
+        // encoding (sem filt_buf/H2D-D2H extra). Demais caminhos ainda usam o
+        // filtro CPU sobre a entrada antes do matcher host/GPU.
+        bool filtro_gpu_lote = (alg == 25 && chunk_size <= 65536);
         std::vector<uint8_t> filt_buf;
         const uint8_t* src = in;
-        if (filtro != 0) {
+        if (filtro != 0 && !filtro_gpu_lote) {
             filt_buf.resize(n);
             for (uint64_t ci = 0; ci < nch; ++ci) {
                 size_t off = (size_t)(ci * chunk_size);
@@ -824,10 +832,23 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
             }
             src = filt_buf.data();
         }
+        std::vector<uint64_t> clens((size_t)nch);
+        for (uint64_t ci = 0; ci < nch; ++ci) {
+            size_t off = (size_t)(ci * chunk_size);
+            clens[(size_t)ci] = std::min(chunk_size, n - off);
+        }
+        std::vector<uint32_t> crcs_gpu;
+        bool crc_gpu_ok = false;
+        try {
+            crc_gpu_ok = gpurar_gpu::crc32_chunks_gpu_host(in, n, clens, crcs_gpu);
+        } catch (...) {
+            crc_gpu_ok = false;
+        }
         std::vector<std::vector<uint8_t>> bodies;
         bool ok = false;
         try {
-            ok = gpurar_gpu::compress_batch_lz_gpu(alg, src, n, chunk_size, nivel, bodies);
+            ok = gpurar_gpu::compress_batch_lz_gpu(alg, src, n, chunk_size, nivel,
+                                                   filtro_gpu_lote ? filtro : 0, bodies);
         } catch (...) {
             ok = false;
         }
@@ -854,7 +875,10 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
                     alg_chunk = 0;
                 }
                 out.u64((uint64_t)clen);
-                out.u32(crc32_buf(in + off, clen));
+                uint32_t crc = (crc_gpu_ok && crcs_gpu.size() == (size_t)nch)
+                                   ? crcs_gpu[(size_t)ci]
+                                   : crc32_buf(in + off, clen);
+                out.u32(crc);
                 out.u64((uint64_t)plen);
                 out.u8(alg_chunk);
                 out.raw(pdata, plen);
@@ -954,7 +978,7 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
             std::vector<const uint8_t*> bodies;
             std::vector<size_t> blens;
             std::vector<uint64_t> exps;
-            std::vector<int> meta_filtro(metas.size(), 0);
+            std::vector<int> filtros_jobs;
             for (size_t i = 0; i < metas.size(); ++i) {
                 const MetaLzGpu& m = metas[i];
                 if (m.alg_chunk == 0) {
@@ -969,10 +993,10 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
                 try {
                     CodecMini mini = codec_ler_mini(m.payload, (size_t)m.comp, m.alg_chunk,
                                                     m.clen, m.clen);
-                    meta_filtro[i] = mini.filtro;
                     bodies.push_back(m.payload + GPURAR_CODEC_MINI_BYTES);
                     blens.push_back((size_t)m.comp - GPURAR_CODEC_MINI_BYTES);
                     exps.push_back(m.clen);
+                    filtros_jobs.push_back(mini.filtro);
                     if (alg_job < 0) alg_job = (int)m.alg_chunk;
                     else if (alg_job != (int)m.alg_chunk) suportado = false;
                 } catch (...) {
@@ -985,36 +1009,56 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
                 bool gpu_ok = false;
                 try {
                     gpu_ok = gpurar_gpu::decompress_batch_lz_gpu(alg_job, bodies, blens, exps,
-                                                                 outs);
+                                                                 filtros_jobs, outs);
                 } catch (...) {
                     gpu_ok = false;
                 }
                 if (gpu_ok && outs.size() == bodies.size()) {
-                    out.b.reserve((size_t)std::min<uint64_t>(soma_out, 0xFFFFFFFFull));
+                    std::vector<uint8_t> dec_all;
+                    dec_all.reserve((size_t)std::min<uint64_t>(soma_out, 0xFFFFFFFFull));
+                    std::vector<uint64_t> clens;
+                    clens.reserve(metas.size());
                     size_t job = 0;
-                    std::vector<uint8_t> dec;
                     for (size_t i = 0; i < metas.size(); ++i) {
                         const MetaLzGpu& m = metas[i];
+                        std::vector<uint8_t> dec;
                         if (m.alg_chunk == 0) {
                             dec.assign(m.payload, m.payload + (size_t)m.clen);
                         } else {
-                            std::vector<uint8_t>& d = outs[job++];
-                            if (meta_filtro[i] == GPURAR_FILTRO_NENHUM) {
-                                dec.swap(d);
-                            } else {
-                                dec.resize(d.size());
-                                codec_reverter_filtro(meta_filtro[i], d.data(), dec.data(),
-                                                      d.size());
-                            }
+                            // filtro ja foi revertido no dispositivo pelo lote CUDA
+                            dec.swap(outs[job++]);
                         }
                         if (dec.size() != (size_t)m.clen)
                             throw std::runtime_error("chunk corrompido (tamanho)");
-                        if (crc32_buf(dec.data(), dec.size()) != m.crc)
+                        dec_all.insert(dec_all.end(), dec.begin(), dec.end());
+                        clens.push_back(m.clen);
+                    }
+                    std::vector<uint32_t> crcs;
+                    bool crc_gpu_ok = false;
+                    try {
+                        crc_gpu_ok = gpurar_gpu::crc32_chunks_gpu_host(
+                            dec_all.data(), dec_all.size(), clens, crcs);
+                    } catch (...) {
+                        crc_gpu_ok = false;
+                    }
+                    if (!crc_gpu_ok || crcs.size() != metas.size()) {
+                        crcs.resize(metas.size());
+                        size_t off = 0;
+                        for (size_t i = 0; i < metas.size(); ++i) {
+                            crcs[i] = crc32_buf(dec_all.data() + off, (size_t)clens[i]);
+                            off += (size_t)clens[i];
+                        }
+                    }
+                    for (size_t i = 0; i < metas.size(); ++i)
+                        if (crcs[i] != metas[i].crc)
                             throw std::runtime_error("chunk corrompido (CRC32 nao confere)");
-                        out.b.insert(out.b.end(), dec.begin(), dec.end());
-                        if (cb) cb((uint64_t)out.b.size(), total, user);
+                    uint64_t acum = 0;
+                    for (size_t i = 0; i < metas.size(); ++i) {
+                        acum += metas[i].clen;
+                        if (cb) cb(acum, total, user);
                         gpurar_checar_cancelamento();
                     }
+                    out.b.swap(dec_all);
                     return out.b;
                 }
             }

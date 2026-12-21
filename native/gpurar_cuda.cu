@@ -1045,6 +1045,17 @@ bool bwt_decode_gpu(const int* d_bwt, int m, int primary, int64_t offset, DBuf& 
 
 namespace gpurar_gpu {
 
+bool filtro_dev(int filtro, bool reverter, const uint8_t* d_in, uint8_t* d_out, uint32_t n);
+bool filtro_aplicar_chunks_dev(int filtro, const uint8_t* d_in, uint8_t* d_out, size_t n,
+                               size_t chunk_size);
+static bool bcj_gpu_jobs_dev(bool reverter, const uint8_t* d_in, uint8_t* d_out,
+                             uint32_t n, const uint32_t* d_off, const uint32_t* d_cap,
+                             int njobs, const std::vector<uint32_t>& h_off,
+                             const std::vector<uint32_t>& h_cap);
+static bool delta_revert_jobs_dev(const uint8_t* d_in, uint8_t* d_out, uint32_t n,
+                                  const uint32_t* d_off, const uint32_t* d_cap,
+                                  int njobs);
+
 bool encode_payload_gpu(const uint8_t* ch, size_t n, int alg, std::vector<uint8_t>& out) {
     g_ultimo_gpu = false;
     if (alg != 1 && alg != 2) return false;
@@ -1991,9 +2002,9 @@ __global__ void k_encode_lzvn_chunks(const uint8_t* __restrict__ in, uint32_t to
 }
 
 struct LzvnEncDev {
-    uint8_t *in = nullptr, *out = nullptr;
+    uint8_t *in = nullptr, *out = nullptr, *filt = nullptr;
     uint32_t* lens = nullptr;
-    size_t cap_in = 0, cap_out = 0, cap_lens = 0;
+    size_t cap_in = 0, cap_out = 0, cap_filt = 0, cap_lens = 0;
 };
 static LzvnEncDev g_le;
 
@@ -2012,7 +2023,7 @@ static bool le_alloc(void** p, size_t& cap, size_t need) {
     return true;
 }
 
-bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size,
+bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size, int filtro,
                              std::vector<std::vector<uint8_t>>& bodies) {
     g_ultimo_gpu = false;
     if (!in || n == 0 || chunk_size == 0 || chunk_size > 65536 || n > 0xFFFFFFFFull)
@@ -2030,7 +2041,14 @@ bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size,
         cudaGetLastError();
         return false;
     }
-    k_encode_lzvn_chunks<<<(unsigned)nch, 256>>>(g_le.in, (uint32_t)n, (uint32_t)chunk_size,
+    const uint8_t* src_dev = g_le.in;
+    if (filtro != 0) {
+        if (n > 0x7FFFFFFFull) return false;
+        if (!le_alloc(reinterpret_cast<void**>(&g_le.filt), g_le.cap_filt, n)) return false;
+        if (!filtro_aplicar_chunks_dev(filtro, g_le.in, g_le.filt, n, chunk_size)) return false;
+        src_dev = g_le.filt;
+    }
+    k_encode_lzvn_chunks<<<(unsigned)nch, 256>>>(src_dev, (uint32_t)n, (uint32_t)chunk_size,
                                                  (uint32_t)nch, g_le.out, cap, g_le.lens);
     if (cudaGetLastError() != cudaSuccess) return false;
     std::vector<uint32_t> h_lens(nch);
@@ -2055,14 +2073,14 @@ bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size,
 }
 
 bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_size, int nivel,
-                           std::vector<std::vector<uint8_t>>& bodies) {
+                           int filtro, std::vector<std::vector<uint8_t>>& bodies) {
     (void)nivel;  // GPU usa matching LZ77 proprio (nivel/HC nao alteram o stream GPU)
     g_ultimo_gpu = false;
     if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9 || alg == 25)) return false;
     if (!in || n == 0 || chunk_size == 0) return false;
     if (n > 0xFFFFFFFFull) return false;
     if (alg == 25 && chunk_size <= 65536)
-        return compress_lzvn_small_gpu(in, n, chunk_size, bodies);
+        return compress_lzvn_small_gpu(in, n, chunk_size, filtro, bodies);
     int min_len, max_len, janela, cadeia;
     if (alg == 3 || alg == 4) {
         // max_len moderado (como o Deflate CUDA): o custo do k_cands cresce
@@ -2150,10 +2168,12 @@ static bool dd_alloc(void** p, size_t& cap, size_t need) {
 bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
                              const std::vector<size_t>& lens,
                              const std::vector<uint64_t>& expected,
+                             const std::vector<int>& filtros,
                              std::vector<std::vector<uint8_t>>& outs) {
     g_ultimo_gpu = false;
     if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9 || alg == 25)) return false;
     if (bodies.size() != lens.size() || bodies.size() != expected.size()) return false;
+    if (filtros.size() != bodies.size()) return false;
     outs.clear();
     outs.resize(bodies.size());
     std::vector<size_t> pending;
@@ -2272,6 +2292,7 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
             for (int k = 0; k < n; ++k)
                 if (h_tok_n[(size_t)k] < 0) ok = false;
         }
+        uint8_t* d_res = d_out;
         if (ok) {
             int t = 256;
             int blocks = (int)((go + (uint32_t)t - 1) / (uint32_t)t);
@@ -2314,8 +2335,60 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
                 k_gather_lz<<<blocks, t>>>(cur, d_init, d_out, go);
                 if (cudaGetLastError() != cudaSuccess) ok = false;
             }
+            // Filtro reverso no dispositivo (d_init vira o buffer de saida final
+            // quando ha algum job filtrado; evita H2D/D2H extra do filtro).
+            if (ok) {
+                int f_uni = filtros[group[0]];
+                bool uniforme = true;
+                for (int k = 1; k < n; ++k)
+                    if (filtros[group[(size_t)k]] != f_uni) { uniforme = false; break; }
+                if (uniforme && f_uni == 1) {
+                    if (!delta_revert_jobs_dev(d_out, d_init, go, d_ooff, d_ocap, n))
+                        ok = false;
+                    else
+                        d_res = d_init;
+                } else if (uniforme && f_uni == 2) {
+                    std::vector<uint32_t> h_off((size_t)n), h_cap((size_t)n);
+                    for (int k = 0; k < n; ++k) {
+                        h_off[(size_t)k] = (uint32_t)h_ooff[(size_t)k];
+                        h_cap[(size_t)k] = h_ocap[(size_t)k];
+                    }
+                    if (!bcj_gpu_jobs_dev(true, d_out, d_init, go, d_ooff, d_ocap, n,
+                                          h_off, h_cap))
+                        ok = false;
+                    else
+                        d_res = d_init;
+                } else {
+                    bool algum_f = false;
+                    for (int k = 0; k < n; ++k)
+                        if (filtros[group[(size_t)k]] != 0) { algum_f = true; break; }
+                    if (algum_f) {
+                        for (int k = 0; k < n && ok; ++k) {
+                            size_t j = group[(size_t)k];
+                            int f = filtros[j];
+                            size_t off = (size_t)h_ooff[(size_t)k];
+                            uint32_t len = h_ocap[(size_t)k];
+                            if (len == 0) continue;
+                            if (f == 0) {
+                                if (cudaMemcpyAsync(d_init + off, d_out + off, len,
+                                                    cudaMemcpyDeviceToDevice) != cudaSuccess) {
+                                    cudaGetLastError();
+                                    ok = false;
+                                }
+                            } else {
+                                if (f != 1 && f != 2 && f != 3) { ok = false; break; }
+                                if (!filtro_dev(f, true, d_out + off, d_init + off, len)) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        d_res = d_init;
+                    }
+                }
+            }
         }
-        if (ok && cudaMemcpy(h_out.data(), d_out, (size_t)group_out,
+        if (ok && cudaMemcpy(h_out.data(), d_res, (size_t)group_out,
                              cudaMemcpyDeviceToHost) != cudaSuccess)
             ok = false;
         if (!ok) {
@@ -2340,6 +2413,15 @@ __global__ void k_filtro_delta_enc(const uint8_t* __restrict__ in,
     uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     out[i] = (i == 0) ? in[0] : (uint8_t)(in[i] - in[i - 1]);
+}
+
+__global__ void k_filtro_delta_enc_chunks(const uint8_t* __restrict__ in,
+                                          uint8_t* __restrict__ out, uint32_t n,
+                                          uint32_t chunk_size) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    uint32_t base = (i / chunk_size) * chunk_size;
+    out[i] = (i == base) ? in[i] : (uint8_t)(in[i] - in[i - 1]);
 }
 
 __global__ void k_filtro_shuffle4_enc(const uint8_t* __restrict__ in,
@@ -2379,16 +2461,25 @@ __global__ void k_filtro_shuffle4_dec(const uint8_t* __restrict__ in,
     }
 }
 
-__device__ __forceinline__ bool dev_bcj_cand(const uint8_t* in, uint32_t n, uint32_t i) {
-    return ((uint64_t)i + 5ull <= (uint64_t)n) && (in[i] == 0xE8u || in[i] == 0xE9u);
+__device__ __forceinline__ bool dev_bcj_cand(const uint8_t* in, uint32_t n,
+                                             uint32_t chunk_size, uint32_t i) {
+    if ((uint64_t)i + 5ull > (uint64_t)n) return false;
+    uint64_t chunk_end = (uint64_t)n;
+    if (chunk_size > 0u && (uint64_t)chunk_size < (uint64_t)n) {
+        uint32_t ci = i / chunk_size;
+        uint64_t ce = (uint64_t)(ci + 1u) * (uint64_t)chunk_size;
+        if (ce < chunk_end) chunk_end = ce;
+    }
+    if ((uint64_t)i + 5ull > chunk_end) return false;
+    return in[i] == 0xE8u || in[i] == 0xE9u;
 }
 
 __global__ void k_bcj_count(const uint8_t* __restrict__ in, uint32_t n,
-                            uint32_t* __restrict__ counts) {
+                            uint32_t chunk_size, uint32_t* __restrict__ counts) {
     uint32_t tid = threadIdx.x;
     uint32_t b = blockIdx.x;
     uint32_t i = b * 256u + tid;
-    bool cand = dev_bcj_cand(in, n, i);
+    bool cand = dev_bcj_cand(in, n, chunk_size, i);
     unsigned mask = __ballot_sync(0xFFFFFFFFu, cand);
     __shared__ uint32_t wc[8];
     if ((tid & 31u) == 0) wc[tid >> 5] = (uint32_t)__popc(mask);
@@ -2401,12 +2492,13 @@ __global__ void k_bcj_count(const uint8_t* __restrict__ in, uint32_t n,
 }
 
 __global__ void k_bcj_scatter(const uint8_t* __restrict__ in, uint32_t n,
+                              uint32_t chunk_size,
                               const uint32_t* __restrict__ incl_offsets,
                               uint32_t* __restrict__ cand_pos) {
     uint32_t tid = threadIdx.x;
     uint32_t b = blockIdx.x;
     uint32_t i = b * 256u + tid;
-    bool cand = dev_bcj_cand(in, n, i);
+    bool cand = dev_bcj_cand(in, n, chunk_size, i);
     unsigned mask = __ballot_sync(0xFFFFFFFFu, cand);
     uint32_t lane = tid & 31u, warp = tid >> 5;
     __shared__ uint32_t wc[8], wp[8];
@@ -2425,13 +2517,18 @@ __global__ void k_bcj_scatter(const uint8_t* __restrict__ in, uint32_t n,
 }
 
 __global__ void k_bcj_apply(const uint8_t* __restrict__ in, uint8_t* __restrict__ out,
-                            const uint32_t* __restrict__ pos, uint32_t cnt, int reverter) {
+                            const uint32_t* __restrict__ pos, uint32_t cnt, int reverter,
+                            uint32_t n, uint32_t chunk_size) {
     uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= cnt) return;
     uint32_t i = pos[idx];
+    uint32_t chunk_start = 0u;
+    if (chunk_size > 0u && chunk_size < n)
+        chunk_start = (i / chunk_size) * chunk_size;
+    uint32_t li = i - chunk_start;
     uint32_t rel = (uint32_t)in[i + 1] | ((uint32_t)in[i + 2] << 8) |
                    ((uint32_t)in[i + 3] << 16) | ((uint32_t)in[i + 4] << 24);
-    uint32_t val = reverter ? (rel - (i + 5u)) : (rel + (i + 5u));
+    uint32_t val = reverter ? (rel - (li + 5u)) : (rel + (li + 5u));
     out[i + 1] = (uint8_t)val;
     out[i + 2] = (uint8_t)(val >> 8);
     out[i + 3] = (uint8_t)(val >> 16);
@@ -2455,6 +2552,143 @@ __global__ void k_crc32_segments(const uint8_t* __restrict__ data, uint32_t nseg
     for (uint32_t i = 0; i < 512u; ++i)
         c = tab[(c ^ data[start + i]) & 0xFFu] ^ (c >> 8);
     crcs[idx] = c ^ 0xFFFFFFFFu;
+}
+
+__device__ __forceinline__ void dev_job_span(const uint32_t* __restrict__ off,
+                                             const uint32_t* __restrict__ cap, int njobs,
+                                             uint32_t i, uint32_t& st, uint32_t& en) {
+    int lo = 0, hi = njobs - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) >> 1;
+        if (off[mid] <= i) lo = mid;
+        else hi = mid - 1;
+    }
+    st = off[lo];
+    en = st + cap[lo];
+}
+
+__global__ void k_bcj_count_layout(const uint8_t* __restrict__ in, uint32_t n,
+                                   const uint32_t* __restrict__ off,
+                                   const uint32_t* __restrict__ cap, int njobs,
+                                   uint32_t* __restrict__ counts) {
+    uint32_t tid = threadIdx.x;
+    uint32_t b = blockIdx.x;
+    uint32_t i = b * 256u + tid;
+    bool cand = false;
+    if (i < n) {
+        uint32_t st, en;
+        dev_job_span(off, cap, njobs, i, st, en);
+        if ((uint64_t)i + 5ull <= (uint64_t)en &&
+            (in[i] == 0xE8u || in[i] == 0xE9u))
+            cand = true;
+    }
+    unsigned mask = __ballot_sync(0xFFFFFFFFu, cand);
+    __shared__ uint32_t wc[8];
+    if ((tid & 31u) == 0) wc[tid >> 5] = (uint32_t)__popc(mask);
+    __syncthreads();
+    if (tid == 0) {
+        uint32_t s = 0;
+        for (int k = 0; k < 8; ++k) s += wc[k];
+        counts[b] = s;
+    }
+}
+
+__global__ void k_bcj_scatter_layout(const uint8_t* __restrict__ in, uint32_t n,
+                                     const uint32_t* __restrict__ off,
+                                     const uint32_t* __restrict__ cap, int njobs,
+                                     const uint32_t* __restrict__ incl_offsets,
+                                     uint32_t* __restrict__ cand_pos) {
+    uint32_t tid = threadIdx.x;
+    uint32_t b = blockIdx.x;
+    uint32_t i = b * 256u + tid;
+    bool cand = false;
+    if (i < n) {
+        uint32_t st, en;
+        dev_job_span(off, cap, njobs, i, st, en);
+        if ((uint64_t)i + 5ull <= (uint64_t)en &&
+            (in[i] == 0xE8u || in[i] == 0xE9u))
+            cand = true;
+    }
+    unsigned mask = __ballot_sync(0xFFFFFFFFu, cand);
+    uint32_t lane = tid & 31u, warp = tid >> 5;
+    __shared__ uint32_t wc[8], wp[8];
+    if (lane == 0) wc[warp] = (uint32_t)__popc(mask);
+    __syncthreads();
+    if (tid == 0) {
+        uint32_t s = 0;
+        for (int k = 0; k < 8; ++k) { wp[k] = s; s += wc[k]; }
+    }
+    __syncthreads();
+    if (cand) {
+        uint32_t base = (b == 0) ? 0u : incl_offsets[b - 1];
+        uint32_t rank = wp[warp] + (uint32_t)__popc(mask & ((1u << lane) - 1u));
+        cand_pos[base + rank] = i;
+    }
+}
+
+__global__ void k_bcj_apply_layout(const uint8_t* __restrict__ in,
+                                   uint8_t* __restrict__ out,
+                                   const uint32_t* __restrict__ pos, uint32_t cnt,
+                                   int reverter, const uint32_t* __restrict__ off,
+                                   const uint32_t* __restrict__ cap, int njobs) {
+    uint32_t idx = blockIdx.x * blockDim.x + threadIdx.x;
+    if (idx >= cnt) return;
+    uint32_t i = pos[idx];
+    uint32_t st, en;
+    dev_job_span(off, cap, njobs, i, st, en);
+    uint32_t li = i - st;
+    uint32_t rel = (uint32_t)in[i + 1] | ((uint32_t)in[i + 2] << 8) |
+                   ((uint32_t)in[i + 3] << 16) | ((uint32_t)in[i + 4] << 24);
+    uint32_t val = reverter ? (rel - (li + 5u)) : (rel + (li + 5u));
+    out[i + 1] = (uint8_t)val;
+    out[i + 2] = (uint8_t)(val >> 8);
+    out[i + 3] = (uint8_t)(val >> 16);
+    out[i + 4] = (uint8_t)(val >> 24);
+}
+
+__global__ void k_job_bases(const uint8_t* __restrict__ scan,
+                            const uint32_t* __restrict__ off, int njobs,
+                            uint8_t* __restrict__ base) {
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= njobs) return;
+    base[j] = (off[j] == 0u) ? (uint8_t)0 : scan[off[j] - 1u];
+}
+
+__global__ void k_delta_fix(uint8_t* __restrict__ buf, const uint8_t* __restrict__ base,
+                            const uint32_t* __restrict__ off,
+                            const uint32_t* __restrict__ cap, int njobs, uint32_t n) {
+    uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    (void)cap;
+    int lo = 0, hi = njobs - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) >> 1;
+        if (off[mid] <= i) lo = mid;
+        else hi = mid - 1;
+    }
+    buf[i] = (uint8_t)(buf[i] - base[lo]);
+}
+
+__global__ void k_crc32_segs_desc(const uint8_t* __restrict__ data,
+                                  const uint32_t* __restrict__ seg_off,
+                                  const uint16_t* __restrict__ seg_len,
+                                  uint32_t nseg, uint32_t* __restrict__ out) {
+    __shared__ uint32_t tab[256];
+    uint32_t tid = threadIdx.x;
+    if (tid < 256u) {
+        uint32_t c = tid;
+        for (int k = 0; k < 8; ++k) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+        tab[tid] = c;
+    }
+    __syncthreads();
+    uint32_t idx = blockIdx.x * blockDim.x + tid;
+    if (idx >= nseg) return;
+    uint32_t off = seg_off[idx];
+    uint32_t len = (uint32_t)seg_len[idx];
+    uint32_t c = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < len; ++i)
+        c = tab[(c ^ data[off + i]) & 0xFFu] ^ (c >> 8);
+    out[idx] = c ^ 0xFFFFFFFFu;
 }
 
 __global__ void k_crc64_segments(const uint8_t* __restrict__ data, uint32_t nseg,
@@ -2625,6 +2859,11 @@ struct FiltroDev {
     size_t cap_crc32r = 0;
     uint64_t* crc64r = nullptr;
     size_t cap_crc64r = 0;
+    uint32_t* seg_off = nullptr;
+    uint16_t* seg_len = nullptr;
+    size_t cap_seg_off = 0, cap_seg_len = 0;
+    uint8_t* job_base = nullptr;
+    size_t cap_job_base = 0;
 };
 static FiltroDev g_fd;
 
@@ -2646,9 +2885,10 @@ static bool grow_dev(void** p, size_t& cap, size_t need) {
     return true;
 }
 
-static bool bcj_gpu_host(bool reverter, uint32_t n) {
+static bool bcj_gpu_dev(bool reverter, const uint8_t* d_in, uint8_t* d_out, uint32_t n,
+                        uint32_t chunk_size) {
     if (n < 5u) {
-        if (cudaMemcpyAsync(g_fd.out, g_fd.in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+        if (cudaMemcpyAsync(d_out, d_in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
             cudaGetLastError();
             return false;
         }
@@ -2661,7 +2901,7 @@ static bool bcj_gpu_host(bool reverter, uint32_t n) {
         return false;
     if (!grow_dev((void**)&g_fd.offsets, g_fd.cap_offsets, (size_t)nblocks * sizeof(uint32_t)))
         return false;
-    k_bcj_count<<<nblocks, 256>>>(g_fd.in, n, g_fd.counts);
+    k_bcj_count<<<nblocks, 256>>>(d_in, n, chunk_size, g_fd.counts);
     if (cudaGetLastError() != cudaSuccess) return false;
     size_t tmp_bytes = 0;
     if (cub::DeviceScan::InclusiveSum(nullptr, tmp_bytes, g_fd.counts, g_fd.offsets,
@@ -2682,7 +2922,7 @@ static bool bcj_gpu_host(bool reverter, uint32_t n) {
         return false;
     }
     if (total == 0) {
-        if (cudaMemcpyAsync(g_fd.out, g_fd.in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+        if (cudaMemcpyAsync(d_out, d_in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
             cudaGetLastError();
             return false;
         }
@@ -2691,7 +2931,7 @@ static bool bcj_gpu_host(bool reverter, uint32_t n) {
     if (total > n / 8u + 64u) return false;  // patologico: cai no CPU
     if (!grow_dev((void**)&g_fd.cand, g_fd.cap_cand, (size_t)total * sizeof(uint32_t)))
         return false;
-    k_bcj_scatter<<<nblocks, 256>>>(g_fd.in, n, g_fd.offsets, g_fd.cand);
+    k_bcj_scatter<<<nblocks, 256>>>(d_in, n, chunk_size, g_fd.offsets, g_fd.cand);
     if (cudaGetLastError() != cudaSuccess) return false;
     std::vector<uint32_t> h_cand(total);
     if (cudaMemcpy(h_cand.data(), g_fd.cand, (size_t)total * sizeof(uint32_t),
@@ -2702,15 +2942,22 @@ static bool bcj_gpu_host(bool reverter, uint32_t n) {
     std::vector<uint32_t> h_sel;
     h_sel.reserve(total / 2u + 1u);
     uint64_t next = 0;
+    uint32_t cur_chunk = 0xFFFFFFFFu;
+    bool multi = chunk_size > 0u && (uint64_t)chunk_size < (uint64_t)n;
     for (uint32_t k = 0; k < total; ++k) {
         uint32_t p = h_cand[k];
+        uint32_t ci = multi ? (p / chunk_size) : 0u;
+        if (ci != cur_chunk) {
+            cur_chunk = ci;
+            next = 0;
+        }
         if ((uint64_t)p >= next) {
             h_sel.push_back(p);
             next = (uint64_t)p + 5ull;
         }
     }
     if (h_sel.empty()) {
-        if (cudaMemcpyAsync(g_fd.out, g_fd.in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+        if (cudaMemcpyAsync(d_out, d_in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
             cudaGetLastError();
             return false;
         }
@@ -2724,14 +2971,211 @@ static bool bcj_gpu_host(bool reverter, uint32_t n) {
         cudaGetLastError();
         return false;
     }
-    if (cudaMemcpyAsync(g_fd.out, g_fd.in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+    if (cudaMemcpyAsync(d_out, d_in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
         cudaGetLastError();
         return false;
     }
     uint32_t blocks = (nsel + 255u) / 256u;
-    k_bcj_apply<<<blocks, 256>>>(g_fd.in, g_fd.out, g_fd.sel, nsel, reverter ? 1 : 0);
+    k_bcj_apply<<<blocks, 256>>>(d_in, d_out, g_fd.sel, nsel, reverter ? 1 : 0, n, chunk_size);
     if (cudaGetLastError() != cudaSuccess) return false;
     return true;
+}
+
+bool filtro_dev(int filtro, bool reverter, const uint8_t* d_in, uint8_t* d_out, uint32_t n) {
+    if (!d_in || !d_out || n == 0 || n > 0x7FFFFFFFu) return false;
+    if (filtro < 1 || filtro > 3) return false;
+    bool ok = false;
+    if (filtro == 1) {
+        if (!reverter) {
+            uint32_t blocks = (n + 255u) / 256u;
+            k_filtro_delta_enc<<<blocks, 256>>>(d_in, d_out, n);
+            ok = cudaGetLastError() == cudaSuccess;
+        } else {
+            size_t bytes = 0;
+            cudaError_t e = cub::DeviceScan::InclusiveSum(nullptr, bytes, d_in, d_out, (int)n, 0);
+            if (e == cudaSuccess && grow_dev(&g_fd.tmp, g_fd.cap_tmp, bytes ? bytes : 1)) {
+                e = cub::DeviceScan::InclusiveSum(g_fd.tmp, bytes, d_in, d_out, (int)n, 0);
+                ok = e == cudaSuccess;
+            }
+            if (!ok) cudaGetLastError();
+        }
+    } else if (filtro == 2) {
+        ok = bcj_gpu_dev(reverter, d_in, d_out, n, 0u);
+    } else {
+        uint32_t q = n / 4u, r = n % 4u;
+        if (q > 0) {
+            uint32_t blocks = (q + 255u) / 256u;
+            if (!reverter)
+                k_filtro_shuffle4_enc<<<blocks, 256>>>(d_in, d_out, q);
+            else
+                k_filtro_shuffle4_dec<<<blocks, 256>>>(d_in, d_out, q);
+            ok = cudaGetLastError() == cudaSuccess;
+            if (ok && r > 0 &&
+                cudaMemcpyAsync(d_out + (size_t)4u * q, d_in + (size_t)4u * q, r,
+                                cudaMemcpyDeviceToDevice) != cudaSuccess) {
+                cudaGetLastError();
+                ok = false;
+            }
+        } else {
+            ok = cudaMemcpyAsync(d_out, d_in, r, cudaMemcpyDeviceToDevice) == cudaSuccess;
+            if (!ok) cudaGetLastError();
+        }
+    }
+    return ok;
+}
+
+static bool bcj_gpu_jobs_dev(bool reverter, const uint8_t* d_in, uint8_t* d_out,
+                             uint32_t n, const uint32_t* d_off, const uint32_t* d_cap,
+                             int njobs, const std::vector<uint32_t>& h_off,
+                             const std::vector<uint32_t>& h_cap) {
+    if (njobs <= 0) return false;
+    if (n < 5u) {
+        if (cudaMemcpyAsync(d_out, d_in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        return true;
+    }
+    if (n > 0xFFFFFFFFu - 256u) return false;
+    uint32_t nblocks = (n + 255u) / 256u;
+    if (nblocks > 0x7FFFFFFFu) return false;
+    if (!grow_dev((void**)&g_fd.counts, g_fd.cap_counts, (size_t)nblocks * sizeof(uint32_t)))
+        return false;
+    if (!grow_dev((void**)&g_fd.offsets, g_fd.cap_offsets, (size_t)nblocks * sizeof(uint32_t)))
+        return false;
+    k_bcj_count_layout<<<nblocks, 256>>>(d_in, n, d_off, d_cap, njobs, g_fd.counts);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    size_t tmp_bytes = 0;
+    if (cub::DeviceScan::InclusiveSum(nullptr, tmp_bytes, g_fd.counts, g_fd.offsets,
+                                      (int)nblocks, 0) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    if (!grow_dev(&g_fd.tmp, g_fd.cap_tmp, tmp_bytes ? tmp_bytes : 1)) return false;
+    if (cub::DeviceScan::InclusiveSum(g_fd.tmp, tmp_bytes, g_fd.counts, g_fd.offsets,
+                                      (int)nblocks, 0) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    uint32_t total = 0;
+    if (cudaMemcpy(&total, g_fd.offsets + (nblocks - 1u), sizeof(uint32_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    if (total == 0) {
+        if (cudaMemcpyAsync(d_out, d_in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        return true;
+    }
+    if (total > n / 8u + 64u) return false;
+    if (!grow_dev((void**)&g_fd.cand, g_fd.cap_cand, (size_t)total * sizeof(uint32_t)))
+        return false;
+    k_bcj_scatter_layout<<<nblocks, 256>>>(d_in, n, d_off, d_cap, njobs, g_fd.offsets,
+                                           g_fd.cand);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    std::vector<uint32_t> h_cand(total);
+    if (cudaMemcpy(h_cand.data(), g_fd.cand, (size_t)total * sizeof(uint32_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    std::vector<uint32_t> h_sel;
+    h_sel.reserve(total / 2u + 1u);
+    size_t job = 0;
+    uint64_t next = 0;
+    for (uint32_t k = 0; k < total; ++k) {
+        uint32_t p = h_cand[k];
+        while (job < h_off.size() &&
+               (uint64_t)p >= (uint64_t)h_off[job] + (uint64_t)h_cap[job]) {
+            ++job;
+            next = 0;
+        }
+        if (job >= h_off.size()) break;
+        if ((uint64_t)p < (uint64_t)h_off[job]) continue;
+        if ((uint64_t)p >= next) {
+            h_sel.push_back(p);
+            next = (uint64_t)p + 5ull;
+        }
+    }
+    if (h_sel.empty()) {
+        if (cudaMemcpyAsync(d_out, d_in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        return true;
+    }
+    uint32_t nsel = (uint32_t)h_sel.size();
+    if (!grow_dev((void**)&g_fd.sel, g_fd.cap_sel, (size_t)nsel * sizeof(uint32_t)))
+        return false;
+    if (cudaMemcpy(g_fd.sel, h_sel.data(), (size_t)nsel * sizeof(uint32_t),
+                   cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    if (cudaMemcpyAsync(d_out, d_in, n, cudaMemcpyDeviceToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    uint32_t blocks = (nsel + 255u) / 256u;
+    k_bcj_apply_layout<<<blocks, 256>>>(d_in, d_out, g_fd.sel, nsel, reverter ? 1 : 0,
+                                        d_off, d_cap, njobs);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    return true;
+}
+
+static bool delta_revert_jobs_dev(const uint8_t* d_in, uint8_t* d_out, uint32_t n,
+                                  const uint32_t* d_off, const uint32_t* d_cap,
+                                  int njobs) {
+    if (n == 0) return true;
+    if (n > 0x7FFFFFFFu) return false;
+    size_t bytes = 0;
+    cudaError_t e = cub::DeviceScan::InclusiveSum(nullptr, bytes, d_in, d_out, (int)n, 0);
+    if (e != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    if (!grow_dev(&g_fd.tmp, g_fd.cap_tmp, bytes ? bytes : 1)) return false;
+    e = cub::DeviceScan::InclusiveSum(g_fd.tmp, bytes, d_in, d_out, (int)n, 0);
+    if (e != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    if (!grow_dev((void**)&g_fd.job_base, g_fd.cap_job_base, (size_t)njobs))
+        return false;
+    uint32_t jb = (uint32_t)((njobs + 255) / 256);
+    k_job_bases<<<jb, 256>>>(d_out, d_off, njobs, g_fd.job_base);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    uint32_t blocks = (n + 255u) / 256u;
+    k_delta_fix<<<blocks, 256>>>(d_out, g_fd.job_base, d_off, d_cap, njobs, n);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    return true;
+}
+
+bool filtro_aplicar_chunks_dev(int filtro, const uint8_t* d_in, uint8_t* d_out, size_t n,
+                               size_t chunk_size) {
+    if (!d_in || !d_out || n == 0 || n > 0x7FFFFFFFull || chunk_size == 0 ||
+        chunk_size > 0xFFFFFFFFull)
+        return false;
+    uint32_t nn = (uint32_t)n;
+    uint32_t cs = (uint32_t)chunk_size;
+    if (filtro == 1) {
+        uint32_t blocks = (nn + 255u) / 256u;
+        k_filtro_delta_enc_chunks<<<blocks, 256>>>(d_in, d_out, nn, cs);
+        return cudaGetLastError() == cudaSuccess;
+    }
+    if (filtro == 2) return bcj_gpu_dev(false, d_in, d_out, nn, cs);
+    if (filtro == 3) {
+        for (size_t off = 0; off < n; off += chunk_size) {
+            size_t clen = n - off;
+            if (clen > chunk_size) clen = chunk_size;
+            if (!filtro_dev(3, false, d_in + off, d_out + off, (uint32_t)clen)) return false;
+        }
+        return true;
+    }
+    return false;
 }
 
 bool filtro_gpu_host(int filtro, bool reverter, const uint8_t* in, uint8_t* out, size_t n) {
@@ -2743,46 +3187,7 @@ bool filtro_gpu_host(int filtro, bool reverter, const uint8_t* in, uint8_t* out,
         cudaGetLastError();
         return false;
     }
-    uint32_t nn = (uint32_t)n;
-    bool ok = false;
-    if (filtro == 1) {
-        if (!reverter) {
-            uint32_t blocks = (nn + 255u) / 256u;
-            k_filtro_delta_enc<<<blocks, 256>>>(g_fd.in, g_fd.out, nn);
-            ok = cudaGetLastError() == cudaSuccess;
-        } else {
-            size_t bytes = 0;
-            cudaError_t e = cub::DeviceScan::InclusiveSum(nullptr, bytes, g_fd.in, g_fd.out,
-                                                          (int)nn, 0);
-            if (e == cudaSuccess && grow_dev(&g_fd.tmp, g_fd.cap_tmp, bytes ? bytes : 1)) {
-                e = cub::DeviceScan::InclusiveSum(g_fd.tmp, bytes, g_fd.in, g_fd.out, (int)nn, 0);
-                ok = e == cudaSuccess;
-            }
-            if (!ok) cudaGetLastError();
-        }
-    } else if (filtro == 2) {
-        ok = bcj_gpu_host(reverter, nn);
-    } else {
-        uint32_t q = nn / 4u, r = nn % 4u;
-        if (q > 0) {
-            uint32_t blocks = (q + 255u) / 256u;
-            if (!reverter)
-                k_filtro_shuffle4_enc<<<blocks, 256>>>(g_fd.in, g_fd.out, q);
-            else
-                k_filtro_shuffle4_dec<<<blocks, 256>>>(g_fd.in, g_fd.out, q);
-            ok = cudaGetLastError() == cudaSuccess;
-            if (ok && r > 0 &&
-                cudaMemcpyAsync(g_fd.out + (size_t)4u * q, g_fd.in + (size_t)4u * q, r,
-                                cudaMemcpyDeviceToDevice) != cudaSuccess) {
-                cudaGetLastError();
-                ok = false;
-            }
-        } else {
-            ok = cudaMemcpyAsync(g_fd.out, g_fd.in, r, cudaMemcpyDeviceToDevice) == cudaSuccess;
-            if (!ok) cudaGetLastError();
-        }
-    }
-    if (!ok) return false;
+    if (!filtro_dev(filtro, reverter, g_fd.in, g_fd.out, (uint32_t)n)) return false;
     if (cudaMemcpy(out, g_fd.out, n, cudaMemcpyDeviceToHost) != cudaSuccess) {
         cudaGetLastError();
         return false;
@@ -2819,6 +3224,89 @@ bool crc32_gpu_host(const uint8_t* in, size_t n, uint32_t& out) {
         acc = crc32_combine_generic(acc, tc, tail);
     }
     out = acc;
+    return true;
+}
+
+bool crc32_chunks_gpu_host(const uint8_t* in, size_t n,
+                           const std::vector<uint64_t>& chunk_lens,
+                           std::vector<uint32_t>& crcs) {
+    crcs.clear();
+    if (n > 0x7FFFFFFFull || (n > 0 && !in)) return false;
+    uint64_t soma = 0;
+    for (uint64_t cl : chunk_lens) {
+        if (cl > (uint64_t)n - soma) return false;
+        soma += cl;
+    }
+    if (soma != (uint64_t)n) return false;
+    if (n == 0) {
+        crcs.assign(chunk_lens.size(), 0);
+        return true;
+    }
+    size_t total_segs = 0;
+    for (uint64_t cl : chunk_lens) total_segs += (size_t)((cl + 511ull) / 512ull);
+    if (total_segs == 0 || total_segs > (1u << 22)) return false;
+    std::vector<uint32_t> h_off;
+    std::vector<uint16_t> h_len;
+    h_off.reserve(total_segs);
+    h_len.reserve(total_segs);
+    std::vector<uint32_t> bases(chunk_lens.size()), fulls(chunk_lens.size()),
+        tails(chunk_lens.size());
+    uint64_t pos = 0;
+    for (size_t ci = 0; ci < chunk_lens.size(); ++ci) {
+        uint64_t cl = chunk_lens[ci];
+        uint64_t full = cl / 512ull, tail = cl % 512ull;
+        bases[ci] = (uint32_t)h_off.size();
+        fulls[ci] = (uint32_t)full;
+        tails[ci] = (uint32_t)tail;
+        for (uint64_t j = 0; j < full; ++j) {
+            h_off.push_back((uint32_t)(pos + j * 512ull));
+            h_len.push_back(512u);
+        }
+        if (tail) {
+            h_off.push_back((uint32_t)(pos + full * 512ull));
+            h_len.push_back((uint16_t)tail);
+        }
+        pos += cl;
+    }
+    size_t nseg = h_off.size();
+    if (!grow_dev((void**)&g_fd.crc_in, g_fd.cap_crc_in, n)) return false;
+    if (!grow_dev((void**)&g_fd.seg_off, g_fd.cap_seg_off, nseg * sizeof(uint32_t)))
+        return false;
+    if (!grow_dev((void**)&g_fd.seg_len, g_fd.cap_seg_len, nseg * sizeof(uint16_t)))
+        return false;
+    if (!grow_dev((void**)&g_fd.crc32r, g_fd.cap_crc32r, nseg * sizeof(uint32_t)))
+        return false;
+    if (cudaMemcpy(g_fd.crc_in, in, n, cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    if (cudaMemcpy(g_fd.seg_off, h_off.data(), nseg * sizeof(uint32_t),
+                   cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(g_fd.seg_len, h_len.data(), nseg * sizeof(uint16_t),
+                   cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    uint32_t blocks = (uint32_t)((nseg + 255u) / 256u);
+    k_crc32_segs_desc<<<blocks, 256>>>(g_fd.crc_in, g_fd.seg_off, g_fd.seg_len,
+                                       (uint32_t)nseg, g_fd.crc32r);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    std::vector<uint32_t> h_seg(nseg);
+    if (cudaMemcpy(h_seg.data(), g_fd.crc32r, nseg * sizeof(uint32_t),
+                   cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    static const Crc32Mat512 mat;
+    crcs.resize(chunk_lens.size());
+    for (size_t ci = 0; ci < chunk_lens.size(); ++ci) {
+        uint32_t acc = 0;
+        uint32_t base = bases[ci], full = fulls[ci], tail = tails[ci];
+        for (uint32_t j = 0; j < full; ++j)
+            acc = gf2_times32(mat.m, acc) ^ h_seg[base + j];
+        if (tail) acc = crc32_combine_generic(acc, h_seg[base + full], tail);
+        crcs[ci] = acc;
+    }
     return true;
 }
 

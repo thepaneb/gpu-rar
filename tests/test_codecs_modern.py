@@ -558,11 +558,11 @@ def main() -> int:
                     raise RuntimeError(f"cuda_crc64: {cuda_erro()}")
                 return int(c.value)
 
-            def cpu_gpurar(dados: bytes, chunk: int) -> bytes:
+            def cpu_gpurar(dados: bytes, chunk: int, filtro: int = 0) -> bytes:
                 p = ctypes.c_void_p()
                 n = ctypes.c_uint64(0)
                 rc = lib.gpurar_core_gpurar_compress_ex_progresso(
-                    dados if dados else b"\x00", len(dados), chunk, 25, 0, 0,
+                    dados if dados else b"\x00", len(dados), chunk, 25, 0, filtro,
                     None, None, ctypes.byref(p), ctypes.byref(n))
                 if rc != 0:
                     raise RuntimeError(f"cpu_gpurar lzvn: {erro_core()}")
@@ -644,11 +644,33 @@ def main() -> int:
                 blob_cpu = cpu_gpurar(dados_gpu, chunk_gpu)
                 checa(cuda_dec(blob_cpu, len(dados_gpu)) == dados_gpu and cuda_motor() == "gpu",
                       "CUDA LZVN: CPU->GPU decodifica stream do vendor byte-identico")
-                # filtro no lote CUDA
-                blob_f = cuda_comp(dados_gpu, chunk_gpu, 1)
-                checa(cuda_motor() == "gpu" and
-                      cuda_dec(blob_f, len(dados_gpu)) == dados_gpu and cuda_motor() == "gpu",
-                      "CUDA LZVN: filtro delta no lote GPU (compress+decompress)")
+                # filtros fundidos no lote: compressao aplica no dispositivo e
+                # descompressao reverte no dispositivo antes do D2H
+                for filtro, fname in ((1, "delta"), (2, "bcj"), (3, "shuffle")):
+                    blob_f = cuda_comp(dados_gpu, chunk_gpu, filtro)
+                    ok_ff = (cuda_motor() == "gpu" and
+                             cuda_dec(blob_f, len(dados_gpu)) == dados_gpu and
+                             cuda_motor() == "gpu")
+                    if ok_ff:
+                        # valida o primeiro chunk (mini-header + corpo) pelo CPU
+                        for algc, payload, clen in chunks_lzvn(blob_f):
+                            if algc == 25:
+                                pp = ctypes.c_void_p()
+                                nn = ctypes.c_uint64(0)
+                                rc_v = lib.gpurar_core_codec_descomprimir(
+                                    25, payload, len(payload), clen, None, None,
+                                    ctypes.byref(pp), ctypes.byref(nn))
+                                if rc_v != 0:
+                                    ok_ff = False
+                                else:
+                                    lib.gpurar_core_free(pp)
+                                break
+                    checa(ok_ff, f"CUDA LZVN: filtro {fname} fundido no lote GPU "
+                                 f"(compress+decompress)")
+                    blob_cpu_f = cpu_gpurar(dados_gpu, chunk_gpu, filtro)
+                    checa(cuda_dec(blob_cpu_f, len(dados_gpu)) == dados_gpu and
+                          cuda_motor() == "gpu",
+                          f"CUDA LZVN: CPU->GPU reverte filtro {fname} no dispositivo")
                 # stream corrompido/truncado e lixo: erro limpo, sem crash
                 ruins_ok = True
                 for ruins in (blob_gpu[:-3], blob_gpu[: max(24, len(blob_gpu) - 40)],

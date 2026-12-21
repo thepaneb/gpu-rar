@@ -2223,3 +2223,95 @@ decodificado pela stdlib `lzma`).
   DLL CUDA/opt-in); BCJ em dados com >~12,5% de bytes E8/E9 cai no CPU;
   buffers >2 GiB no filtro e >4 GiB em CRC caem no CPU; kernels são usados
   somente em builds com `GPURAR_CUDA_BUILD` (core CPU puro permanece igual).
+
+## Fase 6 - Onda CUDA moderna 3 (fusão de filtros e CRC no lote LZ)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **Compressão LZVN <=64 KiB com filtro fundido na GPU**:
+  `compress_batch_lz_gpu` recebe `filtro`; em `compress_lzvn_small_gpu` a
+  entrada original é copiada uma única vez para `g_le.in`,
+  `filtro_aplicar_chunks_dev` filtra por chunk no dispositivo (delta em um
+  kernel `k_filtro_delta_enc_chunks` com reset em cada chunk; BCJ com
+  `bcj_gpu_dev` ciente de fronteiras de chunk e deslocamento local E8/E9;
+  shuffle com `filtro_dev` por chunk) e o kernel de encoding lê o buffer
+  filtrado no dispositivo. Elimina o `filt_buf` host e o H2D/D2H extra do
+  filtro; para os demais caminhos LZ (>64 KiB ou LZ4/Snappy/LZF/LZFX) o
+  filtro de compressão continua no host (o stream é montado no host).
+- **Descompressão com filtro reverso fundido no lote (todos os codecs LZ
+  em lote: LZ4, Snappy, LZF, LZFX e LZVN)**: `decompress_batch_lz_gpu`
+  recebe o filtro por job; após `k_gather_lz`, o filtro é revertido no
+  dispositivo para `d_init` antes do D2H (sem H2D/D2H extra):
+  - delta uniforme: um `cub::DeviceScan::InclusiveSum` sobre o grupo +
+    `k_job_bases`/`k_delta_fix` (prefixo global corrigido por chunk);
+  - BCJ uniforme: versão layout (`k_bcj_count_layout`,
+    `k_bcj_scatter_layout`, `k_bcj_apply_layout`) com offsets/tamanhos por
+    job no dispositivo e seleção gulosa resetando por job;
+  - shuffle uniforme/misto ou qualquer job não uniforme: `filtro_dev` por
+    job (delta/BCJ/shuffle) e cópia D2D para jobs sem filtro.
+  O core não reverte mais filtros no host no caminho GPU (fallback CPU
+  continua cobrindo falhas/entradas não suportadas).
+- **CRC32 de todos os chunks fundido na GPU**:
+  `crc32_chunks_gpu_host` constrói descritores de segmentos de 512 B por
+  chunk, executa `k_crc32_segs_desc` numa única chamada (1 H2D + 1 kernel +
+  1 D2H) e combina por chunk com a matriz fixa de 512 B + `combine`
+  genérico na cauda. Usado no caminho GPU da compressão (substitui
+  `crc32_buf` por chunk) e no caminho GPU da descompressão (valida todos os
+  CRC32 em lote antes dos eventos de progresso; fallback CPU por chunk se
+  o helper falhar).
+- **Testes atualizados**: `tests/test_codecs_modern.py` valida os filtros
+  delta/BCJ/shuffle fundidos no lote LZVN (compressão e reversão no
+  dispositivo, incluindo stream vendor CPU->GPU) e mantém os testes diretos
+  de filtros/CRC; `test_codecs_lz.py`/`test_produto.py` exercitam o lote
+  LZ4/Snappy/LZF/LZFX e o `.gpurar` com filtros/CRC.
+
+### Benchmark (4 MiB, API C, mediana de 5-7, MiB/s)
+
+Dataset misto padrão (`bench_lzvn_gpu.py`, sem filtro):
+
+| chunk | CPU comp | GPU comp | CPU desc | GPU desc (GPU→GPU) | GPU desc (CPU→GPU) |
+|---|---:|---:|---:|---:|---:|
+| 32 KiB | 111,9 | 323,9 | 305,0 | 502,1 | 461,0 |
+| 64 KiB | 122,1 | 204,9 | 315,9 | 485,2 | 470,8 |
+| 1 MiB | 137,8 | 179,7 | 307,3 | 419,5 | 404,9 |
+
+Dataset com chamadas E8/E9 (`bench_lzvn_filtros.py`), chunks de 32 KiB:
+
+| filtro | CPU comp | GPU comp | CPU desc | GPU desc (GPU→GPU) | GPU desc (CPU→GPU) |
+|---|---:|---:|---:|---:|---:|
+| none | 122,9 | 287,5 | 317,1 | 459,6 | 456,3 |
+| delta | 126,4 | 371,8 | 251,2 | 415,8 | 456,8 |
+| BCJ | 86,2 | 358,3 | 278,7 | 401,8 | 397,8 |
+| shuffle | 103,5 | 280,3 | 299,8 | 331,7 | 341,4 |
+
+- Ganhos da fusão/CRC em relação à rodada anterior (32 KiB, mesmo dataset
+  sem filtro): GPU compressão 235-240 -> 324 MiB/s; GPU descompressão
+  282-290 -> 461-502 MiB/s (o CRC32 por lote deixa a GPU ~1,5-1,6x acima do
+  CPU). Com filtros em 32 KiB a compressão GPU fica em 280-372 MiB/s contra
+  86-126 do CPU e a descompressão fundida em 332-460 MiB/s contra 251-317.
+- Em chunks de 1 MiB o dataset filtrado mostrou compressão GPU 146-158 MiB/s
+  (BCJ/none/delta; shuffle 92) contra 112-126 do CPU e descompressão GPU
+  196-239 MiB/s contra 255-322 do CPU (neste dataset o parser/pointer jumping
+  domina e o caminho CUB de compressão não funde o filtro; os filtros no
+  dispositivo continuam corretos e a fusão de CRC beneficia ambos).
+- Buffers fusionados evitam o par H2D/D2H do filtro (~1-2 ms em 4 MiB) e
+  deixam os kernels de filtro rodarem sobre dados já no dispositivo.
+
+### Validação e testes
+
+- **18 suítes Python verdes**; `test_codecs_modern.py` (filtros fundidos
+  delta/BCJ/shuffle + CPU->GPU revert + CRC/filtros diretos),
+  `test_codecs_lz.py` (LZ4/Snappy/LZF/LZFX + delta em lote) e
+  `test_produto.py` (wrapper CUDA com filtros/CRC em codecs modernos e
+  `.gpurar` chunk 1 MiB) passam; `test_hardening.py` ok com a release.
+- Builds: `gpurar_core.dll` 2.283.008 B; `gpurar_cuda.dll` 3.801.088 B;
+  `gpurar-native.exe` 311.296 B.
+- **Limitações**: fusão de filtro na compressão só para LZVN <=64 KiB
+  (demais algoritmos/streams montados no host ainda filtram no CPU); fusão
+  de filtro na descompressão cobre todos os codecs LZ em lote, mas
+  shuffle/misto usa um kernel por job; BCJ com >~12,5% de bytes E8/E9 cai
+  no fallback CPU; chunks >64 KiB no LZVN não têm filtro fundido na
+  compressão (mas CRC32/CRC64 e reversão de filtro na descompressão são
+  GPU); SHA-256 permanece CPU.

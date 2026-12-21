@@ -794,6 +794,28 @@ por H2D/D2H (delta/BCJ leve ganho, shuffle ~20-40% mais lento que CPU;
 so ativam com CUDA opt-in); BCJ cai no CPU com >~12,5% de bytes E8/E9;
 SHA-256 segue CPU.
 
+**Onda CUDA moderna 3 - fusao de filtros e CRC no lote LZ (concluida em 2026-12-21)**:
+compressao LZVN <=64 KiB passou a aplicar delta/BCJ/shuffle no
+dispositivo (`filtro_aplicar_chunks_dev`: kernel delta por chunk, BCJ
+ciente de fronteiras e shuffle por chunk) e codificar direto do buffer
+filtrado, sem `filt_buf`/H2D-D2H extra; descompressao de todos os codecs LZ
+em lote (LZ4/Snappy/LZF/LZFX/LZVN) reverte filtros no dispositivo antes do
+D2H (delta uniforme com `cub::DeviceScan::InclusiveSum` + correcao por job,
+BCJ layout batch com offsets/tamanhos por job, shuffle por job). O CRC32 de
+todos os chunks tambem foi fundido: `crc32_chunks_gpu_host` com segmentos
+de 512 B em um kernel e combinacao GF2 por chunk (`k_crc32_segs_desc`),
+usado na compressao e na verificacao em lote da descompressao. Resultados
+(4 MiB, API C): no dataset misto padrao, chunk 32 KiB GPU 324 MiB/s comp e
+461-502 MiB/s decomp (CPU 112/305); com filtros em 32 KiB GPU 280-372 comp
+e 332-460 decomp (CPU 86-126/251-317). Testes em `test_codecs_modern.py`
+(filtros fundidos delta/BCJ/shuffle + CPU->GPU revert), `test_codecs_lz.py`
+e `test_produto.py`; **18 suites verdes**. Limitacoes: fusao de filtro na
+compressao so em LZVN <=64 KiB (demais streams montados no host ainda
+filtram na CPU); shuffle/misto na descompressao usa kernel por job; BCJ
+cai no CPU com >~12,5% de E8/E9; em 1 MiB com o dataset filtrado a
+descompressao GPU ficou atras do CPU por custo do parser/pointer jumping;
+SHA-256 permanece CPU.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |
