@@ -101,7 +101,8 @@ força):
   roundtrip/limites/filtros usando o próprio header vendorizado.
 - **Limitações assumidas**: a GPU em lote de LZ4/Snappy/LZF/LZFX está
   implementada e testada (matching LZ77 CUDA por chunk + montagem do stream no
-  host; descompressão em kernel com 1 thread/chunk), mas ainda é **mais lenta
+  host; descompressão paralela por posição com parser de tokens + pointer
+  jumping O(log N) e parada adaptativa), mas ainda é **mais lenta
   que o CPU** nesta máquina (ver `docs/resultados.md`); `--motor auto` mantém
   CPU para esses codecs e `--motor cuda` força a GPU (o stream GPU é válido no
   formato, porém não é byte-idêntico ao CPU e usa max_len=258 no matching).

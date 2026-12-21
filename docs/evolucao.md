@@ -600,16 +600,20 @@ plano completo em `docs/codecs-livres.md`)**
   de referência. Resultados em `docs/resultados.md` (4 MiB misto, CLI, mediana
   de 7, CPU). **GPU em lote (LZ4/Snappy/LZF/LZFX)**: implementada em
   `native/gpurar_cuda.cu` (matching LZ77 CUDA por chunk + conversores de
-  matches para streams LZ4/Snappy/LZF no host; descompressão em kernel CUDA
-  com 1 thread/chunk em lotes de até 64 chunks/64 MiB; filtros no core) e
-  integrada ao `.gpurar` no build CUDA; `gpu=1` no registro de 3/4/5/9.
-  Funcional e testada (API CUDA e CLI `--motor cuda`, nos dois sentidos e
-  contra referências Python), porém ainda mais lenta que o CPU nesta máquina
-  (4 MiB, chunk 1 MiB: LZ4 comp 146 vs 327 MiB/s, decomp 72 vs 266 MiB/s;
-  Snappy comp 150 vs 388, decomp 67 vs 264); por isso `--motor auto` mantém
-  CPU e `--motor cuda` força a GPU. O stream GPU é válido mas não é
-  byte-idêntico ao CPU (matching max_len=258, cadeia 64). Lizard níveis
-  20..49 (LIZv1/Huffman) e LZ4 legacy frame não incluídos.
+  matches para streams LZ4/Snappy/LZF no host; descompressão paralela por
+  posição com parser de tokens + pointer jumping O(log N) com parada adaptativa
+  e gather, em lotes de até 64 chunks/16 MiB; filtros no core) e integrada ao
+  `.gpurar` no build CUDA; `gpu=1` no registro de 3/4/5/9. Otimizações desta
+  rodada: reuso de buffers de matches na compressão (~146→161 MiB/s no LZ4) e
+  troca da descompressão de 1 thread/chunk (~72 MiB/s) por expansão paralela
+  (~199 MiB/s no LZ4, ~173 no Snappy, ~178 no LZF; +2,8–2,9×). Ainda é mais
+  lenta que o CPU nesta máquina (4 MiB, chunk 1 MiB: LZ4 comp 160 vs 328 MiB/s,
+  decomp 199 vs 262; Snappy 157 vs 381, decomp 173 vs 256; LZF 145 vs 265,
+  decomp 178 vs 262; com chunks de 64 KiB a descompressão GPU fica ~1,2–1,35×
+  do CPU); por isso `--motor auto` mantém CPU e `--motor cuda` força a GPU. O
+  stream GPU é válido mas não é byte-idêntico ao CPU (matching max_len=258,
+  cadeia 64). Lizard níveis 20..49 (LIZv1/Huffman) e LZ4 legacy frame não
+  incluídos.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

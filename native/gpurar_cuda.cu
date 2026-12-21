@@ -1204,6 +1204,57 @@ inline __device__ uint32_t dev_lz_read32(const uint8_t* p) {
            ((uint32_t)p[3] << 24);
 }
 
+// Copia direta (literais): blocos de 8 bytes via memcpy (o compilador gera
+// leituras/escritas seguras para ponteiros sem alinhamento) + cauda.
+inline __device__ void dev_copy_fwd(uint8_t* dst, const uint8_t* src, uint32_t len) {
+    uint32_t k = 0;
+    for (; k + 8 <= len; k += 8) {
+        uint64_t v;
+        memcpy(&v, src + k, 8);
+        memcpy(dst + k, &v, 8);
+    }
+    for (; k < len; ++k) dst[k] = src[k];
+}
+
+// Copia de match com possivel sobreposicao. off>=8 nao sobrepoe a palavra de
+// 8 bytes corrente (source termina antes de dst+k); off=1/2/4 usa padrao
+// periodico em palavras de 8 bytes; demais offsets usam copia byte a byte.
+inline __device__ void dev_copy_match(uint8_t* dst, uint32_t op, uint32_t off, uint32_t ml) {
+    uint8_t* d = dst + op;
+    const uint8_t* s = d - off;
+    if (off >= 8) {
+        uint32_t k = 0;
+        for (; k + 8 <= ml; k += 8) {
+            uint64_t v;
+            memcpy(&v, s + k, 8);
+            memcpy(d + k, &v, 8);
+        }
+        for (; k < ml; ++k) d[k] = s[k];
+    } else if (off == 1) {
+        uint8_t b = d[-1];
+        uint64_t w = 0x0101010101010101ULL * (uint64_t)b;
+        uint32_t k = 0;
+        for (; k + 8 <= ml; k += 8) memcpy(d + k, &w, 8);
+        for (; k < ml; ++k) d[k] = b;
+    } else if (off == 2) {
+        uint16_t p = (uint16_t)((uint16_t)d[-2] | ((uint16_t)d[-1] << 8));
+        uint64_t w = (uint64_t)p | ((uint64_t)p << 16) | ((uint64_t)p << 32) |
+                     ((uint64_t)p << 48);
+        uint32_t k = 0;
+        for (; k + 8 <= ml; k += 8) memcpy(d + k, &w, 8);
+        for (; k < ml; ++k) d[k] = (k & 1u) ? d[-1] : d[-2];
+    } else if (off == 4) {
+        uint32_t p;
+        memcpy(&p, d - 4, 4);
+        uint64_t w = (uint64_t)p | ((uint64_t)p << 32);
+        uint32_t k = 0;
+        for (; k + 8 <= ml; k += 8) memcpy(d + k, &w, 8);
+        for (; k < ml; ++k) d[k] = d[-4 + (int)(k & 3u)];
+    } else {
+        for (uint32_t k = 0; k < ml; ++k) d[k] = s[k];
+    }
+}
+
 __device__ int dev_decode_lz4(const uint8_t* src, uint32_t len, uint8_t* dst, uint32_t cap) {
     uint32_t ip = 0, op = 0;
     while (ip < len) {
@@ -1218,7 +1269,9 @@ __device__ int dev_decode_lz4(const uint8_t* src, uint32_t len, uint8_t* dst, ui
             } while (s == 255);
         }
         if (lit > len - ip || lit > cap - op) return -1;
-        for (uint32_t k = 0; k < lit; ++k) dst[op++] = src[ip++];
+        dev_copy_fwd(dst + op, src + ip, lit);
+        op += lit;
+        ip += lit;
         if (ip == len) break;
         if (len - ip < 2) return -1;
         uint32_t off = (uint32_t)dev_lz_read16(src + ip);
@@ -1235,8 +1288,8 @@ __device__ int dev_decode_lz4(const uint8_t* src, uint32_t len, uint8_t* dst, ui
         }
         ml += 4;
         if (ml > cap - op) return -1;
-        uint32_t ref = op - off;
-        for (uint32_t k = 0; k < ml; ++k) dst[op++] = dst[ref + k];
+        dev_copy_match(dst, op, off, ml);
+        op += ml;
     }
     return (int)op;
 }
@@ -1272,7 +1325,9 @@ __device__ int dev_decode_snappy(const uint8_t* src, uint32_t len, uint8_t* dst,
                 l = (uint32_t)(v + 1);
             }
             if (l > len - ip || l > alvo - op) return -1;
-            for (uint32_t k = 0; k < l; ++k) dst[op++] = src[ip++];
+            dev_copy_fwd(dst + op, src + ip, l);
+            op += l;
+            ip += l;
         } else {
             uint32_t l = 0, off = 0;
             if (tipo == 1) {
@@ -1293,8 +1348,8 @@ __device__ int dev_decode_snappy(const uint8_t* src, uint32_t len, uint8_t* dst,
                 off = (uint32_t)o64;
             }
             if (off == 0 || off > op || l > alvo - op) return -1;
-            uint32_t ref = op - off;
-            for (uint32_t k = 0; k < l; ++k) dst[op++] = dst[ref + k];
+            dev_copy_match(dst, op, off, l);
+            op += l;
         }
     }
     if (op != alvo) return -1;
@@ -1308,7 +1363,9 @@ __device__ int dev_decode_lzf(const uint8_t* src, uint32_t len, uint8_t* dst, ui
         if (ctrl < 32) {
             uint32_t cnt = (uint32_t)ctrl + 1;
             if (cnt > len - ip || cnt > cap - op) return -1;
-            for (uint32_t k = 0; k < cnt; ++k) dst[op++] = src[ip++];
+            dev_copy_fwd(dst + op, src + ip, cnt);
+            op += cnt;
+            ip += cnt;
         } else {
             uint32_t lf = (uint32_t)(ctrl >> 5);
             uint32_t off = (uint32_t)(ctrl & 0x1F) << 8;
@@ -1321,8 +1378,8 @@ __device__ int dev_decode_lzf(const uint8_t* src, uint32_t len, uint8_t* dst, ui
             uint32_t dist = off + 1;
             uint32_t cnt = lf + 2;
             if (dist > op || cnt > cap - op) return -1;
-            uint32_t ref = op - dist;
-            for (uint32_t k = 0; k < cnt; ++k) dst[op++] = dst[ref + k];
+            dev_copy_match(dst, op, dist, cnt);
+            op += cnt;
         }
     }
     return (int)op;
@@ -1346,6 +1403,260 @@ __global__ void k_decode_lz_batch(const uint8_t* __restrict__ comp_all,
     else if (alg == 4) r = dev_decode_snappy(src, len, dst, cap);
     else if (alg == 5 || alg == 9) r = dev_decode_lzf(src, len, dst, cap);
     written[j] = r;
+}
+
+// ---------------------------------------------------------------------------
+// Descompressao GPU paralela por posicao (Onda 1 - otimizacao):
+//   1) k_parse_lz_jobs: 1 thread/job varre o stream e escreve tokens
+//      (start local, len+flag match, valor = offset de match ou offset do
+//      literal no corpo comprimido) em arrays globais;
+//   2) k_fill_lz_parents: 1 thread por byte de saida faz busca binaria no
+//      token que cobre a posicao; literais ja recebem o byte, matches
+//      apontam parent[p] = p - offset;
+//   3) pointer jumping (k_jump_lz) O(log N) rodadas: cada parent anda 2^r
+//      passos ate o literal raiz;
+//   4) k_gather_lz: out[p] = literal[parent[p]].
+// Assim a copia de matches (inclusive overlapping/periodicos longos) fica
+// totalmente paralela; o parser continua serial por chunk (poucos bytes).
+// ---------------------------------------------------------------------------
+inline __device__ int dev_lz_emit(uint32_t base, uint32_t op, uint32_t len, bool match,
+                                  uint32_t val, uint32_t cap, uint32_t* desc,
+                                  uint32_t* tval, uint32_t* tstart, int32_t* ntok) {
+    if (len == 0) return 0;
+    if ((uint32_t)*ntok >= cap) return -1;
+    uint32_t k = base + (uint32_t)(*ntok);
+    desc[k] = match ? (0x80000000u | len) : len;
+    tval[k] = val;
+    tstart[k] = op;
+    ++(*ntok);
+    return 0;
+}
+
+__device__ int dev_parse_lz4_tokens(const uint8_t* src, uint32_t len, uint32_t cap,
+                                    uint32_t base, uint32_t* desc, uint32_t* tval,
+                                    uint32_t* tstart, int32_t* ntok) {
+    uint32_t ip = 0, op = 0;
+    while (ip < len) {
+        uint8_t token = src[ip++];
+        uint32_t lit = (uint32_t)(token >> 4);
+        if (lit == 15) {
+            uint8_t s = 0;
+            do {
+                if (ip >= len) return -1;
+                s = src[ip++];
+                lit += s;
+            } while (s == 255);
+        }
+        if (lit > len - ip || lit > cap - op) return -1;
+        if (lit > 0) {
+            if (dev_lz_emit(base, op, lit, false, ip, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            op += lit;
+            ip += lit;
+        }
+        if (ip == len) break;
+        if (len - ip < 2) return -1;
+        uint32_t off = (uint32_t)dev_lz_read16(src + ip);
+        ip += 2;
+        if (off == 0 || off > op) return -1;
+        uint32_t ml = (uint32_t)(token & 15);
+        if (ml == 15) {
+            uint8_t s = 0;
+            do {
+                if (ip >= len) return -1;
+                s = src[ip++];
+                ml += s;
+            } while (s == 255);
+        }
+        ml += 4;
+        if (ml > cap - op) return -1;
+        if (dev_lz_emit(base, op, ml, true, off, cap, desc, tval, tstart, ntok) != 0)
+            return -1;
+        op += ml;
+    }
+    return op == cap ? 0 : -1;
+}
+
+__device__ int dev_parse_snappy_tokens(const uint8_t* src, uint32_t len, uint32_t cap,
+                                       uint32_t base, uint32_t* desc, uint32_t* tval,
+                                       uint32_t* tstart, int32_t* ntok) {
+    uint32_t ip = 0, op = 0;
+    uint64_t declared = 0;
+    int shift = 0;
+    while (true) {
+        if (ip >= len) return -1;
+        uint8_t c = src[ip++];
+        declared |= (uint64_t)(c & 0x7Fu) << shift;
+        if (!(c & 0x80u)) break;
+        shift += 7;
+        if (shift > 63) return -1;
+    }
+    if (declared != (uint64_t)cap) return -1;
+    while (ip < len) {
+        uint8_t tag = src[ip++];
+        uint32_t tipo = tag & 3u;
+        if (tipo == 0) {
+            uint32_t l = (uint32_t)(tag >> 2);
+            if (l < 60) {
+                ++l;
+            } else {
+                int nb = (int)l - 59;
+                if (nb < 1 || nb > 4 || (uint32_t)nb > len - ip) return -1;
+                uint64_t v = 0;
+                for (int i = 0; i < nb; ++i) v |= (uint64_t)src[ip + i] << (8 * i);
+                ip += (uint32_t)nb;
+                if (v >= 0xFFFFFFFFull) return -1;
+                l = (uint32_t)(v + 1);
+            }
+            if (l > len - ip || l > cap - op) return -1;
+            if (dev_lz_emit(base, op, l, false, ip, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            op += l;
+            ip += l;
+        } else {
+            uint32_t l = 0, off = 0;
+            if (tipo == 1) {
+                l = (uint32_t)((tag >> 2) & 7u) + 4;
+                if (ip >= len) return -1;
+                off = ((uint32_t)(tag & 0xE0u) << 3) | (uint32_t)src[ip++];
+            } else if (tipo == 2) {
+                l = (uint32_t)(tag >> 2) + 1;
+                if (len - ip < 2) return -1;
+                off = (uint32_t)dev_lz_read16(src + ip);
+                ip += 2;
+            } else {
+                l = (uint32_t)(tag >> 2) + 1;
+                if (len - ip < 4) return -1;
+                uint64_t o64 = (uint64_t)dev_lz_read32(src + ip);
+                ip += 4;
+                if (o64 > 0xFFFFFFFFull) return -1;
+                off = (uint32_t)o64;
+            }
+            if (off == 0 || off > op || l > cap - op) return -1;
+            if (dev_lz_emit(base, op, l, true, off, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            op += l;
+        }
+    }
+    return op == cap ? 0 : -1;
+}
+
+__device__ int dev_parse_lzf_tokens(const uint8_t* src, uint32_t len, uint32_t cap,
+                                    uint32_t base, uint32_t* desc, uint32_t* tval,
+                                    uint32_t* tstart, int32_t* ntok) {
+    uint32_t ip = 0, op = 0;
+    while (ip < len) {
+        uint8_t ctrl = src[ip++];
+        if (ctrl < 32) {
+            uint32_t cnt = (uint32_t)ctrl + 1;
+            if (cnt > len - ip || cnt > cap - op) return -1;
+            if (dev_lz_emit(base, op, cnt, false, ip, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            op += cnt;
+            ip += cnt;
+        } else {
+            uint32_t lf = (uint32_t)(ctrl >> 5);
+            uint32_t off = (uint32_t)(ctrl & 0x1F) << 8;
+            if (lf == 7) {
+                if (ip >= len) return -1;
+                lf += src[ip++];
+            }
+            if (ip >= len) return -1;
+            off += src[ip++];
+            uint32_t dist = off + 1;
+            uint32_t cnt = lf + 2;
+            if (dist > op || cnt > cap - op) return -1;
+            if (dev_lz_emit(base, op, cnt, true, dist, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            op += cnt;
+        }
+    }
+    return op == cap ? 0 : -1;
+}
+
+__global__ void k_parse_lz_jobs(const uint8_t* __restrict__ comp_all,
+                                const uint32_t* __restrict__ comp_off,
+                                const uint32_t* __restrict__ comp_len,
+                                const uint32_t* __restrict__ out_base,
+                                const uint32_t* __restrict__ out_cap, int alg, int n_jobs,
+                                uint32_t* __restrict__ tok_desc,
+                                uint32_t* __restrict__ tok_val,
+                                uint32_t* __restrict__ tok_start,
+                                int32_t* __restrict__ tok_n) {
+    int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= n_jobs) return;
+    uint32_t base = out_base[j];
+    uint32_t cap = out_cap[j];
+    const uint8_t* src = comp_all + comp_off[j];
+    uint32_t len = comp_len[j];
+    int32_t ntok = 0;
+    int r = -1;
+    if (alg == 3) r = dev_parse_lz4_tokens(src, len, cap, base, tok_desc, tok_val, tok_start, &ntok);
+    else if (alg == 4) r = dev_parse_snappy_tokens(src, len, cap, base, tok_desc, tok_val, tok_start, &ntok);
+    else if (alg == 5 || alg == 9) r = dev_parse_lzf_tokens(src, len, cap, base, tok_desc, tok_val, tok_start, &ntok);
+    tok_n[j] = (r == 0 && ntok >= 0 && (uint32_t)ntok <= cap) ? ntok : -1;
+}
+
+__global__ void k_fill_lz_parents(const uint8_t* __restrict__ comp_all,
+                                  const uint32_t* __restrict__ comp_off,
+                                  const uint32_t* __restrict__ out_base,
+                                  const uint32_t* __restrict__ out_cap,
+                                  const int32_t* __restrict__ tok_n,
+                                  const uint32_t* __restrict__ tok_desc,
+                                  const uint32_t* __restrict__ tok_val,
+                                  const uint32_t* __restrict__ tok_start, int n_jobs,
+                                  uint32_t group_out, uint32_t* __restrict__ parent,
+                                  uint8_t* __restrict__ out_init) {
+    uint32_t p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= group_out) return;
+    // localiza o job j tal que out_base[j] <= p < out_base[j] + out_cap[j]
+    int lo = 0, hi = n_jobs - 1;
+    while (lo < hi) {
+        int mid = (lo + hi + 1) >> 1;
+        if (out_base[mid] <= p) lo = mid;
+        else hi = mid - 1;
+    }
+    int j = lo;
+    uint32_t base = out_base[j];
+    uint32_t local = p - base;
+    uint32_t cap = out_cap[j];
+    int32_t nt = tok_n[j];
+    if (local >= cap || nt <= 0) return;
+    uint32_t l = base, r = base + (uint32_t)nt;
+    while (l + 1 < r) {
+        uint32_t mid = l + ((r - l) >> 1);
+        if (tok_start[mid] <= local) l = mid;
+        else r = mid;
+    }
+    if (tok_start[l] > local) return;
+    uint32_t d = tok_desc[l];
+    uint32_t len = d & 0x7FFFFFFFu;
+    uint32_t ts = tok_start[l];
+    if (local >= ts + len) return;
+    if (d & 0x80000000u) {
+        parent[p] = p - tok_val[l];
+    } else {
+        parent[p] = p;
+        out_init[p] = comp_all[comp_off[j] + tok_val[l] + (local - ts)];
+    }
+}
+
+__global__ void k_jump_lz(const uint32_t* __restrict__ a, uint32_t* __restrict__ b,
+                          uint32_t n, int* __restrict__ flag) {
+    uint32_t p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= n) return;
+    uint32_t q = a[p];
+    uint32_t r = a[q];
+    b[p] = r;
+    if (a[r] != r) atomicOr(flag, 1);
+}
+
+__global__ void k_gather_lz(const uint32_t* __restrict__ root,
+                            const uint8_t* __restrict__ init, uint8_t* __restrict__ out,
+                            uint32_t n) {
+    uint32_t p = blockIdx.x * blockDim.x + threadIdx.x;
+    if (p >= n) return;
+    out[p] = init[root[p]];
 }
 
 bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_size, int nivel,
@@ -1372,15 +1683,21 @@ bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_si
     size_t nch = (n + chunk_size - 1) / chunk_size;
     bodies.assign(nch, {});
     std::vector<int32_t> starts, lens, dists;
+    size_t cap_vet = 0;
     cudaGetLastError();
     for (size_t ci = 0; ci < nch; ++ci) {
         size_t off = ci * chunk_size;
         size_t len = std::min(chunk_size, n - off);
         if (len == 0) continue;
         if (len > 0xFFFFFFFFull) return false;
-        starts.assign(len, 0);
-        lens.assign(len, 0);
-        dists.assign(len, 0);
+        // Reusa os buffers entre chunks sem zerar: gpurar_lz77_greedy escreve
+        // apenas as nm entradas validas que o conversor le.
+        if (len > cap_vet) {
+            starts.resize(len);
+            lens.resize(len);
+            dists.resize(len);
+            cap_vet = len;
+        }
         int64_t nm = 0;
         int rc = gpurar_lz77_greedy(in + off, (uint32_t)len, min_len, max_len, janela, cadeia,
                                     0, 0, 0, starts.data(), lens.data(), dists.data(), &nm);
@@ -1416,9 +1733,11 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
             continue;
         }
         if (expected[i] > 0xFFFFFFFFull || lens[i] > 0xFFFFFFFFull) return false;
+        if (lens[i] && !bodies[i]) return false;
         pending.push_back(i);
     }
     if (pending.empty()) return true;
+    const uint64_t LIMITE = 16ull << 20;  // 16 MiB por grupo (buffers de parent/tokens)
     size_t idx = 0;
     bool algum_gpu = false;
     while (idx < pending.size()) {
@@ -1428,10 +1747,9 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
             size_t j = pending[idx];
             uint64_t out_try = group_out + expected[j];
             uint64_t comp_try = group_comp + lens[j];
-            if (!group.empty() && (group.size() >= 64 || out_try > (64ull << 20) ||
-                                   comp_try > (64ull << 20)))
+            if (!group.empty() && (group.size() >= 64 || out_try > LIMITE || comp_try > LIMITE))
                 break;
-            if (out_try > (64ull << 20) || comp_try > (64ull << 20)) break;
+            if (out_try > LIMITE || comp_try > LIMITE) break;
             group.push_back(j);
             group_out = out_try;
             group_comp = comp_try;
@@ -1439,46 +1757,65 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
         }
         if (group.empty()) return false;
         int n = (int)group.size();
+        uint32_t go = (uint32_t)group_out;
         std::vector<uint32_t> h_coff((size_t)n), h_clen((size_t)n), h_ooff((size_t)n),
             h_ocap((size_t)n);
         std::vector<uint8_t> h_comp((size_t)group_comp);
         uint64_t coff = 0, ooff = 0;
+        uint32_t max_cap = 0;
         for (int k = 0; k < n; ++k) {
             size_t j = group[(size_t)k];
             h_coff[(size_t)k] = (uint32_t)coff;
             h_clen[(size_t)k] = (uint32_t)lens[j];
-            if (lens[j] && bodies[j])
-                std::memcpy(h_comp.data() + coff, bodies[j], lens[j]);
+            if (lens[j] && bodies[j]) std::memcpy(h_comp.data() + coff, bodies[j], lens[j]);
             coff += lens[j];
             h_ooff[(size_t)k] = (uint32_t)ooff;
             h_ocap[(size_t)k] = (uint32_t)expected[j];
+            if (h_ocap[(size_t)k] > max_cap) max_cap = h_ocap[(size_t)k];
             ooff += expected[j];
         }
         std::vector<uint8_t> h_out((size_t)group_out);
-        std::vector<int32_t> h_written((size_t)n, -1);
-        uint8_t* d_comp = nullptr;
-        uint8_t* d_out = nullptr;
+        std::vector<int32_t> h_tok_n((size_t)n, -1);
+        uint8_t *d_comp = nullptr, *d_out = nullptr, *d_init = nullptr;
         uint32_t *d_coff = nullptr, *d_clen = nullptr, *d_ooff = nullptr, *d_ocap = nullptr;
-        int32_t* d_written = nullptr;
+        uint32_t *d_parentA = nullptr, *d_parentB = nullptr;
+        uint32_t *d_tok_desc = nullptr, *d_tok_val = nullptr, *d_tok_start = nullptr;
+        int32_t* d_tok_n = nullptr;
+        int* d_jump_flag = nullptr;
         bool ok = true;
         auto limpar = [&]() {
             if (d_comp) cudaFree(d_comp);
             if (d_out) cudaFree(d_out);
+            if (d_init) cudaFree(d_init);
             if (d_coff) cudaFree(d_coff);
             if (d_clen) cudaFree(d_clen);
             if (d_ooff) cudaFree(d_ooff);
             if (d_ocap) cudaFree(d_ocap);
-            if (d_written) cudaFree(d_written);
+            if (d_parentA) cudaFree(d_parentA);
+            if (d_parentB) cudaFree(d_parentB);
+            if (d_tok_desc) cudaFree(d_tok_desc);
+            if (d_tok_val) cudaFree(d_tok_val);
+            if (d_tok_start) cudaFree(d_tok_start);
+            if (d_tok_n) cudaFree(d_tok_n);
+            if (d_jump_flag) cudaFree(d_jump_flag);
         };
         size_t comp_alloc = group_comp ? (size_t)group_comp : 1;
         size_t out_alloc = group_out ? (size_t)group_out : 1;
+        size_t n32 = (size_t)go;
         if (cudaMalloc(&d_comp, comp_alloc) != cudaSuccess) ok = false;
         if (ok && cudaMalloc(&d_out, out_alloc) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_init, out_alloc) != cudaSuccess) ok = false;
         if (ok && cudaMalloc(&d_coff, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
         if (ok && cudaMalloc(&d_clen, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
         if (ok && cudaMalloc(&d_ooff, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
         if (ok && cudaMalloc(&d_ocap, sizeof(uint32_t) * (size_t)n) != cudaSuccess) ok = false;
-        if (ok && cudaMalloc(&d_written, sizeof(int32_t) * (size_t)n) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_tok_n, sizeof(int32_t) * (size_t)n) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_parentA, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_parentB, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_tok_desc, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_tok_val, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_tok_start, sizeof(uint32_t) * n32) != cudaSuccess) ok = false;
+        if (ok && cudaMalloc(&d_jump_flag, sizeof(int)) != cudaSuccess) ok = false;
         if (ok && cudaMemcpy(d_comp, h_comp.data(), comp_alloc,
                              cudaMemcpyHostToDevice) != cudaSuccess)
             ok = false;
@@ -1495,16 +1832,63 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
                              cudaMemcpyHostToDevice) != cudaSuccess)
             ok = false;
         if (ok) {
-            int threads = 64;
-            int blocks = (n + threads - 1) / threads;
-            k_decode_lz_batch<<<blocks, threads>>>(d_comp, d_coff, d_clen, d_out, d_ooff,
-                                                   d_ocap, alg, n, d_written);
+            int tp = 64;
+            int bp = (n + tp - 1) / tp;
+            k_parse_lz_jobs<<<bp, tp>>>(d_comp, d_coff, d_clen, d_ooff, d_ocap, alg, n,
+                                        d_tok_desc, d_tok_val, d_tok_start, d_tok_n);
             if (cudaGetLastError() != cudaSuccess) ok = false;
         }
-        if (ok && cudaMemcpy(h_out.data(), d_out, out_alloc,
+        if (ok && cudaMemcpy(h_tok_n.data(), d_tok_n, sizeof(int32_t) * (size_t)n,
                              cudaMemcpyDeviceToHost) != cudaSuccess)
             ok = false;
-        if (ok && cudaMemcpy(h_written.data(), d_written, sizeof(int32_t) * (size_t)n,
+        if (ok) {
+            for (int k = 0; k < n; ++k)
+                if (h_tok_n[(size_t)k] < 0) ok = false;
+        }
+        if (ok) {
+            int t = 256;
+            int blocks = (int)((go + (uint32_t)t - 1) / (uint32_t)t);
+            k_fill_lz_parents<<<blocks, t>>>(d_comp, d_coff, d_ooff, d_ocap, d_tok_n,
+                                             d_tok_desc, d_tok_val, d_tok_start, n, go,
+                                             d_parentA, d_init);
+            if (cudaGetLastError() != cudaSuccess) ok = false;
+            int rounds = 0;
+            uint64_t pw = 1;
+            while (pw < (uint64_t)max_cap) {
+                pw <<= 1;
+                ++rounds;
+            }
+            uint32_t* cur = d_parentA;
+            uint32_t* nxt = d_parentB;
+            // Parada adaptativa: flag=0 quando todos os parents ja sao raizes
+            // (cur[p] fixo), economizando rodadas em streams com cadeias curtas.
+            for (int r = 0; ok && r < rounds; ++r) {
+                if (cudaMemset(d_jump_flag, 0, sizeof(int)) != cudaSuccess) {
+                    ok = false;
+                    break;
+                }
+                k_jump_lz<<<blocks, t>>>(cur, nxt, go, d_jump_flag);
+                if (cudaGetLastError() != cudaSuccess) {
+                    ok = false;
+                    break;
+                }
+                int flag = 1;
+                if (cudaMemcpy(&flag, d_jump_flag, sizeof(int),
+                               cudaMemcpyDeviceToHost) != cudaSuccess) {
+                    ok = false;
+                    break;
+                }
+                uint32_t* sw = cur;
+                cur = nxt;
+                nxt = sw;
+                if (flag == 0) break;
+            }
+            if (ok) {
+                k_gather_lz<<<blocks, t>>>(cur, d_init, d_out, go);
+                if (cudaGetLastError() != cudaSuccess) ok = false;
+            }
+        }
+        if (ok && cudaMemcpy(h_out.data(), d_out, (size_t)group_out,
                              cudaMemcpyDeviceToHost) != cudaSuccess)
             ok = false;
         if (!ok) {
@@ -1515,18 +1899,14 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
         limpar();
         for (int k = 0; k < n; ++k) {
             size_t j = group[(size_t)k];
-            if (h_written[(size_t)k] < 0 ||
-                (uint64_t)h_written[(size_t)k] != expected[j])
-                return false;
             outs[j].assign(h_out.begin() + h_ooff[(size_t)k],
-                           h_out.begin() + h_ooff[(size_t)k] + (size_t)expected[j]);
+                           h_out.begin() + h_ooff[(size_t)k] + (size_t)h_ocap[(size_t)k]);
         }
         algum_gpu = true;
     }
     g_ultimo_gpu = algum_gpu;
     return true;
 }
-
 }  // namespace gpurar_gpu
 
 // ---------------------------------------------------------------------------

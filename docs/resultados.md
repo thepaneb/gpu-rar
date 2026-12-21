@@ -1399,7 +1399,7 @@ colisões de hash o HC tende a melhorar.
   42 com 400 iterações + sementes válidas/mutadas: `fuzz standalone ok`, sem
   erros.
 - **Builds afetados**: `gpurar_core.dll` (362.496 B), `gpurar_cuda.dll`
-  (1.406.464 B) e `gpurar-native.exe` (275.456 B) recompilados localmente;
+  (1.496.064 B) e `gpurar-native.exe` (275.456 B) recompilados localmente;
   `ci.yml` e `cuda.yml` executam `test_codecs_lz.py`.
   `ci.yml` e `cuda.yml` executam `test_codecs_lz.py`.
 - **Limitações assumidas na Onda 1**: a GPU em lote de LZ4/Snappy/LZF/LZFX
@@ -1413,47 +1413,57 @@ colisões de hash o HC tende a melhorar.
 
 
 
-### GPU em lote (LZ4/Snappy/LZF/LZFX) — implementação e medição (2026-12-21)
+### GPU em lote (LZ4/Snappy/LZF/LZFX) — implementação, otimização e medição (2026-12-21)
 
 - **Arquitetura**: no build CUDA, `gpurar_compress_cpp`/`gpurar_decompress_cpp`
   desviam chunks dos IDs 3 (LZ4), 4 (Snappy), 5 (LZF) e 9 (LZFX) para funções
   de lote em `native/gpurar_cuda.cu`; em qualquer falha/limite/device ausente o
-  loop CPU normal é usado. A compressão chama o pipeline LZ77 CUDA existente
-  (`gpurar_lz77_greedy` de `lz77_native.cu`, por chunk: hash + radix sort CUB
-  + seleção gulosa disjunta) e converte os matches em stream LZ4/Snappy/LZF
-  válido no host (`codec_*_body_from_matches`, matching `min_len` 4/4/3,
-  `max_len` 258/258/264, janela 65535/65535/8192, cadeia 64/64/64); filtros
-  delta/bcj/shuffle são aplicados/revertidos no core antes/depois. A
-  descompressão usa o kernel `k_decode_lz_batch` com 1 thread por chunk em
-  lotes de até 64 chunks / 64 MiB de saída (LZ4, Snappy e LZF decodificados no
-  device com validação de limites/offsets). Registro: `gpu=1` nos IDs 3/4/5/9.
-- **Integração CLI**: `--motor cuda` força o lote CUDA para `.gpurar` desses
-  quatro codecs (compressão e descompressão) e o JSON reporta `nativo_cuda`;
-  `--motor cpu` força CPU; `--motor auto` mantém CPU para eles enquanto o lote
-  não superar o CPU (ver decisão abaixo). O stream comprimido pela GPU é válido
-  no formato (validado por referências Python e pelo CPU), mas **não é
-  byte-idêntico ao CPU** (matching/cadeia diferentes).
+  loop CPU normal é usado. A **compressão** chama o pipeline LZ77 CUDA
+  existente (`gpurar_lz77_greedy` de `lz77_native.cu`, por chunk: hash + radix
+  sort CUB + seleção gulosa disjunta) e converte os matches em stream
+  LZ4/Snappy/LZF válido no host (`codec_*_body_from_matches`, matching
+  `min_len` 4/4/3, `max_len` 258/258/264, janela 65535/65535/8192, cadeia
+  64/64/64); filtros delta/bcj/shuffle são aplicados/revertidos no core
+  antes/depois. A **descompressão** é paralela por posição: `k_parse_lz_jobs`
+  (1 thread/chunk gera tokens start/len/offset/literal), `k_fill_lz_parents`
+  (1 thread/byte faz busca binária no token; literais preenchem `out_init`,
+  matches apontam `parent[p] = p - offset`), pointer jumping `k_jump_lz` em
+  O(log N) rodadas com parada adaptativa (flag quando todos os parents viram
+  raiz) e `k_gather_lz` (`out[p] = init[root[p]]`). Lotes de até 64 chunks /
+  16 MiB de saída. Registro: `gpu=1` nos IDs 3/4/5/9.
+- **Otimizações aplicadas nesta rodada**:
+  - compressão: buffers de matches reutilizados entre chunks (sem zerar
+    ~12 MiB por chunk) → LZ4 GPU ~146→161 MiB/s (+10%);
+  - descompressão: substituído o kernel de 1 thread/chunk com cópia serial
+    (~72 MiB/s no LZ4) pelo parser de tokens + expansão paralela por pointer
+    jumping + gather, com parada adaptativa de rodadas → LZ4 ~72→199 MiB/s
+    (+2,8×), Snappy ~67→173, LZF/LZFX ~61→178 (+2,9×); também foi tentada uma
+    variante de fill cooperativo por bloco com memória compartilhada, mas ela
+    regrediu ~6% e foi descartada (mantido o fill por posição com busca
+    binária em arrays de tokens em cache).
 - **Benchmark in-process (API C, 4 MiB misto, chunk 1 MiB, mediana de 5,
-  Ryzen 7 5700X + RTX 3060)**: exclui startup/I/O da CLI; serve para comparar
-  o custo do códec em si. A CLI completa (com startup ~6 ms + disco + CRC)
-  fica ~2x mais lenta que estes números de CPU.
+  Ryzen 7 5700X + RTX 3060)**: exclui startup/I/O da CLI; a CLI completa
+  (startup ~6 ms + disco + CRC) fica ~2× mais lenta que estes números de CPU.
 
 | codec | motor | compressão (MiB/s) | descompressão (MiB/s) | saída (B) |
 |---|---|---:|---:|---:|
-| lz4 | CPU | 327,2 | 266,5 | 317.387 |
-| lz4 | CUDA em lote | 146,3 | 71,7 | 362.476 |
-| snappy | CPU | 387,7 | 264,2 | 483.440 |
-| snappy | CUDA em lote | 150,0 | 66,7 | 527.294 |
-| lzf | CPU | 274,1 | 265,0 | 354.469 |
-| lzf | CUDA em lote | 134,1 | 61,4 | 354.466 |
+| lz4 | CPU | 327,9 | 261,8 | 317.387 |
+| lz4 | CUDA em lote | 160,5 | 198,9 | 362.476 |
+| snappy | CPU | 380,9 | 256,2 | 483.440 |
+| snappy | CUDA em lote | 156,6 | 172,5 | 527.294 |
+| lzf | CPU | 265,1 | 262,0 | 354.469 |
+| lzf | CUDA em lote | 145,1 | 177,5 | 354.466 |
 
-  Com chunks menores (64 KiB, 64 chunks em 4 MiB), a descompressão GPU do LZ4
-  sobe para **191,7 MiB/s** (CPU 265,0 MiB/s) porque mais threads decodificam
-  em paralelo, mas ainda fica ~1,4x abaixo do CPU; a compressão GPU cai para
-  ~70,6 MiB/s (CPU 200,5) pelo custo de lançamentos/CUB por chunk. O stream
-  GPU do LZ4/Snappy fica ~10–14% maior que o CPU neste dataset por usar
+  Com chunks de 64 KiB (64 chunks em 4 MiB), a descompressão CUDA fica em
+  195,7–217,5 MiB/s (LZ4 195,7 / Snappy 211,8 / LZF 217,5) contra
+  250,7–268,8 MiB/s do CPU (~1,2–1,35× mais lenta); a compressão CUDA cai para
+  61,3–76,8 MiB/s (CPU 232,0–328,5) pelo custo de CUB/launches por chunk. O
+  stream GPU de LZ4/Snappy fica ~10–14% maior que o CPU neste dataset por usar
   `max_len=258` (custo do `k_cands` cresce com `max_len × cadeia`); LZF/LZFX
-  usam `max_len=264` e mantêm a razão.
+  usam `max_len=264` e mantêm a razão. A compressão GPU ainda é dominada pelo
+  radix sort CUB do `gpurar_lz77_greedy` (~12–15 ms dos ~25 ms em 4 MiB) e a
+  descompressão GPU ficou a ~1,3–1,5× do CPU (a 1,2–1,35× com chunks de
+  64 KiB).
 - **Testes GPU** (seção condicional em `tests/test_codecs_lz.py`, executada
   localmente e no `cuda.yml` quando há device): para IDs 3/4/5/9, compressão
   direta pela `gpurar_cuda` com chunk 32 KiB, verificação dos chunks gerados
@@ -1465,11 +1475,12 @@ colisões de hash o HC tende a melhorar.
 - **Decisão/limitação**: o lote CUDA é funcional e real (matching e
   descompressão na GPU), mas ainda é mais lento que o CPU nesta máquina; por
   isso `--motor auto` mantém CPU para IDs 3/4/5/9 e apenas `--motor cuda`
-  explícito usa a GPU (não há ganho de desempenho a anunciar ainda). Próximas
-  otimizações possíveis: encoder sequencial por chunk no device (1 thread/chunk
-  com tabela hash em memória global) para evitar o custo do CUB por chunk,
-  descompressão paralela dentro do bloco via prefix-sum de saídas, e remoção
-  do `max_len=258` com busca de match mais eficiente. O batch CUDA também não
-  é usado pelo comando `codec`/frames (que permanecem CPU).
-
-
+  explícito usa a GPU (não há ganho de desempenho a anunciar ainda). O stream
+  comprimido pela GPU é válido no formato, mas não é byte-idêntico ao CPU. O
+  batch CUDA também não é usado pelo comando `codec`/frames (CPU).
+- **Próximas otimizações possíveis**: matcher GPU próprio para LZ4/Snappy/LZF
+  sem o radix sort CUB (ex.: tabela hash por tiles com atualização em duas
+  fases) para atacar o custo dominante da compressão; fusão fill+jump e
+  redução de cópias host/device (pinned memory / escrita direta nos buffers de
+  saída) para a descompressão; testes de `max_len`/cadeia para melhor
+  compromisso razão×tempo no stream GPU.
