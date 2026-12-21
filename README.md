@@ -926,6 +926,19 @@ catalogo, propagacao de `formato/nivel/limite/device` para codec/container/
 tar/untar, sugestao de extensoes e log detalhado. Testes novos em
 `tests/test_produto.py`. **18 suites verdes**.
 
+**Desktop Tauri - codecs modernos, conteineres e TAR (concluido em
+2026-12-21)**: `jobs.rs` ganhou operacoes `codec_compress/decompress`
+(payload/frame LZ4/Snappy), `container_compress/decompress` (`--formato`) e
+`tar`/`untar` (`--formato`, `--nivel`, `--limite-mib`), com validacao de
+formato/frame/algoritmo. A GUI ganhou essas operacoes no modo de adicao
+(TAR agrupa arquivos como ZIP), seletor **Formato conteiner/TAR**
+(`auto/tar/gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse/z/zpaq/lzh`), checkbox
+**Frame LZ4/Snappy**, lista completa de algoritmos (inclui LZFX 9, LZRW 15,
+LZP 16, LZVN 25, Huffman 29), deteccao automatica por extensao (`.tar.*`,
+`.codec`/`.frame`, conteineres), sugestao de saida e log com formato/motor.
+`cargo test --release` 3 ok (roundtrip real via CLI de codec/container/tar/
+untar), `node --check` ok. Release local regenerada.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |

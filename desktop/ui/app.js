@@ -17,6 +17,12 @@
     deflate_decompress: "Descomprimir Deflate",
     zip: "Criar ZIP",
     unzip: "Extrair ZIP",
+    tar: "Criar TAR",
+    untar: "Extrair TAR",
+    codec_compress: "Comprimir codec",
+    codec_decompress: "Descomprimir codec",
+    container_compress: "Comprimir contêiner",
+    container_decompress: "Descomprimir contêiner",
   };
   const OPS_CURTO = {
     gpurar_compress: ".gpurar ↓",
@@ -25,13 +31,28 @@
     deflate_decompress: "Deflate ↑",
     zip: "ZIP ↓",
     unzip: "ZIP ↑",
+    tar: "TAR ↓",
+    untar: "TAR ↑",
+    codec_compress: "codec ↓",
+    codec_decompress: "codec ↑",
+    container_compress: "contêiner ↓",
+    container_decompress: "contêiner ↑",
   };
+  const EXT_CONTAINER = {
+    gzip: "gz", gz: "gz", bzip2: "bz2", bz2: "bz2", xz: "xz", lzma: "lzma",
+    zstd: "zst", zst: "zst", brotli: "br", br: "br", lz4: "lz4",
+    lzfse: "lzfse", z: "Z", zpaq: "zpaq", lzh: "lzh", lha: "lzh", tar: "tar",
+  };
+  const FORMATOS = ["auto", "tar", "gzip", "bzip2", "xz", "lzma", "zstd",
+    "brotli", "lz4", "lzfse", "z", "zpaq", "lzh"];
+  const EXT_CONT = new Set(Object.values(EXT_CONTAINER)
+    .filter((e) => e !== "tar").map((e) => e.toLowerCase()));
 
   const PERFIS = {
-    rapido: { motor: "auto", algoritmo: 3, nivel: 0, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 1, workers: 0, chunk: 1, limite: 1024, metodo: "auto" },
-    equilibrado: { motor: "auto", algoritmo: 17, nivel: 3, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 3, workers: 0, chunk: 1, limite: 1024, metodo: "auto" },
-    maximo: { motor: "auto", algoritmo: 20, nivel: 9, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 3, workers: 0, chunk: 1, limite: 1024, metodo: "deflate" },
-    zip: { motor: "auto", algoritmo: 2, nivel: 0, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 1, workers: 0, chunk: 1, limite: 1024, metodo: "auto" },
+    rapido: { motor: "auto", algoritmo: 3, nivel: 0, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 1, workers: 0, chunk: 1, limite: 1024, metodo: "auto", formato: "auto", frame: false },
+    equilibrado: { motor: "auto", algoritmo: 17, nivel: 3, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 3, workers: 0, chunk: 1, limite: 1024, metodo: "auto", formato: "auto", frame: false },
+    maximo: { motor: "auto", algoritmo: 20, nivel: 9, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 3, workers: 0, chunk: 1, limite: 1024, metodo: "deflate", formato: "auto", frame: false },
+    zip: { motor: "auto", algoritmo: 2, nivel: 0, filtro: "none", parsing: "guloso", podar: 3, iteracoes: 1, workers: 0, chunk: 1, limite: 1024, metodo: "auto", formato: "auto", frame: false },
   };
 
   const estado = {
@@ -59,6 +80,7 @@
     nivel: $("cfg-nivel"), filtro: $("cfg-filtro"),
     parsing: $("cfg-parsing"), podar: $("cfg-podar"), iteracoes: $("cfg-iteracoes"),
     workers: $("cfg-workers"), chunk: $("cfg-chunk"), limite: $("cfg-limite"), metodo: $("cfg-metodo"),
+    formato: $("cfg-formato"), frame: $("cfg-frame"),
   };
 
   // ------------------------------------------------------------------ utils
@@ -89,9 +111,24 @@
     const i = nome.lastIndexOf(".");
     return i > 0 ? nome.slice(0, i) : nome;
   };
-  const saidaPadrao = (op, entradas) => {
+  const extContainer = (fmt) => {
+    let f = String(fmt || "auto").toLowerCase();
+    if (f === "auto" || !f) f = "zstd";
+    return EXT_CONTAINER[f] || "bin";
+  };
+  const TAR_SUFIXOS = [".tar.lzfse", ".tar.lzma", ".tar.bz2", ".tar.gz", ".tar.xz",
+    ".tar.zst", ".tar.lz4", ".tar.br", ".tbz2", ".tgz", ".tbz", ".txz", ".tzst", ".tar"];
+  const semSufixoTar = (base) => {
+    const low = base.toLowerCase();
+    for (const s of TAR_SUFIXOS) {
+      if (low.endsWith(s)) return base.slice(0, -s.length) || base;
+    }
+    return semExt(base) || `${base}_extraido`;
+  };
+  const saidaPadrao = (op, entradas, cfg = estado.cfg) => {
     const arq = entradas[0] || "";
     const [dir, base] = dirBase(arq);
+    const fmt = (cfg && cfg.formato) || "auto";
     switch (op) {
       case "gpurar_compress": return `${arq}.gpurar`;
       case "gpurar_decompress": return extDe(base) === ".gpurar" ? juntar(dir, semExt(base)) : `${arq}.out`;
@@ -99,14 +136,35 @@
       case "deflate_decompress": return [".deflate", ".z", ".raw"].includes(extDe(base)) ? juntar(dir, semExt(base)) : `${arq}.out`;
       case "zip": return juntar(dir, `${semExt(base)}.zip`);
       case "unzip": return juntar(dir, semExt(base));
+      case "tar": {
+        const f = String(fmt).toLowerCase();
+        return f === "auto" || f === "" || f === "tar" ? `${arq}.tar` : `${arq}.tar.${extContainer(f)}`;
+      }
+      case "untar": return juntar(dir, semSufixoTar(base));
+      case "codec_compress": return `${arq}${cfg && cfg.frame ? ".frame" : ".codec"}`;
+      case "codec_decompress": {
+        const e = extDe(base);
+        return (e === ".frame" || e === ".codec") ? juntar(dir, semExt(base)) : `${arq}.out`;
+      }
+      case "container_compress": return `${arq}.${extContainer(fmt)}`;
+      case "container_decompress": {
+        const e = extDe(base);
+        return (e && EXT_CONT.has(e.slice(1))) ? juntar(dir, semExt(base)) : `${arq}.out`;
+      }
       default: return `${arq}.out`;
     }
   };
   const opAutomatica = (caminho) => {
-    const e = extDe(baseNome(caminho));
-    if (e === ".gpurar") return "gpurar_decompress";
+    const base = baseNome(caminho);
+    const lower = base.toLowerCase();
+    if (lower === ".gpurar" || lower.endsWith(".gpurar")) return "gpurar_decompress";
+    if (TAR_SUFIXOS.slice(0, -1).some((s) => lower.endsWith(s)) || lower.endsWith(".tar")) return "untar";
+    if (base.endsWith(".Z")) return "container_decompress";
+    const e = extDe(base);
     if (e === ".deflate" || e === ".z" || e === ".raw") return "deflate_decompress";
     if (e === ".zip") return "unzip";
+    if (e === ".frame" || e === ".codec") return "codec_decompress";
+    if (EXT_CONT.has(e.slice(1))) return "container_decompress";
     return "gpurar_compress";
   };
   const agoraHora = () => new Date().toLocaleTimeString("pt-BR", { hour12: false });
@@ -161,6 +219,8 @@
     el.chunk.value = String(c.chunk);
     el.limite.value = String(c.limite);
     el.metodo.value = c.metodo;
+    el.formato.value = FORMATOS.includes(c.formato) ? c.formato : "auto";
+    el.frame.checked = Boolean(c.frame);
   }
   function aplicaPerfil(nome) {
     if (nome === "personalizado" || !PERFIS[nome]) {
@@ -184,7 +244,10 @@
       chunk: Number(el.chunk.value),
       limite: Number(el.limite.value),
       metodo: el.metodo.value,
+      formato: el.formato.value,
+      frame: Boolean(el.frame.checked),
     };
+    if (!FORMATOS.includes(c.formato)) return false;
     if (!Number.isFinite(c.nivel) || c.nivel < 0 || c.nivel > 31) return false;
     if (!["none", "delta", "bcj", "shuffle"].includes(c.filtro)) return false;
     if (!Number.isFinite(c.podar) || c.podar < 0 || c.podar > 258) return false;
@@ -199,7 +262,7 @@
   }
   function ligarOpcoes() {
     el.perfil.addEventListener("change", () => aplicaPerfil(el.perfil.value));
-    for (const x of [el.motor, el.algoritmo, el.nivel, el.filtro, el.parsing, el.podar, el.iteracoes, el.workers, el.chunk, el.limite, el.metodo]) {
+    for (const x of [el.motor, el.algoritmo, el.nivel, el.filtro, el.parsing, el.podar, el.iteracoes, el.workers, el.chunk, el.limite, el.metodo, el.formato, el.frame]) {
       x.addEventListener("change", () => {
         if (!lerControles()) {
           toast("Valor inválido nas opções — ajuste os campos", "erro");
@@ -220,14 +283,14 @@
     if (!validos.length) return;
     const modo = el.modo.value;
     for (const caminho of validos) {
-      if (modo === "zip") {
-        // um único job ZIP agrupa os arquivos adicionados
-        const existente = estado.fila.find((it) => it.operacao === "zip" && it.status === "pendente");
+      if (modo === "zip" || modo === "tar") {
+        // um único job ZIP/TAR agrupa os arquivos adicionados
+        const existente = estado.fila.find((it) => it.operacao === modo && it.status === "pendente");
         if (existente) {
           existente.entradas.push(caminho);
-          if (!existente.saida) existente.saida = saidaPadrao("zip", existente.entradas);
+          if (!existente.saida) existente.saida = saidaPadrao(modo, existente.entradas, estado.cfg);
         } else {
-          estado.fila.push(criarItem("zip", [caminho]));
+          estado.fila.push(criarItem(modo, [caminho]));
         }
         continue;
       }
@@ -243,7 +306,7 @@
       id: `j${Date.now().toString(36)}-${estado.seq++}`,
       operacao: op,
       entradas: entradas.slice(),
-      saida: saidaPadrao(op, entradas),
+      saida: saidaPadrao(op, entradas, estado.cfg),
       status: "pendente",
       resultado: null,
       erro: null,
@@ -268,7 +331,8 @@
     el.filaVazia.classList.toggle("hidden", estado.fila.length > 0);
     el.fila.innerHTML = estado.fila.map((it) => {
       const nome = it.entradas.length === 1 ? baseNome(it.entradas[0]) : `${it.entradas.length} arquivos (${baseNome(it.entradas[0])}, …)`;
-      const entradaTxt = it.entradas.length === 1 ? it.entradas[0] : `${it.entradas.length} arquivos para agrupar no ZIP`;
+      const grupo = it.operacao === "tar" ? "TAR" : (it.operacao === "zip" ? "ZIP" : "arquivo");
+      const entradaTxt = it.entradas.length === 1 ? it.entradas[0] : `${it.entradas.length} arquivos para agrupar no ${grupo}`;
       const ehExec = estado.executando;
       const infos = [];
       if (it.status === "ok" || it.status === "erro") {
@@ -276,6 +340,9 @@
         if (it.tempoMs != null) infos.push(fmtMs(it.tempoMs));
         if (it.motor) infos.push(String(it.motor).replace("nativo_", "").replace("_core_", " "));
         if (it.resultado) {
+          if (it.resultado.formato && ["codec", "container", "tar", "untar"].includes(it.resultado.comando)) {
+            infos.push(String(it.resultado.formato));
+          }
           if (it.resultado.entrada_bytes != null && it.resultado.saida_bytes != null) {
             infos.push(`${fmtBytes(it.resultado.entrada_bytes)} → ${fmtBytes(it.resultado.saida_bytes)}`);
           }
@@ -373,6 +440,8 @@
       filtro: c.filtro,
       metodo: c.metodo,
       limite_mib: Number(c.limite),
+      formato: c.formato || "auto",
+      frame: Boolean(c.frame),
     };
   }
   function mensagemErroResultado(res) {
@@ -542,7 +611,10 @@
     });
     el.modo.addEventListener("change", () => {
       const m = el.modo.value;
-      if (m !== "auto") toast(`Próximos arquivos: ${OPS[m]}${m === "zip" ? " (agrupados em um ZIP)" : ""}`);
+      if (m !== "auto") {
+        const agrupa = m === "zip" || m === "tar";
+        toast(`Próximos arquivos: ${OPS[m]}${agrupa ? ` (agrupados em um ${m === "zip" ? "ZIP" : "TAR"})` : ""}`);
+      }
     });
   }
 

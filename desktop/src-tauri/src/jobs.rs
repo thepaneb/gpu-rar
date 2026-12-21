@@ -46,6 +46,10 @@ pub struct JobSpec {
     pub metodo: Option<String>,
     #[serde(default)]
     pub limite_mib: Option<u64>,
+    #[serde(default)]
+    pub formato: Option<String>,
+    #[serde(default)]
+    pub frame: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -160,6 +164,12 @@ fn texto_motor(m: &str) -> Result<&str, String> {
     }
 }
 
+fn formato_valido(f: &str) -> bool {
+    matches!(f,
+        "auto" | "tar" | "gzip" | "gz" | "bzip2" | "bz2" | "xz" | "lzma" | "zstd" | "zst" |
+        "brotli" | "br" | "lz4" | "lzfse" | "z" | "zpaq" | "lzh" | "lha")
+}
+
 /// Converte um JobSpec nos argumentos da CLI nativa (sem o caminho do exe).
 pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
     let motor = texto_motor(job.motor.as_deref().unwrap_or("auto"))?;
@@ -176,6 +186,8 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
     let filtro = job.filtro.as_deref().unwrap_or("none");
     let metodo = job.metodo.as_deref().unwrap_or("auto");
     let limite = job.limite_mib.unwrap_or(1024);
+    let formato = job.formato.as_deref().unwrap_or("auto").trim().to_ascii_lowercase();
+    let frame = job.frame.unwrap_or(false);
     if podar < 0 {
         return Err("podar deve ser >= 0".into());
     }
@@ -202,6 +214,15 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
     }
     if limite == 0 {
         return Err("limite MiB deve ser >= 1".into());
+    }
+    if !formato_valido(&formato) {
+        return Err(format!("formato inválido: {formato}"));
+    }
+    if frame && !matches!(job.operacao.as_str(), "codec_compress" | "codec_decompress") {
+        return Err("frame só pode ser usado com operações codec".into());
+    }
+    if frame && job.operacao == "codec_compress" && filtro != "none" {
+        return Err("frame não aceita filtro".into());
     }
     if job.entradas.is_empty() {
         return Err("nenhum arquivo de entrada informado".into());
@@ -276,6 +297,62 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
             push_saida(&mut a, "-o");
             a.extend(["--motor".into(), motor.into(), "--limite-mib".into(), limite.to_string()]);
         }
+        "codec_compress" | "codec_decompress" => {
+            if job.entradas.len() != 1 {
+                return Err("codec aceita apenas um arquivo".into());
+            }
+            if algoritmo < 3 || algoritmo == 11 {
+                return Err("codec requer algoritmo implementado >= 3 (veja 'codecs')".into());
+            }
+            let acao = if job.operacao == "codec_compress" { "compress" } else { "decompress" };
+            a.push("codec".into());
+            a.push(acao.into());
+            a.push(job.entradas[0].clone());
+            push_saida(&mut a, "-o");
+            a.extend(["--algoritmo".into(), algoritmo.to_string(),
+                      "--nivel".into(), nivel.to_string()]);
+            if frame {
+                a.push("--frame".into());
+            } else if acao == "compress" {
+                a.extend(["--filtro".into(), filtro.into()]);
+            }
+            if acao == "decompress" {
+                a.extend(["--limite-mib".into(), limite.to_string()]);
+            }
+        }
+        "container_compress" | "container_decompress" => {
+            if job.entradas.len() != 1 {
+                return Err("container aceita apenas um arquivo".into());
+            }
+            let acao = if job.operacao == "container_compress" { "compress" } else { "decompress" };
+            a.push("container".into());
+            a.push(acao.into());
+            a.push(job.entradas[0].clone());
+            push_saida(&mut a, "-o");
+            a.extend(["--formato".into(), formato.clone()]);
+            if acao == "compress" {
+                a.extend(["--nivel".into(), nivel.to_string()]);
+            } else {
+                a.extend(["--limite-mib".into(), limite.to_string()]);
+            }
+        }
+        "tar" => {
+            a.push("tar".into());
+            a.extend(job.entradas.iter().cloned());
+            push_saida(&mut a, "-o");
+            a.extend(["--formato".into(), formato.clone(),
+                      "--nivel".into(), nivel.to_string()]);
+        }
+        "untar" => {
+            if job.entradas.len() != 1 {
+                return Err("untar aceita apenas um arquivo tar".into());
+            }
+            a.push("untar".into());
+            a.push(job.entradas[0].clone());
+            push_saida(&mut a, "-o");
+            a.extend(["--formato".into(), formato.clone(),
+                      "--limite-mib".into(), limite.to_string()]);
+        }
         outra => return Err(format!("operação desconhecida: {outra}")),
     }
     // o backend lê os eventos JSON de progresso no stderr e repassa por evento
@@ -313,7 +390,7 @@ mod tests {
             saida: Some("saida.bin".into()),
             motor: None, parsing: None, podar: None, iteracoes: None, workers: None,
             chunk_mib: None, algoritmo: None, nivel: None, filtro: None,
-            metodo: None, limite_mib: None,
+            metodo: None, limite_mib: None, formato: None, frame: None,
         }
     }
 
@@ -334,6 +411,42 @@ mod tests {
         assert_eq!(a.iter().filter(|x| *x == "a.txt" || *x == "b.txt").count(), 2);
         let a = montar_args(&job("unzip", vec!["a.zip"])).unwrap();
         assert_eq!(a[0], "unzip");
+        let mut j = job("codec_compress", vec!["in.bin"]);
+        j.algoritmo = Some(17); j.nivel = Some(3); j.filtro = Some("delta".into());
+        let a = montar_args(&j).unwrap();
+        assert_eq!(&a[..3], &["codec", "compress", "in.bin"]);
+        assert!(a.contains(&"--algoritmo".to_string()) && a.contains(&"17".to_string()));
+        assert!(a.contains(&"--filtro".to_string()) && a.contains(&"delta".to_string()));
+        assert!(!a.contains(&"--frame".to_string()));
+        let mut j = job("codec_compress", vec!["in.bin"]);
+        j.algoritmo = Some(3); j.frame = Some(true);
+        let a = montar_args(&j).unwrap();
+        assert!(a.contains(&"--frame".to_string()) && !a.contains(&"--filtro".to_string()));
+        let mut j = job("codec_decompress", vec!["in.frame"]);
+        j.algoritmo = Some(4); j.frame = Some(true); j.limite_mib = Some(64);
+        let a = montar_args(&j).unwrap();
+        assert_eq!(&a[..3], &["codec", "decompress", "in.frame"]);
+        assert!(a.contains(&"--limite-mib".to_string()) && a.contains(&"64".to_string()));
+        let mut j = job("container_compress", vec!["in.bin"]);
+        j.formato = Some("zstd".into()); j.nivel = Some(3);
+        let a = montar_args(&j).unwrap();
+        assert_eq!(&a[..3], &["container", "compress", "in.bin"]);
+        assert!(a.contains(&"--formato".to_string()) && a.contains(&"zstd".to_string()));
+        let mut j = job("container_decompress", vec!["in.zst"]);
+        j.limite_mib = Some(128);
+        let a = montar_args(&j).unwrap();
+        assert_eq!(&a[..3], &["container", "decompress", "in.zst"]);
+        assert!(a.contains(&"auto".to_string()) && a.contains(&"--limite-mib".to_string()));
+        let mut j = job("tar", vec!["a.txt", "b.txt"]);
+        j.formato = Some("gzip".into());
+        let a = montar_args(&j).unwrap();
+        assert_eq!(a[0], "tar");
+        assert!(a.contains(&"--formato".to_string()) && a.contains(&"gzip".to_string()));
+        let mut j = job("untar", vec!["a.tar.zst"]);
+        j.formato = Some("zstd".into());
+        let a = montar_args(&j).unwrap();
+        assert_eq!(a[0], "untar");
+        assert!(a.contains(&"zstd".to_string()) && a.contains(&"--limite-mib".to_string()));
     }
 
     #[test]
@@ -364,6 +477,20 @@ mod tests {
         assert!(montar_args(&j).is_err());
         let mut j = job("gpurar_compress", vec!["a.bin"]);
         j.filtro = Some("invalido".into());
+        assert!(montar_args(&j).is_err());
+        let mut j = job("codec_compress", vec!["a.bin"]);
+        j.algoritmo = Some(2);
+        assert!(montar_args(&j).is_err());
+        let mut j = job("codec_compress", vec!["a.bin"]);
+        j.algoritmo = Some(17);
+        j.frame = Some(true);
+        j.filtro = Some("delta".into());
+        assert!(montar_args(&j).is_err());
+        let mut j = job("container_compress", vec!["a.bin"]);
+        j.formato = Some("xpto".into());
+        assert!(montar_args(&j).is_err());
+        let mut j = job("container_compress", vec!["a.bin"]);
+        j.frame = Some(true);
         assert!(montar_args(&j).is_err());
     }
 
@@ -396,7 +523,7 @@ mod tests {
             saida: Some(comp.to_string_lossy().to_string()),
             motor: Some("cpu".into()), parsing: None, podar: None, iteracoes: None,
             workers: None, chunk_mib: Some(1.0), algoritmo: Some(2), nivel: None,
-            filtro: None, metodo: None, limite_mib: None,
+            filtro: None, metodo: None, limite_mib: None, formato: None, frame: None,
         };
         let args = montar_args(&jc).unwrap();
         let r = rodar_processo(&bin, &args).unwrap();
@@ -409,11 +536,45 @@ mod tests {
             saida: Some(out.to_string_lossy().to_string()),
             motor: Some("cpu".into()), parsing: None, podar: None, iteracoes: None,
             workers: None, chunk_mib: None, algoritmo: None, nivel: None,
-            filtro: None, metodo: None, limite_mib: Some(1024),
+            filtro: None, metodo: None, limite_mib: Some(1024), formato: None, frame: None,
         };
         let r = rodar_processo(&bin, &montar_args(&jd).unwrap()).unwrap();
         assert_eq!(r.codigo, 0, "stdout={} stderr={}", r.stdout, r.stderr);
         assert_eq!(fs::read(&entrada).unwrap(), fs::read(&out).unwrap());
+        // codec (frame LZ4), container (zstd) e tar/untar (gzip) via CLI nativa
+        let mut jc = job("codec_compress", vec![&entrada.to_string_lossy()]);
+        jc.algoritmo = Some(3); jc.frame = Some(true);
+        jc.saida = Some(dir.join("in.frame").to_string_lossy().to_string());
+        let r = rodar_processo(&bin, &montar_args(&jc).unwrap()).unwrap();
+        assert_eq!(r.codigo, 0, "stdout={} stderr={}", r.stdout, r.stderr);
+        let mut jd = job("codec_decompress", vec![&dir.join("in.frame").to_string_lossy()]);
+        jd.algoritmo = Some(3); jd.frame = Some(true);
+        jd.saida = Some(dir.join("frame.out").to_string_lossy().to_string());
+        let r = rodar_processo(&bin, &montar_args(&jd).unwrap()).unwrap();
+        assert_eq!(r.codigo, 0, "stdout={} stderr={}", r.stdout, r.stderr);
+        assert_eq!(fs::read(&entrada).unwrap(), fs::read(dir.join("frame.out")).unwrap());
+        let mut jcont = job("container_compress", vec![&entrada.to_string_lossy()]);
+        jcont.formato = Some("zstd".into()); jcont.nivel = Some(3);
+        jcont.saida = Some(dir.join("in.zst").to_string_lossy().to_string());
+        let r = rodar_processo(&bin, &montar_args(&jcont).unwrap()).unwrap();
+        assert_eq!(r.codigo, 0, "stdout={} stderr={}", r.stdout, r.stderr);
+        let mut jcontd = job("container_decompress", vec![&dir.join("in.zst").to_string_lossy()]);
+        jcontd.saida = Some(dir.join("cont.out").to_string_lossy().to_string());
+        let r = rodar_processo(&bin, &montar_args(&jcontd).unwrap()).unwrap();
+        assert_eq!(r.codigo, 0, "stdout={} stderr={}", r.stdout, r.stderr);
+        assert_eq!(fs::read(&entrada).unwrap(), fs::read(dir.join("cont.out")).unwrap());
+        let mut jtar = job("tar", vec![&entrada.to_string_lossy()]);
+        jtar.formato = Some("gzip".into());
+        jtar.saida = Some(dir.join("a.tar.gz").to_string_lossy().to_string());
+        let r = rodar_processo(&bin, &montar_args(&jtar).unwrap()).unwrap();
+        assert_eq!(r.codigo, 0, "stdout={} stderr={}", r.stdout, r.stderr);
+        let total_untar = dir.join("untar_dir");
+        let mut juntar = job("untar", vec![&dir.join("a.tar.gz").to_string_lossy()]);
+        juntar.formato = Some("auto".into());
+        juntar.saida = Some(total_untar.to_string_lossy().to_string());
+        let r = rodar_processo(&bin, &montar_args(&juntar).unwrap()).unwrap();
+        assert_eq!(r.codigo, 0, "stdout={} stderr={}", r.stdout, r.stderr);
+        assert!(total_untar.join("in.bin").is_file());
         let _ = fs::remove_dir_all(&dir);
     }
 }

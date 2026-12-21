@@ -7,12 +7,18 @@ nativa `gpurar-native` — **sem Python/torch** no processo da interface.
 
 - **Fila de arquivos** com arrastar-e-soltar (Tauri drag-drop) e seletor de
   arquivos (`rfd`), operação automática pela extensão (`.gpurar`, `.deflate`,
-  `.zip`) ou modo explícito (comprimir/descomprimir `.gpurar`, Deflate, criar
-  ZIP agrupando arquivos, extrair ZIP), saída editável por item e botão
-  "Escolher…".
+  `.zip`, `.tar[.gz/.bz2/.xz/.zst/.br/.lz4/.lzfse/.lzma]`, `.codec`/`.frame`,
+  contêineres `.gz/.bz2/.xz/.lzma/.zst/.br/.lz4/.lzfse/.Z/.zpaq/.lzh`) ou
+  modo explícito: comprimir/descomprimir `.gpurar`, Deflate, TAR/untar, codec
+  (payload ou frame LZ4/Snappy), contêiner standalone, criar ZIP agrupando
+  arquivos, extrair ZIP; saída editável por item e botão "Escolher…".
 - **Perfis** persistentes: Rápido, Equilibrado (padrão), Máxima compressão
   (Deflate ótimo) e ZIP rápido, além de opções avançadas: motor
-  (`auto`/`cpu`/`cuda`), algoritmo `.gpurar` (1/2), parsing
+  (`auto`/`cpu`/`cuda`), algoritmo (todos os IDs implementados de 1 a 30,
+  inclusive LZFX/LZVN/LZRW/LZP/Huffman), nível, filtro
+  (`none`/`delta`/`bcj`/`shuffle`), formato de contêiner/TAR (`auto`, `tar`,
+  `gzip`, `bzip2`, `xz`, `lzma`, `zstd`, `brotli`, `lz4`, `lzfse`, `z`, `zpaq`,
+  `lzh`) e checkbox de frame LZ4/Snappy para operações de codec, parsing
   (`guloso`/`otimo`), podar, iterações, workers, chunk (MiB), método ZIP e
   limite de extração (MiB, anti zip bomb).
 - **Execução sequencial cancelável com progresso por chunk**: backend Rust

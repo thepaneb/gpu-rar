@@ -914,6 +914,18 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   lzh), checkbox Frame LZ4/Snappy, algoritmos do catálogo, propagação de
   formato/nível/limite/device para codec/container/tar/untar e sugestões de
   extensão/log. Testes novos em `test_produto.py`; 18 suítes verdes.
+- **Desktop Tauri — codecs modernos, contêineres e TAR (concluída em
+  2026-12-21)**: `jobs.rs` ganhou operações `codec_compress/decompress`
+  (payload/frame LZ4/Snappy, algoritmo/nível/filtro/limite),
+  `container_compress/decompress` (`--formato`) e `tar`/`untar`
+  (`--formato`, `--nivel`, `--limite-mib`) com validações de
+  formato/frame/algoritmo; o frontend ganhou essas operações no modo de
+  adição/agrupamento TAR, lista completa de algoritmos (inclui LZFX 9, LZRW
+  15, LZP 16, LZVN 25, Huffman 29), seletor de formato contêiner/TAR,
+  checkbox de frame, sugestão de extensão por operação/formato,
+  reconhecimento automático por extensão e log com formato/motor.
+  `cargo test --release` 3 ok (incluindo roundtrip real via CLI para codec,
+  container e tar/untar), `node --check` ok e release local regenerada.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

@@ -551,6 +551,15 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   formato/nível/limite/device para codec/container/tar/untar e sugestões de
   extensão/log. Testes novos em `test_produto.py`; 18 suítes verdes.
 
+- **Desktop Tauri - codecs modernos, contêineres e TAR (concluída em
+  2026-12-21)**: operações `codec_compress/decompress` (payload/frame),
+  `container_compress/decompress` (`--formato`) e `tar`/`untar` no backend
+  Rust (`jobs.rs`, com validações) e no frontend (modo de adição/agrupamento
+  TAR, seletor Formato contêiner/TAR, checkbox Frame LZ4/Snappy, lista
+  completa de algoritmos incluindo LZFX/LZRW/LZP/LZVN/Huffman, sugestão de
+  extensão e detecção automática por extensão). `cargo test --release` 3 ok
+  (inclui roundtrip real via CLI nativa), `node --check` ok.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -970,8 +979,14 @@ concluído em 2026-12-21: `codec`/`container` da CLI Python com
 `--device/--motor`; GUI Tk com operações de codec (payload/frame) e contêiner
 standalone, seletor de formato contêiner/TAR, checkbox de frame, lista de
 algoritmos do catálogo, propagação de parâmetros para tar/untar e log
-detalhado. Próximo passo possível: revisar a entrega ou avaliar 7z/CAB (Faixa
-B).
+detalhado.
+
+**Desktop Tauri (codecs modernos/contêineres/TAR)** concluído em 2026-12-21:
+operações de codec (payload/frame), contêiner standalone e tar/untar no
+backend Rust e na GUI, seletor de formato, checkbox de frame, catálogo
+completo de algoritmos e detecção automática por extensão. `cargo test
+--release` 3 ok e release regenerada. Próximo passo possível: revisar a
+entrega ou avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

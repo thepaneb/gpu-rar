@@ -2768,3 +2768,42 @@ Data: **2026-12-21**.
   `test_daemon.py` e `test_hardening.py`.
 - Sem mudanca de formato `.gpurar` nem de binarios nativos; wheel/release
   regeneradas com o Python atualizado.
+
+## Fase 6 - Desktop Tauri: codecs modernos, conteineres e TAR
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **Backend Rust (`desktop/src-tauri/src/jobs.rs`)**: `JobSpec` ganhou
+  `formato` e `frame`; `montar_args` suporta:
+  - `codec_compress` / `codec_decompress`: `gpurar-native codec
+    <compress|decompress> entrada -o saida --algoritmo ID --nivel N
+    [--filtro F | --frame] [--limite-mib L]`;
+  - `container_compress` / `container_decompress`: `gpurar-native container
+    <compress|decompress> entrada -o saida --formato FMT [--nivel N |
+    --limite-mib L]`;
+  - `tar` / `untar`: `gpurar-native tar ... -o saida.tar[.ext] --formato FMT
+    --nivel N` e `untar ... -o pasta --formato FMT --limite-mib L`;
+  - validacoes de formato (aliases gz/bz2/zst/br/lha etc.), frame so em
+    codec, frame sem filtro, codec apenas com algoritmos implementados >= 3.
+- **Frontend (`desktop/ui/`)**: modo de adicao ganhou **Criar TAR/Extrair
+  TAR**, **Comprimir/Descomprimir codec (payload/frame)** e
+  **Comprimir/Descomprimir conteiner**; TAR agrupa arquivos como ZIP;
+  seletor **Formato conteiner/TAR** (`auto`, `tar`, `gzip`, `bzip2`, `xz`,
+  `lzma`, `zstd`, `brotli`, `lz4`, `lzfse`, `z`, `zpaq`, `lzh`), checkbox
+  **Frame LZ4/Snappy**, lista completa de algoritmos (inclui LZFX 9, LZRW
+  15, LZP 16, LZVN 25, Huffman 29), deteccao automatica de extensoes
+  (`.tar.*`, `.tgz`, `.codec`/`.frame`, conteineres), sugestao de saida por
+  operacao/formato/frame, log/historico com formato e motor.
+- **Testes**: `jobs.rs` cobre montagem de argumentos e rejeicoes novas; teste
+  de integracao executa a CLI nativa local para roundtrip de codec frame
+  LZ4, container zstd e tar/untar gzip. `node --check desktop/ui/app.js` ok;
+  smoke de IDs do frontend (36 IDs presentes no HTML) ok.
+
+### Validacao
+
+- `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`: **3
+  testes ok**.
+- **18 suites Python verdes**; release local regenerada com desktop Tauri
+  atualizado (exe + UI embutida + gpurar_cuda.dll 3.991.552 B).

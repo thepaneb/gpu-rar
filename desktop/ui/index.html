@@ -63,6 +63,12 @@
                 <option value="deflate_decompress">Descomprimir Deflate</option>
                 <option value="zip">Criar ZIP (agrupa os arquivos)</option>
                 <option value="unzip">Extrair ZIP</option>
+                <option value="tar">Criar TAR (agrupa os arquivos)</option>
+                <option value="untar">Extrair TAR</option>
+                <option value="codec_compress">Comprimir codec (payload/frame)</option>
+                <option value="codec_decompress">Descomprimir codec</option>
+                <option value="container_compress">Comprimir contêiner (.gz/.bz2/.xz/.zst/...)</option>
+                <option value="container_decompress">Descomprimir contêiner (auto)</option>
               </select>
             </label>
             <button id="btn-adicionar" class="btn btn-primary">＋ Adicionar arquivos</button>
@@ -73,7 +79,7 @@
         <div id="fila-vazia" class="drop-hint">
           <div class="drop-hint-icon">⇩</div>
           <div class="drop-hint-title">Arraste arquivos aqui para começar</div>
-          <div class="drop-hint-sub">.gpurar, .deflate, .zip são reconhecidos automaticamente; demais arquivos entram como compressão .gpurar</div>
+          <div class="drop-hint-sub">.gpurar, .deflate, .zip, .tar[.gz/.zst/...], .codec/.frame e contêineres (.gz, .bz2, .xz, .zst, .br, .lz4, .lzfse, .Z, .zpaq, .lzh) são reconhecidos; demais arquivos entram como compressão .gpurar</div>
         </div>
         <div id="fila" class="fila"></div>
 
@@ -134,7 +140,7 @@
           </label>
           <div class="grid2">
             <label class="field">
-              <span>Algoritmo .gpurar</span>
+              <span>Algoritmo (.gpurar / codec)</span>
               <select id="cfg-algoritmo">
                 <option value="2">2 - BWT+MTF+RLE+HUF (alg2)</option>
                 <option value="1">1 - BWT+RLE+HUF (alg1)</option>
@@ -144,10 +150,13 @@
                 <option value="6">6 - FastLZ</option>
                 <option value="7">7 - LZAV</option>
                 <option value="8">8 - LZJB</option>
+                <option value="9">9 - LZFX</option>
                 <option value="10">10 - Lizard</option>
                 <option value="12">12 - RLE</option>
                 <option value="13">13 - LZSS</option>
                 <option value="14">14 - LZW</option>
+                <option value="15">15 - LZRW</option>
+                <option value="16">16 - LZP</option>
                 <option value="17">17 - Zstandard</option>
                 <option value="18">18 - Brotli</option>
                 <option value="19">19 - LZMA</option>
@@ -156,9 +165,11 @@
                 <option value="22">22 - PPMd</option>
                 <option value="23">23 - ZPAQ</option>
                 <option value="24">24 - LZFSE</option>
+                <option value="25">25 - LZVN</option>
                 <option value="26">26 - LZHAM</option>
                 <option value="27">27 - Density</option>
                 <option value="28">28 - LZH/LHA</option>
+                <option value="29">29 - Huffman</option>
                 <option value="30">30 - Deflate</option>
               </select>
             </label>
@@ -214,10 +225,35 @@
             </label>
           </div>
           <small class="hint">Podar/Iterações valem no parsing ótimo. Workers=0 usa até 8 threads por chunk (paraleliza o DP ótimo e o Deflate CPU; guloso CUDA continua sequencial).</small>
+          <div class="grid2">
+            <label class="field">
+              <span>Formato contêiner / TAR</span>
+              <select id="cfg-formato" title="Formato dos comandos contêiner, tar e untar">
+                <option value="auto">Automático</option>
+                <option value="tar">TAR (sem compressão)</option>
+                <option value="gzip">gzip</option>
+                <option value="bzip2">bzip2</option>
+                <option value="xz">xz</option>
+                <option value="lzma">lzma</option>
+                <option value="zstd">zstd</option>
+                <option value="brotli">brotli</option>
+                <option value="lz4">lz4</option>
+                <option value="lzfse">lzfse</option>
+                <option value="z">.Z (LZW)</option>
+                <option value="zpaq">zpaq</option>
+                <option value="lzh">lzh</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Frame de codec</span>
+              <label class="inline-check"><input id="cfg-frame" type="checkbox" /> Frame LZ4/Snappy</label>
+            </label>
+          </div>
+          <small class="hint">Formato vale para contêiner/tar/untar; frame vale para as operações de codec (LZ4/Snappy, sem filtro).</small>
           <label class="field">
             <span>Limite de extração (MiB)</span>
             <input id="cfg-limite" type="number" min="1" max="65536" step="1" value="1024" />
-            <small class="hint">Proteção contra zip bombs no decompress .gpurar, inflate e unzip.</small>
+            <small class="hint">Proteção contra zip bombs no decompress .gpurar, inflate, unzip, untar, codec e contêiner.</small>
           </label>
         </div>
       </div>
