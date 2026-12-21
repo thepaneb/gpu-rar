@@ -980,7 +980,7 @@ const CodecDef kCodecs[] = {
     {7, "lzav", "LZAV v7.2 (lzav.h vendorizado MIT, formato 4) - Onda 1", "MIT (lzav.h vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {8, "lzjb", "LZJB (mapa 8 tokens, janela 1023, proprio) - Onda 1", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {9, "lzfx", "LZFX (alias compativel LZF; streams 100% LZF; GPU em lote no .gpurar) - Onda 1", "BSD (formato LZF)", 'A', 1, 1, 0, 0, CODEC_FILTROS_TODOS},
-    {10, "lizard", "Lizard/LZ5 niveis 10..19 (codewords LZ4; LIZv1/Huffman fora) - Onda 1", "BSD-2-Clause", 'A', 1, 0, 10, 19, CODEC_FILTROS_TODOS},
+    {10, "lizard", "Lizard/LZ5 v2.2.0 (10..19 proprios/LZ4; 20..49 LIZv1/Huffman vendorizados; 0=17) - Onda 1/2", "BSD-2-Clause (vendorizado 20..49)", 'A', 1, 0, 10, 49, CODEC_FILTROS_TODOS},
     {11, "lzo", "LZO (clean-room; referencia GPL) - Faixa B fora do escopo atual", "algoritmo livre / ref GPL", 'B', 0, 0, 0, 0, 0},
     {12, "rle", "RLE PackBits (literais 1..128, runs 2..128) - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {13, "lzss", "LZSS janela 4 KiB, match 3..18, flags MSB (formato proprio) - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
@@ -996,7 +996,7 @@ const CodecDef kCodecs[] = {
     {23, "zpaq", "ZPAQ/PAQ (context mixing) - Onda 3", "dominio publico", 'A', 0, 0, 0, 0, 0},
     {24, "lzfse", "LZFSE (Apple, vendorizado; formato padrao) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {25, "lzvn", "LZVN (Apple, vendorizado; stream raw padrao) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
-    {26, "lzham", "LZHAM - Onda 2 (pendente de vendorizacao/build)", "dominio publico", 'A', 0, 0, 0, 0, 0},
+    {26, "lzham", "LZHAM v1.0.1 (dominio publico, vendorizado; niveis 1..5, 0=3) - Onda 2", "dominio publico (vendorizado)", 'A', 1, 0, 1, 5, CODEC_FILTROS_TODOS},
     {27, "density", "Density 0.14.2 (Chameleon/Cheetah/Lion; niveis 1..3, 0=Cheetah) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 1, 3, CODEC_FILTROS_TODOS},
     {28, "lzh", "LZH/LHA (-lh0..-lh7) - Onda 4", "formato livre", 'A', 0, 0, 0, 0, 0},
     {29, "huffman", "Huffman canonico estatico por bytes - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
@@ -1050,6 +1050,8 @@ std::vector<uint8_t> codec_encode_body(int id, const uint8_t* in, size_t n, int 
             return codec_lzvn_enc(in, n, nivel);
         case GPURAR_CODEC_DENSITY:
             return codec_density_enc(in, n, nivel);
+        case GPURAR_CODEC_LZHAM:
+            return codec_lzham_enc(in, n, nivel);
         case GPURAR_CODEC_RLE:
             return codec_rle_enc(in, n);
         case GPURAR_CODEC_LZSS:
@@ -1096,6 +1098,8 @@ std::vector<uint8_t> codec_decode_body(int id, const uint8_t* p, size_t len, uin
             return codec_lzvn_dec(p, len, expected);
         case GPURAR_CODEC_DENSITY:
             return codec_density_dec(p, len, expected);
+        case GPURAR_CODEC_LZHAM:
+            return codec_lzham_dec(p, len, expected);
         case GPURAR_CODEC_RLE:
             return codec_rle_dec(p, len, expected);
         case GPURAR_CODEC_LZSS:

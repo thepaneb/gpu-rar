@@ -81,19 +81,46 @@ $vendor = @(
     "third_party\density\algorithms\lion\core\lion_decode.c",
     "third_party\density\algorithms\lion\core\lion_encode.c",
     "third_party\density\algorithms\lion\forms\lion_form_model.c",
-    "third_party\density\buffers\buffer.c", "third_party\density\structure\header.c"
+    "third_party\density\buffers\buffer.c", "third_party\density\structure\header.c",
+    "third_party\lizard\lizard_compress.c", "third_party\lizard\lizard_decompress.c",
+    "third_party\lizard\entropy\debug.c", "third_party\lizard\entropy\entropy_common.c",
+    "third_party\lizard\entropy\fse_compress.c", "third_party\lizard\entropy\fse_decompress.c",
+    "third_party\lizard\entropy\hist.c", "third_party\lizard\entropy\huf_compress.c",
+    "third_party\lizard\entropy\huf_decompress.c"
 )
-$fontes = @("gpurar_cuda.cu", "lz77_native.cu", "deflate_pack.cu", "inflate_native.cu", "lz77_cpu.cpp") + $vendor
+$lzham = @(
+    "third_party\lzham\lzhamdecomp\lzham_assert.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_checksum.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_huffman_codes.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_lzdecomp.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_lzdecompbase.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_mem.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_platform.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_prefix_coding.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_symbol_codec.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_timer.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_vector.cpp",
+    "third_party\lzham\lzhamcomp\lzham_lzbase.cpp",
+    "third_party\lzham\lzhamcomp\lzham_lzcomp.cpp",
+    "third_party\lzham\lzhamcomp\lzham_lzcomp_internal.cpp",
+    "third_party\lzham\lzhamcomp\lzham_lzcomp_state.cpp",
+    "third_party\lzham\lzhamcomp\lzham_match_accel.cpp",
+    "third_party\lzham\lzhamcomp\lzham_pthreads_threading.cpp",
+    "third_party\lzham\lzhamcomp\lzham_win32_threading.cpp",
+    "third_party\lzham\lzhamlib\lzham_lib.cpp"
+)
+$fontes = @("gpurar_cuda.cu", "lz77_native.cu", "deflate_pack.cu", "inflate_native.cu", "lz77_cpu.cpp") + $vendor + $lzham
+$incs += @("$nat\third_party\lzham\include", "$nat\third_party\lzham\lzhamdecomp", "$nat\third_party\lzham\lzhamcomp")
 $incArgs = $incs | ForEach-Object { "-I$_" }
 Push-Location $nat
 try {
-    & $nvcc "-arch=$Arch" -O3 -shared -std=c++17 -Xcompiler "/MD,/EHsc,/Zc:preprocessor" @fontes `
+    & $nvcc "-arch=$Arch" -O3 -shared -std=c++17 -DLZHAM_ANSI_CPLUSPLUS=1 -Xcompiler "/MD,/EHsc,/Zc:preprocessor" @fontes `
         @incArgs @libs -lcudart -o $saida
     if ($LASTEXITCODE -ne 0) { throw "nvcc falhou ($LASTEXITCODE)" }
 } finally {
     Pop-Location
     Get-ChildItem $nat -Include "*.obj","*.lib","*.exp" -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Name -match '^(gpurar_cuda|lz77_native|deflate_pack|inflate_native|lz77_cpu|lzfse_|lzvn_|globals|algorithms|dictionaries|chameleon_|cheetah_|lion_|buffer|header)\.(obj|lib|exp)$' } |
+        Where-Object { $_.Name -match '^(gpurar_cuda|lz77_native|deflate_pack|inflate_native|lz77_cpu|.*)\.(obj|lib|exp)$' } |
         Remove-Item -Force -ErrorAction SilentlyContinue
 }
 Write-Host ("gerado: {0} ({1} bytes)" -f $saida, (Get-Item $saida).Length)

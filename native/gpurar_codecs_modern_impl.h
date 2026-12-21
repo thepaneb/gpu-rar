@@ -206,3 +206,66 @@ std::vector<uint8_t> codec_density_dec(const uint8_t* p, size_t len, uint64_t ex
     out.resize((size_t)expected);
     return out;
 }
+
+// ------------------------- LZHAM (ID 26) -----------------------------------
+// LZHAM 1.0.1 (dominio publico) vendorizado em third_party/lzham. O decoder
+// precisa dos mesmos parametros de dicionario/taxa de atualizacao usados na
+// compressao; usamos constantes fixas (o nivel afeta so o encoder).
+const uint32_t LZHAM_DICT_LOG2_GP = 20;   // dicionario de 1 MiB
+const uint32_t LZHAM_TABLE_RATE_GP = 0;   // 0 = default do LZHAM (8)
+
+std::vector<uint8_t> codec_lzham_enc(const uint8_t* in, size_t n, int nivel) {
+    int lvl = (nivel == 0) ? 3 : nivel;
+    if (lvl < 1 || lvl > 5)
+        throw std::runtime_error("LZHAM: nivel deve ser 1..5 (1=FASTEST,2=FASTER,3=DEFAULT,4=BETTER,5=UBER; 0=3)");
+    if (n > (size_t)0x7FFFFFFF) throw std::runtime_error("LZHAM: entrada grande demais");
+    lzham_compress_params p;
+    std::memset(&p, 0, sizeof(p));
+    p.m_struct_size = sizeof(p);
+    p.m_dict_size_log2 = LZHAM_DICT_LOG2_GP;
+    p.m_level = (lzham_compress_level)(lvl - 1);
+    p.m_table_update_rate = LZHAM_TABLE_RATE_GP;
+    p.m_max_helper_threads = 0;  // build ANSI/sem threads internos; chunks sao paralelizados fora
+    lzham_z_ulong bound = lzham_z_compressBound((lzham_z_ulong)n);
+    if (bound == 0 || bound > (lzham_z_ulong)0x7FFFFFFF)
+        throw std::runtime_error("LZHAM: compressBound invalido");
+    static const uint8_t vazio = 0;
+    const uint8_t* src = n ? in : &vazio;
+    std::vector<uint8_t> out((size_t)bound);
+    size_t dlen = out.size();
+    lzham_compress_status_t st = lzham_compress_memory(&p, out.data(), &dlen, src, (size_t)n, nullptr);
+    if (st != LZHAM_COMP_STATUS_SUCCESS || dlen == 0 || dlen > out.size())
+        throw std::runtime_error(std::string("LZHAM: compressao falhou (status ") +
+                                 std::to_string((int)st) + ")");
+    out.resize(dlen);
+    return out;
+}
+
+std::vector<uint8_t> codec_lzham_dec(const uint8_t* p, size_t len, uint64_t expected) {
+    if (expected > GPURAR_MAX_CHUNK) throw std::runtime_error("LZHAM: saida grande demais");
+    if (len == 0) throw std::runtime_error("LZHAM: payload vazio/truncado");
+    if (expected > (uint64_t)0x7FFFFFFF) throw std::runtime_error("LZHAM: saida grande demais");
+    lzham_decompress_params dp;
+    std::memset(&dp, 0, sizeof(dp));
+    dp.m_struct_size = sizeof(dp);
+    dp.m_dict_size_log2 = LZHAM_DICT_LOG2_GP;
+    dp.m_table_update_rate = LZHAM_TABLE_RATE_GP;
+    // COMPUTE_ADLER32 valida o adler32 de 32 bits embutido no fim do stream
+    // (tambem rejeita truncamentos/corrupcoes que o leitor de bits deixaria
+    // passar como sucesso com o formato sem zlib header).
+    dp.m_decompress_flags = LZHAM_DECOMP_FLAG_OUTPUT_UNBUFFERED |
+                            LZHAM_DECOMP_FLAG_COMPUTE_ADLER32;
+    lzham_decompress_state_ptr st = lzham_decompress_init(&dp);
+    if (!st) throw std::runtime_error("LZHAM: falha ao inicializar decoder");
+    std::vector<uint8_t> out((size_t)(expected ? expected : 1));
+    size_t in_used = len;
+    size_t out_used = (size_t)expected;
+    lzham_decompress_status_t ds = lzham_decompress(st, p, &in_used, out.data(), &out_used, 1);
+    lzham_decompress_deinit(st);
+    if (ds != LZHAM_DECOMP_STATUS_SUCCESS || out_used != (size_t)expected || in_used != len) {
+        throw std::runtime_error(std::string("LZHAM: descompressao falhou ou tamanho/consumo nao confere (status ") +
+                                 std::to_string((int)ds) + ")");
+    }
+    out.resize((size_t)expected);
+    return out;
+}

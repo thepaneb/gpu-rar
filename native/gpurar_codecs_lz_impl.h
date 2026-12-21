@@ -1178,8 +1178,22 @@ inline uint64_t codec_lizard_read_len(const uint8_t* lp, size_t llen, size_t& po
 
 std::vector<uint8_t> codec_lizard_enc(const uint8_t* in, size_t n, int nivel) {
     int lvl = (nivel == 0) ? 17 : nivel;
-    if (lvl < 10 || lvl > 19)
-        throw std::runtime_error("Lizard: niveis suportados 10..19 (codewords LZ4)");
+    if (lvl < 10 || lvl > 49)
+        throw std::runtime_error("Lizard: niveis suportados 10..49 (10..19 codewords LZ4; 20..49 LIZv1/Huffman)");
+    if (lvl >= 20) {
+        // Niveis LIZv1 (20..29) e LIZv1+Huffman (30..49): implementacao de
+        // referencia vendorizada (BSD-2-Clause, third_party/lizard).
+        if (n > (size_t)0x7E000000) throw std::runtime_error("Lizard: entrada grande demais");
+        int bound = Lizard_compressBound((int)n);
+        if (bound <= 0) throw std::runtime_error("Lizard: compressBound invalido");
+        static const uint8_t vazio = 0;
+        const uint8_t* src = n ? in : &vazio;
+        std::vector<uint8_t> out((size_t)bound);
+        int r = Lizard_compress((const char*)src, (char*)out.data(), (int)n, bound, lvl);
+        if (r <= 0 || r > bound) throw std::runtime_error("Lizard: compressao falhou");
+        out.resize((size_t)r);
+        return out;
+    }
     std::vector<uint8_t> out;
     out.push_back((uint8_t)lvl);
     if (n == 0) return out;
@@ -1266,8 +1280,22 @@ std::vector<uint8_t> codec_lizard_dec(const uint8_t* p, size_t len, uint64_t exp
     }
     size_t ip = 0;
     uint8_t lvl = p[ip++];
-    if (lvl < 10 || lvl > 19)
-        throw std::runtime_error("Lizard: nivel/codewords nao suportado (10..19)");
+    if (lvl < 10 || lvl > 49)
+        throw std::runtime_error("Lizard: nivel/codewords nao suportado (10..49)");
+    if (lvl >= 20) {
+        if (len > (size_t)0x7FFFFFFF || expected > (size_t)0x7FFFFFFF)
+            throw std::runtime_error("Lizard: tamanho grande demais");
+        if (expected == 0) {
+            if (len == 1) return {};
+            throw std::runtime_error("Lizard: tamanho nao confere");
+        }
+        std::vector<uint8_t> out((size_t)expected);
+        int r = Lizard_decompress_safe((const char*)p, (char*)out.data(),
+                                       (int)len, (int)expected);
+        if (r < 0 || (uint64_t)r != expected)
+            throw std::runtime_error("Lizard: descompressao falhou ou tamanho nao confere");
+        return out;
+    }
     std::vector<uint8_t> out;
     out.reserve((size_t)expected);
     while (ip < len) {

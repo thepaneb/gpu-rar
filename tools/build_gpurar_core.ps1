@@ -26,12 +26,43 @@ $vendor = @(
     "third_party\density\algorithms\lion\core\lion_decode.c",
     "third_party\density\algorithms\lion\core\lion_encode.c",
     "third_party\density\algorithms\lion\forms\lion_form_model.c",
-    "third_party\density\buffers\buffer.c", "third_party\density\structure\header.c"
+    "third_party\density\buffers\buffer.c", "third_party\density\structure\header.c",
+    "third_party\lizard\lizard_compress.c", "third_party\lizard\lizard_decompress.c",
+    "third_party\lizard\entropy\debug.c", "third_party\lizard\entropy\entropy_common.c",
+    "third_party\lizard\entropy\fse_compress.c", "third_party\lizard\entropy\fse_decompress.c",
+    "third_party\lizard\entropy\hist.c", "third_party\lizard\entropy\huf_compress.c",
+    "third_party\lizard\entropy\huf_decompress.c"
 )
+
+# Fontes C++ vendorizados do LZHAM (dominio publico; ver THIRD_PARTY_NOTICES.md).
+$lzham = @(
+    "third_party\lzham\lzhamdecomp\lzham_assert.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_checksum.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_huffman_codes.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_lzdecomp.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_lzdecompbase.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_mem.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_platform.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_prefix_coding.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_symbol_codec.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_timer.cpp",
+    "third_party\lzham\lzhamdecomp\lzham_vector.cpp",
+    "third_party\lzham\lzhamcomp\lzham_lzbase.cpp",
+    "third_party\lzham\lzhamcomp\lzham_lzcomp.cpp",
+    "third_party\lzham\lzhamcomp\lzham_lzcomp_internal.cpp",
+    "third_party\lzham\lzhamcomp\lzham_lzcomp_state.cpp",
+    "third_party\lzham\lzhamcomp\lzham_match_accel.cpp",
+    "third_party\lzham\lzhamcomp\lzham_pthreads_threading.cpp",
+    "third_party\lzham\lzhamcomp\lzham_win32_threading.cpp",
+    "third_party\lzham\lzhamlib\lzham_lib.cpp"
+)
+
 Push-Location (Join-Path $raiz "native")
 try {
     # lz77_cpu.cpp entra junto para o parsing="otimo" (DP) no proprio core.
-    & cl.exe /nologo /O2 /LD /EHsc /std:c++17 "/Fe:gpurar_core.dll" "gpurar_core.cpp" "lz77_cpu.cpp" @vendor
+    & cl.exe /nologo /O2 /LD /EHsc /std:c++17 /DLZHAM_ANSI_CPLUSPLUS=1 `
+        "/Ithird_party\lzham\include" "/Ithird_party\lzham\lzhamdecomp" "/Ithird_party\lzham\lzhamcomp" `
+        "/Fe:gpurar_core.dll" "gpurar_core.cpp" "lz77_cpu.cpp" @vendor @lzham
     if ($LASTEXITCODE -ne 0) { throw "cl falhou ($LASTEXITCODE)" }
 } finally {
     Pop-Location

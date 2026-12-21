@@ -44,6 +44,11 @@ VENDOR_SRCS=(
     "third_party/density/algorithms/lion/core/lion_encode.c"
     "third_party/density/algorithms/lion/forms/lion_form_model.c"
     "third_party/density/buffers/buffer.c" "third_party/density/structure/header.c"
+    "third_party/lizard/lizard_compress.c" "third_party/lizard/lizard_decompress.c"
+    "third_party/lizard/entropy/debug.c" "third_party/lizard/entropy/entropy_common.c"
+    "third_party/lizard/entropy/fse_compress.c" "third_party/lizard/entropy/fse_decompress.c"
+    "third_party/lizard/entropy/hist.c" "third_party/lizard/entropy/huf_compress.c"
+    "third_party/lizard/entropy/huf_decompress.c"
 )
 VENDOR_OBJS=()
 vi=0
@@ -52,9 +57,43 @@ for src in "${VENDOR_SRCS[@]}"; do
     "$CC" $CFLAGS -c "$RAIZ/native/$src" -o "$obj"
     VENDOR_OBJS+=("$obj")
 done
+# Fontes C++ vendorizados do LZHAM (dominio publico; build ANSI sem threads internos).
+LZHAM_CXXFLAGS="${LZHAM_CXXFLAGS:--O2 -std=c++17 -fPIC -DLZHAM_ANSI_CPLUSPLUS=1}"
+LZHAM_SRCS=(
+    "third_party/lzham/lzhamdecomp/lzham_assert.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_checksum.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_huffman_codes.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_lzdecomp.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_lzdecompbase.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_mem.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_platform.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_prefix_coding.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_symbol_codec.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_timer.cpp"
+    "third_party/lzham/lzhamdecomp/lzham_vector.cpp"
+    "third_party/lzham/lzhamcomp/lzham_lzbase.cpp"
+    "third_party/lzham/lzhamcomp/lzham_lzcomp.cpp"
+    "third_party/lzham/lzhamcomp/lzham_lzcomp_internal.cpp"
+    "third_party/lzham/lzhamcomp/lzham_lzcomp_state.cpp"
+    "third_party/lzham/lzhamcomp/lzham_match_accel.cpp"
+    "third_party/lzham/lzhamcomp/lzham_pthreads_threading.cpp"
+    "third_party/lzham/lzhamcomp/lzham_win32_threading.cpp"
+    "third_party/lzham/lzhamlib/lzham_lib.cpp"
+)
+LZHAM_OBJS=()
+li=0
+for src in "${LZHAM_SRCS[@]}"; do
+    obj="$BUILD_TMP/l$li.o"; li=$((li + 1))
+    "$CXX" $LZHAM_CXXFLAGS \
+        -I"$RAIZ/native/third_party/lzham/include" \
+        -I"$RAIZ/native/third_party/lzham/lzhamdecomp" \
+        -I"$RAIZ/native/third_party/lzham/lzhamcomp" \
+        -c "$RAIZ/native/$src" -o "$obj"
+    LZHAM_OBJS+=("$obj")
+done
 echo "[gpurar_core] $CXX -> native/gpurar_core.$EXT"
 # lz77_cpu.cpp junto: parsing="otimo" (DP) disponivel dentro do core.
-$CXX $CXXFLAGS "$RAIZ/native/gpurar_core.cpp" "$RAIZ/native/lz77_cpu.cpp" "${VENDOR_OBJS[@]}" -o "$RAIZ/native/gpurar_core.$EXT"
+$CXX $CXXFLAGS "$RAIZ/native/gpurar_core.cpp" "$RAIZ/native/lz77_cpu.cpp" "${VENDOR_OBJS[@]}" "${LZHAM_OBJS[@]}" -lm -o "$RAIZ/native/gpurar_core.$EXT"
 echo "[lz77_cpu] $CXX -> native/lz77_cpu.$EXT"
 $CXX $CXXFLAGS "$RAIZ/native/lz77_cpu.cpp" -o "$RAIZ/native/lz77_cpu.$EXT"
 
@@ -95,6 +134,6 @@ CUBFLAGS=("${NVFLAGS[@]}" "-I$CCCL_INC" "-I$(dirname "$CCCL_INC")")
 echo "[lz77/pack/gpurar_cuda] $NVCC -> native/*.cu (CUB: $CCCL_INC)"
 "$NVCC" "${CUBFLAGS[@]}" "$RAIZ/native/lz77_native.cu" -o "$RAIZ/native/lz77_native.$EXT"
 "$NVCC" "${CUBFLAGS[@]}" "$RAIZ/native/deflate_pack.cu" -o "$RAIZ/native/deflate_pack.$EXT"
-"$NVCC" "${CUBFLAGS[@]}" -Xcompiler -fPIC "$RAIZ/native/gpurar_cuda.cu" "${VENDOR_OBJS[@]}" -o "$RAIZ/native/gpurar_cuda.$EXT"
+"$NVCC" "${CUBFLAGS[@]}" -Xcompiler -fPIC "$RAIZ/native/gpurar_cuda.cu" "${VENDOR_OBJS[@]}" "${LZHAM_OBJS[@]}" -lm -o "$RAIZ/native/gpurar_cuda.$EXT"
 
 echo "ok: native/*.$EXT gerados em $RAIZ/native"

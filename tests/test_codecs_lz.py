@@ -1199,11 +1199,12 @@ def main() -> int:
                       lizard_dec(pl[16:], len(texto)) == texto and
                       decomp(10, mini(10, len(texto)) + lizard_enc(texto, nv), len(texto)) == texto,
                       f"lizard nivel {nv}: roundtrip e ref Python")
-            try:
-                comp(10, texto, 20)
-                checa(False, "lizard nivel 20 deveria falhar")
-            except RuntimeError:
-                checa(True, "lizard nivel 20 rejeitado")
+            for nv in (20, 29, 30, 35, 49):
+                pl = comp(10, texto, nv)
+                body = pl[16:]
+                checa(decomp(10, pl, len(texto)) == texto and body[:1] == bytes([nv]) and
+                      len(body) < len(texto),
+                      f"lizard nivel {nv}: roundtrip vendor (LIZv1/Huffman)")
 
         # filtros delta/bcj/shuffle (todos os codecs)
         for filtro, fname in ((1, "delta"), (2, "bcj"), (3, "shuffle")):
@@ -1404,7 +1405,7 @@ def main() -> int:
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "brotli", "--json"], "implementado"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lz4", "--nivel", "13", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "fastlz", "--nivel", "3", "--json"], "aceita n"),
-            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lizard", "--nivel", "20", "--json"], "aceita n"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lizard", "--nivel", "50", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "snappy", "--nivel", "1", "--json"], "aceita n"),
             (["codec", "compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzf", "--frame", "--json"], "frame"),
             (["codec", "compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lz4", "--frame", "--filtro", "delta", "--json"], "filtro"),

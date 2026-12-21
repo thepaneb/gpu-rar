@@ -1,4 +1,5 @@
-"""Testes da Fase 6/Onda 2: codecs modernos/entropia (Zstd, LZFSE, LZVN, Density).
+"""Testes da Fase 6/Onda 2: codecs modernos/entropia + complemento LZHAM/Lizard 20..49
+(Zstd, LZFSE, LZVN, Density, LZHAM e Lizard LIZv1/Huffman).
 
 Valida:
 - registry/API C: IDs 17 (zstd), 24 (lzfse), 25 (lzvn), 27 (density)
@@ -8,7 +9,8 @@ Valida:
   delta/bcj/shuffle, truncamentos e max_out;
 - formatos: Zstd frame magic 0xFD2FB528 (e interoperabilidade optional com o
   pacote Python `zstandard` se instalado), LZFSE EOS 0x24787662, LZVN EOS
-  0x06, Density header/algoritmo;
+  0x06, Density header/algoritmo, LZHAM raw (dominio publico) e Lizard
+  niveis 20..49 (LIZv1 20..29 / LIZv1+Huffman 30..49, BSD-2);
 - CLI Rust: codecs --json, .gpurar com --algoritmo/--nivel/--filtro, JSON,
   progresso e erros esperados.
 
@@ -139,7 +141,7 @@ def main() -> int:
 
     print("[registro Onda 2]")
     infos = {17: ("zstd", 1, 19, 1), 24: ("lzfse", 0, 0, 1),
-             25: ("lzvn", 0, 0, 1), 27: ("density", 1, 3, 1)}
+             25: ("lzvn", 0, 0, 1), 26: ("lzham", 1, 5, 1), 27: ("density", 1, 3, 1)}
     for cid, (nome, nmin, nmax, impl) in infos.items():
         inf = CodecInfo()
         rc = lib.gpurar_core_codec_info_por_id(cid, ctypes.byref(inf))
@@ -147,8 +149,13 @@ def main() -> int:
               inf.nivel_min == nmin and inf.nivel_max == nmax and
               lib.gpurar_core_codec_id_por_nome(nome.encode()) == cid,
               f"codec {cid} {nome}: implementado, niveis {nmin}..{nmax}, filtros 0x{inf.filtros:x}")
+    inf_liz = CodecInfo()
+    lib.gpurar_core_codec_info_por_id(10, ctypes.byref(inf_liz))
+    checa(inf_liz.implementado == 1 and campo(inf_liz.nome) == "lizard" and
+          inf_liz.nivel_min == 10 and inf_liz.nivel_max == 49 and inf_liz.gpu == 0,
+          "codec 10 lizard: implementado, niveis 10..49 (10..19 proprios; 20..49 vendorizados)")
     for cid, nome in ((18, "brotli"), (19, "lzma"), (20, "lzma2"), (21, "bzip2"),
-                      (22, "ppmd"), (23, "zpaq"), (26, "lzham"), (28, "lzh")):
+                      (22, "ppmd"), (23, "zpaq"), (28, "lzh")):
         inf = CodecInfo()
         lib.gpurar_core_codec_info_por_id(cid, ctypes.byref(inf))
         checa(inf.implementado == 0 and campo(inf.nome) == nome,
@@ -166,7 +173,7 @@ def main() -> int:
         ("texto", texto), ("estruturado", estruturado),
         ("aleatorio", rng.randbytes(1500)), ("bcj", dados_bcj),
     ]
-    nomes = {17: "zstd", 24: "lzfse", 25: "lzvn", 27: "density"}
+    nomes = {17: "zstd", 24: "lzfse", 25: "lzvn", 26: "lzham", 27: "density"}
 
     def checar_formato(cid: int, body: bytes, data: bytes) -> bool:
         if cid == 17:
@@ -187,10 +194,13 @@ def main() -> int:
             return len(body) >= 8 and body[-8:] == b"\x06" + b"\x00" * 7
         if cid == 27:
             return len(body) >= 16 and body[0] == 0
+        if cid == 26:
+            return len(body) >= 5  # stream raw LZHAM com adler32 embutido
         return False
 
     print("[codecs modernos: API C, niveis, filtros, formatos e limites]")
-    niveis_por_codec = {17: [0, 1, 3, 19], 24: [0], 25: [0], 27: [0, 1, 2, 3]}
+    niveis_por_codec = {17: [0, 1, 3, 19], 24: [0], 25: [0], 26: [0, 1, 2, 3, 4, 5],
+                        27: [0, 1, 2, 3]}
     for cid, nome in nomes.items():
         for rotulo, data in amostras:
             payload = comp(cid, data)
@@ -243,6 +253,13 @@ def main() -> int:
                     checa(False, f"zstd nivel {bad} deveria falhar")
                 except RuntimeError:
                     checa(True, f"zstd nivel {bad} rejeitado")
+        if cid == 26:
+            for bad in (6, 99):
+                try:
+                    comp(26, texto, bad)
+                    checa(False, f"lzham nivel {bad} deveria falhar")
+                except RuntimeError:
+                    checa(True, f"lzham nivel {bad} rejeitado")
         if cid == 27:
             for bad in (4, 99):
                 try:
@@ -290,7 +307,52 @@ def main() -> int:
                     ok = False
             checa(ok, f"{nome}/{fname}: filtro + roundtrip")
 
-    print("[CLI Rust: .gpurar com Zstd/LZFSE/LZVN/Density]")
+    print("[Lizard 20..49: LIZv1 (20..29) e LIZv1+Huffman (30..49), vendorizado]")
+    for nv in (20, 25, 29, 30, 35, 49):
+        for rotulo, data in amostras:
+            payload = comp(10, data, nv)
+            body = payload[16:]
+            ok = (len(body) >= 1 and body[0] == nv and
+                  decomp(10, payload, len(data)) == data)
+            checa(ok, f"lizard/nv{nv}/{rotulo}: roundtrip + nivel no stream ({len(data)} B -> {len(body)} B)")
+            if rotulo == "texto":
+                if len(payload) > 17:
+                    cortes = sorted({0, 1, 7, 15, 16, 17, 18, len(payload) // 2, len(payload) - 1})
+                    todos = True
+                    for k in cortes:
+                        p = ctypes.c_void_p()
+                        n = ctypes.c_uint64(0)
+                        rc = lib.gpurar_core_codec_descomprimir(
+                            10, payload[:k] if k else b"\x00", k, len(data), None, None,
+                            ctypes.byref(p), ctypes.byref(n),
+                        )
+                        if rc == 0:
+                            todos = False
+                            lib.gpurar_core_free(p)
+                    checa(todos, f"lizard/nv{nv}: {len(cortes)} truncamentos rejeitados")
+            if data:
+                try:
+                    decomp(10, payload, len(data) - 1)
+                    checa(False, f"lizard/nv{nv}/{rotulo}: max_out menor deveria falhar")
+                except RuntimeError:
+                    pass
+        pl = comp(10, texto, nv)
+        checa(decomp(10, pl, len(texto)) == texto,
+              f"lizard/nv{nv}: texto roundtrip")
+    for bad in (9, 50, 99):
+        try:
+            comp(10, texto, bad)
+            checa(False, f"lizard nivel {bad} deveria falhar")
+        except RuntimeError:
+            checa(True, f"lizard nivel {bad} rejeitado")
+    for filtro, fname in ((1, "delta"), (2, "bcj"), (3, "shuffle")):
+        data = dados_bcj if filtro == 2 else texto
+        pl = comp(10, data, 35, filtro)
+        hdr = struct.unpack("<8BQ", pl[:16])
+        checa(hdr[3] == filtro and decomp(10, pl, len(data)) == data,
+              f"lizard/nv35/{fname}: filtro + roundtrip")
+
+    print("[CLI Rust: .gpurar com Zstd/LZFSE/LZVN/Density/LZHAM/Lizard]")
     rc, out, _err = rodar(["codecs", "--json"])
     try:
         jc = json.loads(out.strip().splitlines()[-1])
@@ -298,9 +360,9 @@ def main() -> int:
         jc = {}
     por_nome = {c["nome"]: c for c in jc.get("codecs", [])}
     checa(rc == 0 and all(por_nome.get(n, {}).get("implementado") is True
-                          for n in ("zstd", "lzfse", "lzvn", "density")) and
-          por_nome.get("lzham", {}).get("estado") == "planejado",
-          "codecs --json: Onda 2 (zstd/lzfse/lzvn/density) implementada; lzham pendente")
+                          for n in ("zstd", "lzfse", "lzvn", "lzham", "density", "lizard")) and
+          por_nome.get("brotli", {}).get("estado") == "planejado",
+          "codecs --json: Onda 2 (zstd/lzfse/lzvn/lzham/density/lizard) implementada; brotli pendente")
 
     with tempfile.TemporaryDirectory(prefix="gpurar_modern_") as td:
         d = Path(td)
@@ -308,7 +370,8 @@ def main() -> int:
         entrada = d / "entrada.bin"
         entrada.write_bytes(grande)
         for cid, nome, nivel in ((17, "zstd", 19), (24, "lzfse", 0),
-                                 (25, "lzvn", 0), (27, "density", 3)):
+                                 (25, "lzvn", 0), (26, "lzham", 3), (27, "density", 3),
+                                 (10, "lizard", 35)):
             g = d / f"{nome}.gpurar"
             o = d / f"{nome}.out"
             argv = ["compress", str(entrada), "-o", str(g), "--algoritmo", nome,
@@ -325,7 +388,8 @@ def main() -> int:
                   f"CLI {nome}: header .gpurar alg={cid}")
         # comando codec (payload interno) com nivel + filtro por codec novo
         for cid, nome, nivel, filtro in ((17, "zstd", 19, "delta"), (24, "lzfse", 0, "bcj"),
-                                         (25, "lzvn", 0, "shuffle"), (27, "density", 3, "delta")):
+                                         (25, "lzvn", 0, "shuffle"), (26, "lzham", 3, "shuffle"),
+                                         (27, "density", 3, "delta"), (10, "lizard", 35, "bcj")):
             p = d / f"{nome}.payload"
             o = d / f"{nome}.payload.out"
             argv = ["codec", "compress", str(entrada), "-o", str(p),
@@ -348,6 +412,9 @@ def main() -> int:
             ("density algoritmo invalido", 27, bytes(bad_alg)),
             ("lzfse sem EOS", 24, comp(24, texto)[:-4] + b"\x00\x00\x00\x00"),
             ("lzvn corpo vazio", 25, mini(25, len(texto))),
+            ("lzham truncado", 26, comp(26, texto)[:-2]),
+            ("lzham byte extra", 26, comp(26, texto) + b"\x00"),
+            ("lizard nivel invalido", 10, mini(10, len(texto)) + b"\x09"),
             ("zstd byte extra", 17, comp(17, texto) + b"\x00"),
         ):
             p = ctypes.c_void_p()
@@ -375,7 +442,9 @@ def main() -> int:
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "zstd", "--nivel", "20", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "density", "--nivel", "4", "--json"], "aceita n"),
             (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzfse", "--nivel", "1", "--json"], "aceita n"),
-            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzham", "--json"], "implementado"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lzham", "--nivel", "6", "--json"], "aceita n"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "brotli", "--json"], "implementado"),
+            (["compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "lizard", "--nivel", "50", "--json"], "aceita n"),
             (["codec", "compress", str(entrada), "-o", str(d / "x"), "--algoritmo", "zstd", "--frame", "--json"], "frame"),
         ):
             rc, j, _ = rodar_json(argv)

@@ -37,10 +37,37 @@ try {
         "third_party\density\algorithms\lion\core\lion_decode.c",
         "third_party\density\algorithms\lion\core\lion_encode.c",
         "third_party\density\algorithms\lion\forms\lion_form_model.c",
-        "third_party\density\buffers\buffer.c", "third_party\density\structure\header.c"
+        "third_party\density\buffers\buffer.c", "third_party\density\structure\header.c",
+        "third_party\lizard\lizard_compress.c", "third_party\lizard\lizard_decompress.c",
+        "third_party\lizard\entropy\debug.c", "third_party\lizard\entropy\entropy_common.c",
+        "third_party\lizard\entropy\fse_compress.c", "third_party\lizard\entropy\fse_decompress.c",
+        "third_party\lizard\entropy\hist.c", "third_party\lizard\entropy\huf_compress.c",
+        "third_party\lizard\entropy\huf_decompress.c"
     )
-    & cl.exe /nologo /O1 /EHsc /std:c++17 /MD /Zi /fsanitize=address /DGPURAR_FUZZ_STANDALONE `
-        "/Fe:fuzz_asan.exe" "fuzz_target.cpp" "lz77_cpu.cpp" @vendor
+    $lzham = @(
+        "third_party\lzham\lzhamdecomp\lzham_assert.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_checksum.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_huffman_codes.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_lzdecomp.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_lzdecompbase.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_mem.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_platform.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_prefix_coding.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_symbol_codec.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_timer.cpp",
+        "third_party\lzham\lzhamdecomp\lzham_vector.cpp",
+        "third_party\lzham\lzhamcomp\lzham_lzbase.cpp",
+        "third_party\lzham\lzhamcomp\lzham_lzcomp.cpp",
+        "third_party\lzham\lzhamcomp\lzham_lzcomp_internal.cpp",
+        "third_party\lzham\lzhamcomp\lzham_lzcomp_state.cpp",
+        "third_party\lzham\lzhamcomp\lzham_match_accel.cpp",
+        "third_party\lzham\lzhamcomp\lzham_pthreads_threading.cpp",
+        "third_party\lzham\lzhamcomp\lzham_win32_threading.cpp",
+        "third_party\lzham\lzhamlib\lzham_lib.cpp"
+    )
+    & cl.exe /nologo /O1 /EHsc /std:c++17 /MD /Zi /fsanitize=address /DGPURAR_FUZZ_STANDALONE /DLZHAM_ANSI_CPLUSPLUS=1 `
+        "/Ithird_party\lzham\include" "/Ithird_party\lzham\lzhamdecomp" "/Ithird_party\lzham\lzhamcomp" `
+        "/Fe:fuzz_asan.exe" "fuzz_target.cpp" "lz77_cpu.cpp" @vendor @lzham
     if ($LASTEXITCODE -ne 0) { throw "cl /fsanitize=address falhou ($LASTEXITCODE)" }
     if (-not $SoCompilar) {
         & $exe $Seed $Iteracoes

@@ -555,7 +555,7 @@ em ordem recomendada:
   automática inclui o `-SemDeps` de 34,97 MB).
 
 **Fase 6 - codecs livres e de patentes expiradas (em andamento; Ondas 0, 1 e 2
-concluídas; LZHAM e Lizard 20..49 pendentes; plano completo em
+concluídas, incluindo LZHAM e Lizard 20..49; plano completo em
 `docs/codecs-livres.md`)**
 - **Onda 0 (concluída em 2026-12-20; `tests/test_codecs.py`, 12ª suíte)**:
   `native/gpurar_codec_api.h` com IDs 0–31, struct `gpurar_codec_info` e
@@ -615,15 +615,21 @@ concluídas; LZHAM e Lizard 20..49 pendentes; plano completo em
   stream GPU é válido mas não é byte-idêntico ao CPU (matching max_len=258,
   cadeia 64). Lizard níveis 20..49 (LIZv1/Huffman) e LZ4 legacy frame não
   incluídos.
-- **Onda 2 (concluída para Zstd/LZFSE/LZVN/Density em 2026-12-21; LZHAM e
-  Lizard 20..49 pendentes; `tests/test_codecs_modern.py`, 14ª suíte)**:
+- **Onda 2 (concluída em 2026-12-21: Zstd/LZFSE/LZVN/Density + complemento
+  LZHAM/Lizard 20..49; `tests/test_codecs_modern.py`, 14ª suíte)**:
   `native/gpurar_codecs_modern_impl.h` e fontes vendorizados em
   `native/third_party/`: **Zstd 1.5.7** (`zstd/`, BSD-3-Clause + `PATENTS`,
   frame RFC 8878, níveis 1..19/0=3), **LZFSE/LZVN** da Apple (`lzfse/`,
   BSD-3-Clause, EOS validado; wrapper `gpurar_lzvn_decode.c` expõe
-  `lzvn_decode_buffer`) e **Density 0.14.2** (`density/`, BSD-3-Clause,
-  níveis 1=Chameleon/2=Cheetah/3=Lion, 0=Cheetah). Registro IDs 17/24/25/27
-  implementados (`gpu=0`, CPU-only), mini-header/filtros/API C preservados;
+  `lzvn_decode_buffer`), **Density 0.14.2** (`density/`, BSD-3-Clause,
+  níveis 1=Chameleon/2=Cheetah/3=Lion, 0=Cheetah), **Lizard 2.2.0**
+  (`lizard/`, BSD-2-Clause; níveis 20..49 LIZv1/Huffman vendorizados,
+  10..19 próprios preservados) e **LZHAM 1.0.1** (`lzham/`, domínio público;
+  níveis 1..5 = FASTEST..UBER, 0=3; dicionário 1 MiB; build ANSI
+  `LZHAM_ANSI_CPLUSPLUS=1` single-thread; dois ajustes mínimos de
+  portabilidade: remoção de `#warning` para MSVC e `_msize` no MSVC).
+  Registro IDs 17/24/25/26/27 implementados e Lizard 10..49 (`gpu=0`,
+  CPU-only), mini-header/filtros/API C preservados;
   `THIRD_PARTY_NOTICES.md` atualizado. Robustez Density: validação de header
   antes do vendor, slack de 4 KiB na saída (ASan pegou overflow de 4 B na
   cauda do decoder 0.14.2) e verificação de roundtrip com fallback
@@ -634,17 +640,27 @@ concluídas; LZHAM e Lizard 20..49 pendentes; plano completo em
   filtros delta/bcj/shuffle, `max_out` menor, 9 truncamentos por codec,
   corrupções estruturais, regressão do fallback Lion, Zstd nos dois sentidos
   com `zstandard` Python (opcional; localmente presente) e CLI `.gpurar`/
-  `codec`/JSON/progresso/erros; `fuzz_target.cpp` ampliado para 19 codecs
-  (Ondas 0+1+2) e rodado com ASan ok. Benchmark (4 MiB misto, CLI, CPU,
-  chunk 1 MiB, mediana de 7; `docs/resultados.md`): Zstd 1/3/19
-  202,7/173,1, 191,5/173,6 e 68,7/175,0 MiB/s (razão 13,58×), LZFSE
-  107,5/170,1 (13,34×), LZVN 102,4/173,1 (12,33×), Density Chameleon
-  151,3/165,8 (1,77×), Cheetah 162,5/160,8 (6,84×), Lion 125,9/142,8
-  (9,10×, com fallback Cheetah em 1 dos 4 chunks e verificação incluída no
-  tempo). Pendências explícitas: LZHAM (ID 26, domínio público, C++/
-  threading) e Lizard níveis 20..49 (ID 10, LIZv1/Huffman) não integrados
-  nesta build; codecs modernos CPU-only; release local não regenerada;
-  Python CLI/daemon/GUI ainda não expõem os codecs novos (Onda 5).
+  `codec`/JSON/progresso/erros; `fuzz_target.cpp` ampliado para 20 codecs
+  (Ondas 0+1+2, incluindo LZHAM e seeds Lizard nível 35) e rodado com ASan
+  ok. Também validados Lizard 10..49 e LZHAM: níveis, filtros, truncamentos,
+  `max_out`, corrupções (LZHAM truncado/byte extra → rejeitados via
+  adler32/consumo; Lizard nível inválido) e roundtrip nos dois sentidos com
+  DLL de referência completa do Lizard 2.2.0 (níveis 10..49, localmente).
+  Benchmark (4 MiB misto, CLI, CPU, chunk 1 MiB, mediana de 7;
+  `docs/resultados.md`): Zstd 1/3/19 202,7/173,1, 191,5/173,6 e
+  68,7/175,0 MiB/s (razão 13,58×), LZFSE 107,5/170,1 (13,34×), LZVN
+  102,4/173,1 (12,33×), Density Chameleon 151,3/165,8 (1,77×), Cheetah
+  162,5/160,8 (6,84×), Lion 125,9/142,8 (9,10×, com fallback Cheetah em 1
+  dos 4 chunks e verificação incluída no tempo); complemento no mesmo
+  dataset: LZHAM 1/3/5 11,8/161,1, 11,5/159,0 e 11,5/160,1 MiB/s (13,46×;
+  compressão lenta single-thread, descompressão ~160 MiB/s), Lizard nv17
+  186,1/154,6 (13,33×), nv20 208,3/178,7 (13,55×), nv29 82,1/179,9
+  (13,55×), nv30 209,6/177,4 (13,52×), nv35 130,1/178,9 (13,55×) e nv49
+  85,2/179,7 (13,54×). Limitações assumidas: codecs modernos CPU-only;
+  LZHAM ANSI single-thread com dicionário 1 MiB/table rate fixos; verificação
+  de roundtrip encarece a compressão Density (~20-40%); release local não
+  regenerada; Python CLI/daemon/GUI ainda não expõem os codecs novos
+  (Onda 5).
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
@@ -695,6 +711,10 @@ concluídas; LZHAM e Lizard 20..49 pendentes; plano completo em
   `native/third_party/lzfse/` (LZFSE/LZVN Apple BSD-3 vendorizado +
   `gpurar_lzvn_decode.c`),
   `native/third_party/density/` (Density 0.14.2 BSD-3 vendorizado),
+  `native/third_party/lizard/` (Lizard 2.2.0 BSD-2 vendorizado: níveis
+  20..49 LIZv1/Huffman; `entropy/` incluído),
+  `native/third_party/lzham/` (LZHAM 1.0.1 domínio público vendorizado:
+  `include/`, `lzhamcomp/`, `lzhamdecomp/`, `lzhamlib/`),
   `native/gpurar_cuda.cu` (alg2 + Deflate/ZIP CUDA + DP paralelo),
   `native/lz77_native.cu`, `native/deflate_pack.cu`, `native/inflate_native.cu`,
   `native/lz77_cpu.cpp`, `native/fuzz_target.cpp` (alvo libFuzzer/ASan); CLI

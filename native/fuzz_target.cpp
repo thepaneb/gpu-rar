@@ -30,7 +30,7 @@
 #include "gpurar_core.cpp"
 
 static const int GPURAR_FUZZ_CODECS[] = {3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16,
-                                         17, 24, 25, 27, 29, 30};
+                                         17, 24, 25, 26, 27, 29, 30};
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (!data) return 0;
@@ -122,22 +122,28 @@ int main(int argc, char** argv) {
         for (int i = 0; i < 4096; ++i) amostra.push_back((uint8_t)((i * 37 + (i >> 3)) & 0xFF));
         for (int i = 0; i < 512; ++i) amostra.push_back((uint8_t)(i & 7));
         for (int cid : GPURAR_FUZZ_CODECS) {
-            try {
-                std::vector<uint8_t> payload = codec_encode_payload(cid, amostra.data(),
-                                                                   amostra.size(), 0, 1);
-                if (payload.size() <= 16) continue;
-                std::vector<uint8_t> corpo(payload.begin() + 16, payload.end());
-                LLVMFuzzerTestOneInput(corpo.data(), corpo.size());
-                for (int k = 0; k < 150; ++k) {
-                    std::vector<uint8_t> mut = corpo;
-                    if (k % 3 == 0 && mut.size() > 1) mut.resize((size_t)(proximo(s) % mut.size()));
-                    else if (!mut.empty()) {
-                        size_t pos = (size_t)(proximo(s) % mut.size());
-                        mut[pos] ^= (uint8_t)(1u << (proximo(s) & 7u));
+            // Lizard cobre tambem o caminho vendorizado LIZv1/Huffman (nivel 35)
+            // e LZHAM o nivel 5 (UBER); os demais usam o default (nivel 0).
+            const int niveis[2] = {0, (cid == 10) ? 35 : ((cid == 26) ? 5 : 0)};
+            const int qtd_niveis = niveis[1] ? 2 : 1;
+            for (int ni = 0; ni < qtd_niveis; ++ni) {
+                try {
+                    std::vector<uint8_t> payload = codec_encode_payload(cid, amostra.data(),
+                                                                       amostra.size(), niveis[ni], 1);
+                    if (payload.size() <= 16) continue;
+                    std::vector<uint8_t> corpo(payload.begin() + 16, payload.end());
+                    LLVMFuzzerTestOneInput(corpo.data(), corpo.size());
+                    for (int k = 0; k < 150; ++k) {
+                        std::vector<uint8_t> mut = corpo;
+                        if (k % 3 == 0 && mut.size() > 1) mut.resize((size_t)(proximo(s) % mut.size()));
+                        else if (!mut.empty()) {
+                            size_t pos = (size_t)(proximo(s) % mut.size());
+                            mut[pos] ^= (uint8_t)(1u << (proximo(s) & 7u));
+                        }
+                        LLVMFuzzerTestOneInput(mut.data(), mut.size());
                     }
-                    LLVMFuzzerTestOneInput(mut.data(), mut.size());
+                } catch (...) {
                 }
-            } catch (...) {
             }
         }
     }

@@ -39,6 +39,15 @@
 #include "third_party/zstd/zstd.c"
 #include "third_party/lzfse/lzfse.h"
 #include "third_party/density/density_api.h"
+#include "third_party/lzham/include/lzham.h"
+
+// Lizard (vendorizado em third_party/lizard; API C de lizard_compress.h/
+// lizard_decompress.h, usado nos niveis 20..49 com LIZv1/Huffman).
+extern "C" int Lizard_compress(const char* src, char* dst, int srcSize,
+                               int maxDstSize, int compressionLevel);
+extern "C" int Lizard_decompress_safe(const char* source, char* dest,
+                                      int compressedSize, int maxDecompressedSize);
+extern "C" int Lizard_compressBound(int inputSize);
 
 // LZVN (vendorizado em third_party/lzfse; declaracoes C de lzfse_internal.h).
 extern "C" size_t lzvn_encode_scratch_size(void);

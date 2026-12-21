@@ -864,7 +864,7 @@ def main() -> int:
         nomes[inf.id] = campo(inf.nome)
         if inf.implementado:
             implementados.append(inf.id)
-    checa(implementados == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 24, 25, 27, 29, 30],
+    checa(implementados == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 24, 25, 26, 27, 29, 30],
           f"implementados nesta build: {implementados}")
     checa(lib.gpurar_core_codec_id_por_nome(b"rle") == 12, "id_por_nome('rle') == 12")
     checa(lib.gpurar_core_codec_id_por_nome(b"alg2") == 2, "id_por_nome('alg2') == 2")
