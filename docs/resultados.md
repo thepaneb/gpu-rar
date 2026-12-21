@@ -935,3 +935,103 @@ Mudanças de código correspondentes:
   Windows/Linux/macOS; sem CUDA/GPU as seções CUDA são puladas).
 
 
+
+## Fase 4A — Deflate/ZIP CUDA nativo na CLI Rust (sem Python/torch)
+
+`native/gpurar_cuda.{dll,so,dylib}` passou a linkar `lz77_native.cu`,
+`deflate_pack.cu`, `inflate_native.cu` e `lz77_cpu.cpp` junto com
+`gpurar_cuda.cu` (`tools/build_gpurar_cuda.ps1`; `build_native_unix.sh` com
+nvcc+CCCL). O encadeamento do Deflate no host é C++ puro (sem torch/numpy) e
+porta fielmente `gpurar/deflate.py`: LZ77 guloso CUDA ou Pareto CUDA + DP
+ótimo de CPU (`podar`/`iteracoes`), escolha de bloco dinâmico/fixo/stored,
+cabeçalhos RLE de comprimentos, bit-packing CUDA (`gpurar_pack_block`),
+junção contígua de blocos e CRC32 do core. Exporta
+`gpurar_cuda_deflate_compress_gpu`, `gpurar_cuda_inflate_gpu` e mantém
+`gpurar_inflate_batch`; o núcleo CPU ganhou `gpurar_core_deflate_compress_ex`
+(parsing 0/1, `podar`, `iteracoes`, `workers`, com DP de `lz77_cpu.cpp`
+linkado). A saída CUDA é **byte-idêntica ao caminho CUDA do Python** em guloso
+e ótimo (texto, json, logs, dna, zeros, aleatório, vazio, 1 byte; validado em
+`tests/test_cuda_deflate.py` contra `deflate.comprimir_deflate(device="cuda",
+motor="cuda")` e `zlib.decompress`).
+
+### Desempenho — DLL em processo
+
+8 MiB, chunks de 1 MiB, guloso (`chunk 1 MiB`, mediana de 5/3):
+
+| dataset | razão GPU/CPU | comp GPU | comp CPU | ganho | inflate CPU | inflate CUDA (1 stream) |
+|---|---|---|---|---|---|---|
+| texto | 5,325 | 61,1 ms (130,9 MiB/s) | 371,9 ms (21,5 MiB/s) | 6,1× | 33,6 ms (238 MiB/s) | 1540 ms (5,2 MiB/s) |
+| json | 8,517 | 60,0 ms (133,3) | 147,1 ms (54,4) | 2,5× | 26,3 ms (304) | 1484 ms |
+| logs | 7,131 | 63,1 ms (126,8) | 180,7 ms (44,3) | 2,9× | 30,2 ms (265) | 1093 ms |
+| dna | 3,424 | 59,0 ms (135,7) | 841,4 ms (9,5) | 14,3× | 42,0 ms (190) | 1372 ms |
+| aleatório | 1,000 | 67,1 ms (119,2) | 126,7 ms (63,1) | 1,9× | 8,2 ms (977) | 1076 ms |
+
+Parsing ótimo 4 MiB, chunks de 1 MiB (`podar=3, iteracoes=3`):
+
+| dataset | razão | comp GPU | comp CPU | ganho |
+|---|---|---|---|---|
+| texto | 5,724 | 238,7 ms (16,8 MiB/s) | 1806,5 ms (2,2 MiB/s) | 7,6× |
+| json | 9,991 | 262,9 ms (15,2) | 1938,9 ms (2,1) | 7,4× |
+| logs | 8,790 | 412,1 ms (9,7) | 1891,8 ms (2,1) | 4,6× |
+| dna | 3,603 | 305,5 ms (13,1) | 2858,8 ms (1,4) | 9,4× |
+
+### Desempenho — CLI Rust em processo novo
+
+32 MiB, guloso, chunks de 1 MiB, `--motor cpu` × `--motor cuda`, mediana de 2
+(inclui startup e init CUDA ~120–150 ms):
+
+| dataset | CPU | CUDA | ganho | razão |
+|---|---|---|---|---|
+| texto | 1829 ms (17,5 MiB/s) | 523 ms (61,1 MiB/s) | 3,50× | 5,326 |
+| json | 872 ms (36,7) | 447 ms (71,6) | 1,95× | 8,607 |
+| logs | 1402 ms (22,8) | 516 ms (62,0) | 2,72× | 7,126 |
+| dna | 4304 ms (7,4) | 460 ms (69,6) | 9,37× | 3,425 |
+| aleatório | 972 ms (32,9) | 606 ms (52,8) | 1,60× | 1,000 |
+
+Em 8 MiB em processo novo o init CUDA domina (ex.: texto 214 ms CUDA vs 385 ms
+CPU; json 219 ms CUDA vs 161 ms CPU), por isso o `--motor auto` só usa CUDA em
+`deflate`/`zip` a partir de **16 MiB** (e `.gpurar` ≥1 MiB comp / ≥256 KiB
+decomp). `--motor cuda` força em qualquer tamanho.
+
+### Inflate CUDA: stream única × lote
+
+O kernel `inflate_native.cu` é 1 thread por stream: para uma stream única a
+GPU faz ~5–8 MiB/s, bem abaixo do inflate CPU nativo (190–304 MiB/s). Por
+isso `inflate` no CLI é sempre CPU (e `--motor cuda` explícito retorna erro
+claro), enquanto o `unzip` usa inflate CUDA **em lote** quando há muitas
+entradas pequenas (heurística: ≥64 entradas e média ≤64 KiB; caso contrário
+CPU e o JSON informa o motor efetivo). Kernel em processo (sem I/O de
+arquivos):
+
+| perfil | kernel CUDA | CPU (core) | ganho |
+|---|---|---|---|
+| 2048 × 4 KiB (8 MiB) | 6,3 ms (1271 MiB/s) | 52,1 ms (154 MiB/s) | 8,28× |
+| 1024 × 16 KiB (16 MiB) | 15,0 ms (1067 MiB/s) | 70,9 ms (226 MiB/s) | 4,73× |
+| 256 × 64 KiB (16 MiB) | 39,9 ms (401 MiB/s) | 57,5 ms (278 MiB/s) | 1,44× |
+| 64 × 256 KiB (16 MiB) | 116,9 ms (137 MiB/s) | 57,0 ms (281 MiB/s) | 0,49× |
+| 8 × 1 MiB (8 MiB) | 204,1 ms (39 MiB/s) | 30,6 ms (261 MiB/s) | 0,15× |
+
+Em ZIPs com muitos arquivos o custo de escrita em disco domina o CLI; o
+ganho do lote aparece quando o tempo de decodificação é relevante (muitas
+entradas ou contexto CUDA já aquecido, ex.: daemon/GUI). `gpurar_cuda_inflate_gpu`
+(stream única) continua exportado e é testado com limites/truncados/fuzz em
+`tests/test_cuda_deflate.py` (54 streams mutados sem crash; bomba de 4 MiB
+rejeitada com limite 1 MiB em 39 ms).
+
+### Decisões e correções
+
+- `gpurar_cuda.cu` é compilado com 5 TUs; `gpurar_core.cpp` incluído por
+  `gpurar_cuda.cu` e `lz77_cpu.cpp` linkado à parte (sem conflitos de símbolos).
+- `gpurar_core_deflate_compress_ex` adiciona parsing ótimo de CPU ao core;
+  `deflate_compress` original mantém o comportamento guloso.
+- CLI: `--parsing`, `--podar`, `--iteracoes`, `--workers` aceitos em
+  `deflate`/`zip`; `workers` é aceito por paridade e o processamento é
+  sequencial no núcleo nativo (pendência opcional de paralelismo).
+- `--motor auto`: `.gpurar` 1 MiB/256 KiB; `deflate`/`zip` 16 MiB;
+  `unzip` em lote 8 MiB (com heurística de entradas). `inflate` é CPU.
+- Testes novos: `tests/test_cuda_deflate.py` (55 checagens, incluindo
+  byte-identidade com Python CUDA, limites, fuzz e CLI CPU/CUDA/ZIP em lote)
+  adicionado ao CI (pulado sem DLL/GPU) e `tests/test_fuzz_nativo.py`
+  estendido com as opções novas/hardening do caminho CUDA.
+
+

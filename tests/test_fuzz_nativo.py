@@ -457,6 +457,20 @@ def main() -> int:
                     break
             checa(ok_cli_fuzz, "CLI Rust lida com .gpurar/Deflate mutados e lixo (JSON ok true/false)")
 
+            # 4A: opções novas e caminho CUDA no hardening (sem GPU, validação/limites valem)
+            r = run_cli("unzip", bomb_zip, "-o", d / "bomb_cuda_out", "--motor", "cuda",
+                        "--limite-mib", "1", "--json")
+            checa(r.returncode == 1 and "limite" in r.stdout.lower()
+                  and not (d / "bomb_cuda_out" / "zeros.bin").exists(),
+                  "unzip --motor cuda rejeita zip bomb declarada antes do inflate")
+            r = run_cli("inflate", ps, "-o", d / "x_cuda.out", "--motor", "cuda", "--json")
+            checa(r.returncode == 1 and '"ok": false' in r.stdout,
+                  "inflate --motor cuda em stream única é rejeitado (CUDA é em lote)")
+            r = run_cli("deflate", ps, "-o", d / "x.deflate", "--podar", "-1", "--json")
+            checa(r.returncode == 1 and '"ok": false' in r.stdout, "CLI rejeita --podar negativo")
+            r = run_cli("deflate", ps, "-o", d / "x.deflate", "--iteracoes", "0", "--json")
+            checa(r.returncode == 1 and '"ok": false' in r.stdout, "CLI rejeita --iteracoes 0")
+
             # zip corrompido/mutado não derruba o unzip
             ok_zip_fuzz = True
             bom_base = (d / "bomb.zip").read_bytes()

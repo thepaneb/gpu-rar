@@ -291,35 +291,51 @@ decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6), inflate
   Linux/macOS (hoje o CI publica `.so`/`.dylib` + `gpurar-native` como
   artefatos).
 
-**Fase 4 — produto e caminho GPU nativo completo** *(planejamento)*
+**Fase 4 — produto e caminho GPU nativo completo** *(4A concluída; 4B/4C/4D
+pendentes)*
 
 Objetivo: fechar a distância entre "núcleo/CLI nativos prontos" e um produto
 utilizável por usuário final — GPU também no Deflate/ZIP sem Python/torch,
 GUI de produto leve e distribuição/releases assinados. Trilhas propostas,
 em ordem recomendada:
 
-- **4A — Deflate/ZIP CUDA nativo no core e na CLI Rust (4–6 semanas)**
-  - Escopo: expor no núcleo/CLI o caminho CUDA nativo de Deflate já
-    prototipado em `native/lz77_native.cu`, `native/deflate_pack.cu` e
-    `native/inflate_native.cu` (sem torch/Python): LZ77 guloso e DP ótimo
-    (`podar`/`iteracoes`/`workers`, empate por distância mais próxima),
-    bit-packing dinâmico/fixo/stored, inflate CUDA em lote/stream única;
-    integrar CRC32 e framing do core (ou DLL CUDA própria com fallback CPU).
-  - CLI Rust: `deflate`/`inflate`/`zip`/`unzip` com `--motor auto|cpu|cuda` e
-    `--parsing guloso|otimo`/`--podar`/`--iteracoes`/`--workers` equivalentes
-    ao CLI Python; `--limite-mib` também no caminho CUDA; `--progresso`
-    opcional para paridade com o CLI Python.
-  - Processamento multi-chunk em streams CUDA e lotes para amortizar o init
-    do contexto (hoje ~120–150 ms por processo); fallback CPU para arquivos
-    pequenos/sem GPU.
-  - Entregáveis: DLL CUDA atualizada/build scripts, comandos/opções na CLI
-    Rust, testes CPU×GPU byte-a-byte e contra `zlib`/`zipfile` (novo
-    `tests/test_cuda_deflate.py` + extensão de `test_fuzz_nativo.py`), bench
-    reprodutível 4/8/32 MiB em `docs/resultados.md`.
-  - Critérios de aceite: streams válidos em zlib para todas as estratégias;
-    interoperabilidade ZIP/Deflate nos dois sentidos com Python; ganho ≥2×
-    sobre o Deflate CPU nativo para ≥8 MiB; fuzz do novo decoder sem crashes;
-    fallback CPU quando não houver GPU/DLL.
+- **4A — Deflate/ZIP CUDA nativo no core e na CLI Rust (concluída)** *(feito
+  no ciclo 2026-12-20)*
+  - `native/gpurar_cuda.cu` agora é linkado junto com `lz77_native.cu`,
+    `deflate_pack.cu`, `inflate_native.cu` e `lz77_cpu.cpp` no
+    `gpurar_cuda.{dll,so,dylib}` (`tools/build_gpurar_cuda.ps1` /
+    `build_native_unix.sh`), sem torch/numpy no processo. Exporta
+    `gpurar_cuda_deflate_compress_gpu` (LZ77 guloso CUDA ou Pareto CUDA + DP
+    ótimo de CPU com `podar`/`iteracoes`; escolha dinâmico/fixo/stored;
+    bit-packing CUDA) e `gpurar_cuda_inflate_gpu`/`gpurar_inflate_batch`.
+    O host em C++ porta fielmente `gpurar/deflate.py`: a saída é
+    **byte-idêntica ao caminho CUDA do Python** em guloso e ótimo (texto,
+    json, logs, dna, zeros, aleatório, vazio, 1 byte), validada por zlib e
+    em `tests/test_cuda_deflate.py`.
+  - Núcleo CPU: `gpurar_core_deflate_compress_ex` com `parsing=0/1`,
+    `podar`, `iteracoes`, `workers` (DP ótimo via `lz77_cpu.cpp` linkado no
+    core) — `tools/build_gpurar_core.ps1` e `build_native_unix.sh` ajustados.
+  - CLI Rust: `--parsing guloso|otimo`, `--podar`, `--iteracoes`,
+    `--workers`, `--motor auto|cpu|cuda` para `deflate`/`zip`/`unzip` além de
+    `.gpurar`, `--limite-mib` no caminho CUDA (limite de saída do `.gpurar`),
+    validação de `podar>=0`/`iteracoes>=1`/`workers>=0`.
+  - Decisões medidas: `inflate` em stream única continua **CPU** (o kernel
+    CUDA é 1 thread/stream: ~5–8 MiB/s contra 190–304 MiB/s do CPU; `--motor
+    cuda` explícito no `inflate` é rejeitado com mensagem clara). O inflate
+    CUDA é usado **em lote** no `unzip` quando há ≥64 entradas e média ≤64 KiB
+    (kernel 6,3 ms para 2048×4 KiB = 8,3× o CPU; 1024×16 KiB = 4,7×; para
+    poucas entradas grandes o CPU vence e o JSON informa o motor efetivo CPU).
+    `--motor auto`: `.gpurar` ≥1 MiB comp / ≥256 KiB decomp; `deflate`/`zip`
+    ≥16 MiB (amortiza o init CUDA de ~120–150 ms); `unzip` em lote ≥8 MiB.
+  - Resultados (detalhes em `docs/resultados.md`): DLL em processo, 8 MiB
+    guloso: GPU 119–136 MiB/s vs CPU 9,5–63 MiB/s (1,9–14,3×); ótimo 4 MiB:
+    GPU 9,7–16,8 MiB/s vs CPU 1,4–2,2 MiB/s (4,6–9,4×; razões 5,724/9,991/
+    8,790/3,603). CLI em processo novo, 32 MiB guloso: GPU 53–72 MiB/s
+    (447–606 ms) vs CPU 7,4–36,7 MiB/s (1,6–9,4×). Fuzz: 54 streams mutados
+    no inflate CUDA sem crash; trilha de hardening/fuzz da CLI estendida.
+  - Pendência opcional da 4A: `--progresso` no CLI nativo, `workers>1` real
+    no DP/parsing (hoje aceito e processado sequencialmente), otimização de
+    sort/radix do BWT e redução do init CUDA (4D).
 
 - **4B — GUI de produto: Tauri (Recomendado) ou Qt nativo (4–6 semanas)**
   - Tauri v2 (Rust + WebView2/WebKit) consumindo a CLI nativa/daemon via IPC
@@ -350,11 +366,11 @@ em ordem recomendada:
     CUDA na CLI), profiling/AOT da GUI, eventuais melhorias de razão/tempo do
     Deflate ótimo.
 
-Dependências e riscos: 4A depende do toolchain CUDA/CCCL já usado nos builds
-locais (CI continua CPU-only até haver runner com toolkit); 4B exige escolha
-de stack e desenho de UI; 4C depende de certificado de assinatura e de
-publicação em repositório de releases. Sequência sugerida: **4A → 4B → 4C**,
-com 4D em paralelo.
+Dependências e riscos: 4A concluída localmente com o toolchain CUDA/CCCL
+(CI continua CPU-only até haver runner com toolkit; `test_cuda_deflate.py` é
+pulado sem DLL/GPU); 4B exige escolha de stack e desenho de UI; 4C depende de
+certificado de assinatura e de publicação em repositório de releases.
+Sequência sugerida: **4B → 4C**, com 4D em paralelo.
 
 ## 6. Arquivos relacionados
 

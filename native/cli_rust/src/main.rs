@@ -66,8 +66,12 @@ unsafe fn abrir_biblioteca(caminho: &str) -> *mut c_void {
 
 type FnComp = unsafe extern "C" fn(*const u8, u64, u64, i32, *mut *mut u8, *mut u64) -> i32;
 type FnDecompLimit = unsafe extern "C" fn(*const u8, u64, u64, *mut *mut u8, *mut u64) -> i32;
-type FnDefComp = unsafe extern "C" fn(*const u8, u64, u64, *mut *mut u8, *mut u64) -> i32;
+type FnDefCompEx =
+    unsafe extern "C" fn(*const u8, u64, u64, i32, i32, i32, i32, *mut *mut u8, *mut u64) -> i32;
 type FnDefDecompLimit = unsafe extern "C" fn(*const u8, u64, u64, *mut *mut u8, *mut u64) -> i32;
+type FnInflateBatch = unsafe extern "C" fn(
+    *const u8, *const u32, *const u32, *mut u8, *const u32, *const u32, *mut i32, i32,
+) -> i32;
 type FnCrc = unsafe extern "C" fn(*const u8, u64) -> u32;
 type FnFree = unsafe extern "C" fn(*mut u8);
 type FnErro = unsafe extern "C" fn() -> *const c_char;
@@ -76,7 +80,7 @@ type FnVer = unsafe extern "C" fn() -> *const c_char;
 struct Core {
     comp: FnComp,
     decomp: FnDecompLimit,
-    def_comp: FnDefComp,
+    def_comp: FnDefCompEx,
     def_decomp: FnDefDecompLimit,
     crc: FnCrc,
     free: FnFree,
@@ -142,6 +146,8 @@ type FnDisponivel = unsafe extern "C" fn() -> i32;
 struct CudaMotor {
     comp: FnComp,
     decomp: FnDecompLimit,
+    def_comp: FnDefCompEx,
+    inflate_batch: FnInflateBatch,
     free: FnFree,
     erro: FnErro,
     ver: FnVer,
@@ -168,13 +174,29 @@ impl CudaMotor {
                         "gpurar_cuda_gpurar_decompress_limit",
                         dll,
                     )?);
+                    let def_comp: FnDefCompEx = std::mem::transmute(resolve(
+                        m,
+                        "gpurar_cuda_deflate_compress_gpu",
+                        dll,
+                    )?);
+                    let inflate_batch: FnInflateBatch =
+                        std::mem::transmute(resolve(m, "gpurar_inflate_batch", dll)?);
                     let free: FnFree = std::mem::transmute(resolve(m, "gpurar_cuda_free", dll)?);
                     let erro: FnErro =
                         std::mem::transmute(resolve(m, "gpurar_cuda_ultimo_erro", dll)?);
                     let ver: FnVer = std::mem::transmute(resolve(m, "gpurar_cuda_versao", dll)?);
                     let disponivel: FnDisponivel =
                         std::mem::transmute(resolve(m, "gpurar_cuda_disponivel", dll)?);
-                    Ok(CudaMotor { comp, decomp, free, erro, ver, disponivel })
+                    Ok(CudaMotor {
+                        comp,
+                        decomp,
+                        def_comp,
+                        inflate_batch,
+                        free,
+                        erro,
+                        ver,
+                        disponivel,
+                    })
                 })()
             };
             match r {
@@ -224,6 +246,29 @@ impl CudaMotor {
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
+
+    fn deflate_compress(&self, dados: &[u8], chunk: u64, parsing: i32, podar: i32,
+                         iteracoes: i32, workers: i32) -> Result<Vec<u8>, String> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u64 = 0;
+        let rc = unsafe {
+            (self.def_comp)(dados.as_ptr(), dados.len() as u64, chunk, parsing, podar,
+                            iteracoes, workers, &mut ptr, &mut len)
+        };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(self.pegar(ptr, len))
+    }
+
+    fn inflate_batch(&self, blob: &[u8], coff: &[u32], clen: &[u32], out: &mut [u8],
+                     ooff: &[u32], ocap: &[u32], written: &mut [i32]) -> Result<(), String> {
+        let rc = unsafe {
+            (self.inflate_batch)(blob.as_ptr(), coff.as_ptr(), clen.as_ptr(), out.as_mut_ptr(),
+                                 ooff.as_ptr(), ocap.as_ptr(), written.as_mut_ptr(),
+                                 coff.len() as i32)
+        };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(())
+    }
 }
 
 impl Core {
@@ -252,8 +297,8 @@ impl Core {
                 "gpurar_core_gpurar_decompress_limit",
                 dll,
             )?);
-            let def_comp: FnDefComp =
-                std::mem::transmute(resolve(modulo, "gpurar_core_deflate_compress", dll)?);
+            let def_comp: FnDefCompEx =
+                std::mem::transmute(resolve(modulo, "gpurar_core_deflate_compress_ex", dll)?);
             let def_decomp: FnDefDecompLimit = std::mem::transmute(resolve(
                 modulo,
                 "gpurar_core_deflate_decompress_limit",
@@ -305,10 +350,14 @@ impl Core {
         Ok(self.pegar(ptr, len))
     }
 
-    fn deflate_compress(&self, dados: &[u8], chunk: u64) -> Result<Vec<u8>, String> {
+    fn deflate_compress(&self, dados: &[u8], chunk: u64, parsing: i32, podar: i32,
+                         iteracoes: i32, workers: i32) -> Result<Vec<u8>, String> {
         let mut ptr: *mut u8 = std::ptr::null_mut();
         let mut len: u64 = 0;
-        let rc = unsafe { (self.def_comp)(dados.as_ptr(), dados.len() as u64, chunk, &mut ptr, &mut len) };
+        let rc = unsafe {
+            (self.def_comp)(dados.as_ptr(), dados.len() as u64, chunk, parsing, podar,
+                            iteracoes, workers, &mut ptr, &mut len)
+        };
         if rc != 0 { return Err(self.ultimo_erro()); }
         Ok(self.pegar(ptr, len))
     }
@@ -351,10 +400,10 @@ Uso:
   gpurar-native --version | --help
   gpurar-native compress <entrada> [-o saida] [--chunk-mib N] [--algoritmo 1|2] [--motor auto|cpu|cuda] [--json]
   gpurar-native decompress <entrada> [-o saida] [--motor auto|cpu|cuda] [--json]
-  gpurar-native deflate <entrada> [-o saida] [--chunk-mib N] [--json]
-  gpurar-native inflate <entrada> [-o saida] [--json]
-  gpurar-native zip <arquivos...> [-o saida.zip] [--metodo auto|deflate|stored] [--chunk-mib N] [--json]
-  gpurar-native unzip <arquivo.zip> [-o pasta] [--json]
+  gpurar-native deflate <entrada> [-o saida] [--chunk-mib N] [--parsing guloso|otimo] [--podar N] [--iteracoes N] [--workers N] [--motor auto|cpu|cuda] [--json]
+  gpurar-native inflate <entrada> [-o saida] [--motor auto|cpu|cuda] [--limite-mib N] [--json]
+  gpurar-native zip <arquivos...> [-o saida.zip] [--metodo auto|deflate|stored] [--chunk-mib N] [--parsing guloso|otimo] [--podar N] [--iteracoes N] [--workers N] [--motor auto|cpu|cuda] [--json]
+  gpurar-native unzip <arquivo.zip> [-o pasta] [--motor auto|cpu|cuda] [--limite-mib N] [--json]
 
 Comandos:
   compress/decompress  formato .gpurar (alg 2 = bwt+mtf+rle+huf, padrão)
@@ -366,8 +415,15 @@ Opções:
   --chunk-mib <N>        tamanho do chunk em MiB (default 1.0)
   --algoritmo <1|2>      algoritmo do .gpurar (default 2)
   --metodo <auto|deflate|stored>  método do zip (default auto)
-  --motor <auto|cpu|cuda>  motor do .gpurar (default auto: CUDA em arquivos
-                           >= 1 MiB comprimindo / >= 256 KiB descomprimindo)
+  --parsing <guloso|otimo>  parsing do Deflate (default guloso)
+  --podar <N>            DP ótimo: comprimentos por segmento (default 3; 0=exato)
+  --iteracoes <N>        DP ótimo: iterações de Huffman (default 3)
+  --workers <N>          threads do parsing ótimo (default 0=auto; núcleo
+                           nativo processa chunks sequencialmente)
+  --motor <auto|cpu|cuda>  motor de .gpurar/Deflate/ZIP (default auto: CUDA
+                           em .gpurar >=1 MiB comp / >=256 KiB decomp,
+                           deflate/zip >=16 MiB e unzip em lote >=8 MiB com
+                           >=64 entradas pequenas; inflate stream única é CPU)
   --limite-mib <N>       limite de expansão em MiB para decompress/inflate/
                            unzip (default 1024; protege contra zip bombs)
   --json                 imprime uma linha JSON com o resultado
@@ -384,12 +440,18 @@ struct Args {
     algoritmo: i32,
     metodo: String,
     motor: String,
+    parsing: String,
+    podar: i32,
+    iteracoes: i32,
+    workers: i32,
     limite_mib: u64,
     json: bool,
 }
 
-const LIMIAR_CUDA_COMP: usize = 1 << 20;   // 1 MiB
-const LIMIAR_CUDA_DECOMP: usize = 256 << 10; // 256 KiB
+const LIMIAR_CUDA_COMP: u64 = 1 << 20;      // 1 MiB (.gpurar comprimindo)
+const LIMIAR_CUDA_DECOMP: u64 = 256 << 10; // 256 KiB (.gpurar descomprimindo)
+const LIMIAR_CUDA_DEFLATE: u64 = 16 << 20; // 16 MiB (deflate/zip)
+const LIMIAR_CUDA_INFLATE: u64 = 8 << 20;  // 8 MiB (unzip em lote)
 
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     if argv.is_empty() || argv.iter().any(|a| a == "-h" || a == "--help") {
@@ -408,6 +470,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut algoritmo = 2i32;
     let mut metodo = "auto".to_string();
     let mut motor = "auto".to_string();
+    let mut parsing = "guloso".to_string();
+    let mut podar: i32 = 3;
+    let mut iteracoes: i32 = 3;
+    let mut workers: i32 = 0;
     let mut limite_mib: u64 = 1024;
     let mut json = false;
     let mut i = 1;
@@ -444,6 +510,29 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                     return Err("motor deve ser auto, cpu ou cuda".to_string());
                 }
             }
+            "--parsing" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --parsing".to_string()); }
+                parsing = argv[i].clone();
+                if !matches!(parsing.as_str(), "guloso" | "otimo") {
+                    return Err("parsing deve ser guloso ou otimo".to_string());
+                }
+            }
+            "--podar" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --podar".to_string()); }
+                podar = argv[i].parse().map_err(|_| "podar inválido".to_string())?;
+            }
+            "--iteracoes" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --iteracoes".to_string()); }
+                iteracoes = argv[i].parse().map_err(|_| "iteracoes inválido".to_string())?;
+            }
+            "--workers" => {
+                i += 1;
+                if i >= argv.len() { return Err("faltou valor para --workers".to_string()); }
+                workers = argv[i].parse().map_err(|_| "workers inválido".to_string())?;
+            }
             "--limite-mib" => {
                 i += 1;
                 if i >= argv.len() { return Err("faltou valor para --limite-mib".to_string()); }
@@ -464,7 +553,11 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if algoritmo != 1 && algoritmo != 2 { return Err("algoritmo deve ser 1 ou 2".to_string()); }
     if !(chunk_mib > 0.0) { return Err("chunk-mib deve ser > 0".to_string()); }
     if chunk_mib > 16.0 { return Err("chunk-mib deve ser <= 16 (limite do núcleo nativo)".to_string()); }
-    Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, metodo, motor, limite_mib, json })
+    if podar < 0 { return Err("podar deve ser >= 0".to_string()); }
+    if iteracoes < 1 { return Err("iteracoes deve ser >= 1".to_string()); }
+    if workers < 0 { return Err("workers deve ser >= 0".to_string()); }
+    Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, metodo, motor,
+              parsing, podar, iteracoes, workers, limite_mib, json })
 }
 
 fn emitir_final(
@@ -488,39 +581,53 @@ fn emitir_final(
 fn rodar(args: &Args, core: &Core) -> Result<(), String> {
     let chunk = ((args.chunk_mib * (1024.0 * 1024.0)) as u64).max(1);
     let limite_bytes = args.limite_mib.saturating_mul(1024 * 1024);
+    let parsing_i: i32 = if args.parsing == "otimo" { 1 } else { 0 };
+    // --motor cuda força a GPU; auto escolhe pelo limiar de cada comando.
+    let escolher_cuda = |comando: &str, tamanho: u64| -> Result<Option<CudaMotor>, String> {
+        if args.motor == "cpu" {
+            return Ok(None);
+        }
+        let limiar: u64 = match comando {
+            "compress" => LIMIAR_CUDA_COMP,
+            "decompress" => LIMIAR_CUDA_DECOMP,
+            "deflate" | "zip" => LIMIAR_CUDA_DEFLATE,
+            _ => LIMIAR_CUDA_INFLATE,
+        };
+        let quer = args.motor == "cuda" || (args.motor == "auto" && tamanho >= limiar);
+        if !quer {
+            return Ok(None);
+        }
+        match CudaMotor::carregar() {
+            Ok(m) => {
+                if unsafe { (m.disponivel)() } != 0 {
+                    Ok(Some(m))
+                } else if args.motor == "cuda" {
+                    Err("motor CUDA solicitado, mas nenhum device CUDA está disponível".to_string())
+                } else {
+                    Ok(None)
+                }
+            }
+            Err(e) => {
+                if args.motor == "cuda" { Err(e) } else { Ok(None) }
+            }
+        }
+    };
     let t0 = Instant::now();
     match args.comando.as_str() {
         "compress" | "decompress" | "deflate" | "inflate" => {
             let entrada = &args.entradas[0];
             let dados = fs::read(entrada).map_err(|e| format!("erro lendo {entrada}: {e}"))?;
             let eh_compress = args.comando == "compress" || args.comando == "deflate";
-            let eh_gpurar = args.comando == "compress" || args.comando == "decompress";
-            // motor CUDA opcional para .gpurar: --motor cuda força; auto usa
-            // GPU acima dos limiares (1 MiB comprimindo / 256 KiB descomprimindo)
-            let cuda: Option<CudaMotor> = if eh_gpurar && args.motor != "cpu" {
-                let quer = args.motor == "cuda"
-                    || (args.comando == "compress" && dados.len() >= LIMIAR_CUDA_COMP)
-                    || (args.comando == "decompress" && dados.len() >= LIMIAR_CUDA_DECOMP);
-                if quer {
-                    match CudaMotor::carregar() {
-                        Ok(m) => {
-                            if unsafe { (m.disponivel)() } != 0 {
-                                Some(m)
-                            } else if args.motor == "cuda" {
-                                return Err("motor CUDA solicitado, mas nenhum device CUDA está disponível".to_string());
-                            } else {
-                                None
-                            }
-                        }
-                        Err(e) => {
-                            if args.motor == "cuda" { return Err(e); } else { None }
-                        }
-                    }
-                } else {
-                    None
-                }
-            } else {
+            // inflate em stream única é sempre CPU: uma thread CUDA decodifica
+            // ~5 MiB/s (o núcleo CPU faz 200-300 MiB/s). O inflate CUDA é usado
+            // em lote no unzip quando há muitas entradas pequenas.
+            if args.comando == "inflate" && args.motor == "cuda" {
+                return Err("inflate CUDA é em lote (unzip); use --motor auto/cpu para stream única".to_string());
+            }
+            let cuda = if args.comando == "inflate" {
                 None
+            } else {
+                escolher_cuda(&args.comando, dados.len() as u64)?
             };
             let out = match args.comando.as_str() {
                 "compress" => match &cuda {
@@ -531,7 +638,12 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                     Some(g) => g.descomprimir(&dados, limite_bytes)?,
                     None => core.descomprimir(&dados, limite_bytes)?,
                 },
-                "deflate" => core.deflate_compress(&dados, chunk)?,
+                "deflate" => match &cuda {
+                    Some(g) => g.deflate_compress(&dados, chunk, parsing_i, args.podar,
+                                                  args.iteracoes, args.workers)?,
+                    None => core.deflate_compress(&dados, chunk, parsing_i, args.podar,
+                                                  args.iteracoes, args.workers)?,
+                },
                 _ => core.deflate_decompress(&dados, limite_bytes)?,
             };
             let (motor_txt, versao_core) = match &cuda {
@@ -603,6 +715,9 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             let mut total_in: usize = 0;
             // nome, metodo, crc, csize, usize, offset
             let mut infos: Vec<(String, u16, u32, u32, u32, u32)> = Vec::new();
+            let total_in_est: u64 = args.entradas.iter()
+                .map(|e| fs::metadata(e).map(|m| m.len()).unwrap_or(0)).sum();
+            let cuda_zip = escolher_cuda("zip", total_in_est)?;
             let date: u16 = ((2026 - 1980) << 9) | (12 << 5) | 20;
             for ent in &args.entradas {
                 if infos.len() >= 0xFFFE { return Err("ZIP com entradas demais (limite 65534)".to_string()); }
@@ -612,7 +727,12 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 let dados = fs::read(p).map_err(|e| format!("erro lendo {ent}: {e}"))?;
                 if dados.len() > 0xFFFFFFFE || nome.len() > 0xFFFF { return Err(format!("entrada grande demais para ZIP: {ent}")); }
                 total_in += dados.len();
-                let comp = core.deflate_compress(&dados, chunk)?;
+                let comp = match &cuda_zip {
+                    Some(g) => g.deflate_compress(&dados, chunk, parsing_i, args.podar,
+                                                  args.iteracoes, args.workers)?,
+                    None => core.deflate_compress(&dados, chunk, parsing_i, args.podar,
+                                                  args.iteracoes, args.workers)?,
+                };
                 let (metodo, payload): (u16, &[u8]) = if args.metodo == "stored" || (args.metodo == "auto" && comp.len() >= dados.len()) || comp.len() > 0xFFFFFFFF {
                     (0, &dados)
                 } else {
@@ -682,9 +802,12 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             let tempo_ms = dt * 1000.0;
             let razao = if !buf.is_empty() { total_in as f64 / buf.len() as f64 } else { 0.0 };
             let mib_s = if dt > 0.0 { total_in as f64 / (1 << 20) as f64 / dt } else { 0.0 };
+            let versao_core = match &cuda_zip { Some(g) => g.versao(), None => core.versao() };
+            let motor_txt = if cuda_zip.is_some() { "nativo CUDA" } else { "nativo CPU" };
             let txt = format!(
-                "{} arquivo(s) -> {}: {} -> {} bytes (razão {:.2}x, {:.1} MiB/s, {:.1} ms, nativo CPU)",
-                infos.len(), out_path.display(), total_in, buf.len(), razao, mib_s, tempo_ms
+                "{} arquivo(s) -> {}: {} -> {} bytes (razão {:.2}x, {:.1} MiB/s, {:.1} ms, {}, core {})",
+                infos.len(), out_path.display(), total_in, buf.len(), razao, mib_s, tempo_ms,
+                motor_txt, versao_core
             );
             let entradas_json: Vec<String> = args.entradas.iter().map(|e| format!("\"{}\"", json_esc(e))).collect();
             let nomes_json: Vec<String> = nomes.iter().map(|e| format!("\"{}\"", json_esc(e))).collect();
@@ -692,13 +815,19 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 "\"entrada\": [{}], \"entradas\": [{}], \"metodo\": \"{}\", \"chunk_mib\": {}",
                 entradas_json.join(", "), nomes_json.join(", "), args.metodo, args.chunk_mib
             );
+            let motor_json = if cuda_zip.is_some() {
+                format!("nativo_cuda_core_{versao_core}")
+            } else {
+                format!("nativo_cpu_core_{versao_core}")
+            };
             emitir_final("zip", total_in, buf.len(), &out_path.to_string_lossy(), razao, mib_s,
-                         tempo_ms, &format!("nativo_cpu_core_{}", core.versao()), &txt, args.json, &extra);
+                         tempo_ms, &motor_json, &txt, args.json, &extra);
             Ok(())
         }
         "unzip" => {
             let entrada = &args.entradas[0];
             let blob = fs::read(entrada).map_err(|e| format!("erro lendo {entrada}: {e}"))?;
+            let cuda = escolher_cuda("unzip", blob.len() as u64)?;
             let out_dir = match &args.saida {
                 Some(s) => PathBuf::from(s),
                 None => {
@@ -709,7 +838,6 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                     }
                 }
             };
-            fs::create_dir_all(&out_dir).map_err(|e| format!("erro criando {}: {e}", out_dir.display()))?;
             // localiza EOCD
             let lenb = blob.len();
             if lenb < 22 { return Err("ZIP curto".to_string()); }
@@ -731,10 +859,21 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             let cd_size = u32at(eo + 12) as usize;
             let cd_off = u32at(eo + 16) as usize;
             if cd_off + cd_size > lenb { return Err("diretório central fora do ZIP".to_string()); }
-            let mut q = cd_off;
-            let mut arquivos: Vec<String> = Vec::new();
-            let mut total_out: usize = 0;
+
+            struct EntradaZip {
+                nome: String,
+                destino: PathBuf,
+                method: u16,
+                crc: u32,
+                csize: usize,
+                usize_: usize,
+                data_off: usize,
+            }
             let out_raiz = out_dir.clone();
+            let mut entradas: Vec<EntradaZip> = Vec::new();
+            let mut total_declarado: u64 = 0;
+            let mut q = cd_off;
+            // 1ª passada: valida cabeçalhos, caminhos e limites sem decodificar
             for _ in 0..n_total {
                 if q + 46 > cd_off + cd_size || &blob[q..q + 4] != b"PK\x01\x02" {
                     return Err("entrada central inválida".to_string());
@@ -759,7 +898,7 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 }
                 // limite de expansão (anti zip bomb): declarado por entrada e total
                 if (usize_ as u64) > limite_bytes
-                    || (total_out as u64).saturating_add(usize_ as u64) > limite_bytes
+                    || total_declarado.saturating_add(usize_ as u64) > limite_bytes
                 {
                     return Err(format!(
                         "limite de extração excedido (zip bomb?): {nome:?} ({} bytes; limite {} MiB)",
@@ -770,48 +909,134 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 let lelen = u16at(ho + 28) as usize;
                 let data_off = ho + 30 + lnlen + lelen;
                 if data_off + csize > lenb { return Err("dados fora do ZIP".to_string()); }
-                let comp = &blob[data_off..data_off + csize];
-                let dados: Vec<u8> = match method {
-                    0 => comp.to_vec(),
-                    // inflate limitado ao tamanho declarado da entrada: se o
-                    // stream expandir alem disso, aborta sem alocar o excesso
-                    8 => core.deflate_decompress(comp, usize_ as u64)?,
-                    _ => return Err(format!("método ZIP não suportado ({method}) em {nome:?}")),
-                };
-                if dados.len() != usize_ { return Err(format!("entrada {nome:?} decodificou {} != {}", dados.len(), usize_)); }
-                if core.crc32(&dados) != crc { return Err(format!("CRC32 não confere em {nome:?}")); }
-                // caminho seguro: sem absoluto, drive, '..'
+                if method != 0 && method != 8 {
+                    return Err(format!("método ZIP não suportado ({method}) em {nome:?}"));
+                }
+                if method == 0 && csize != usize_ {
+                    return Err(format!("entrada {nome:?} armazenada com tamanho divergente"));
+                }
+                // caminho seguro: sem absoluto, drive, '..' ou segmentos vazios
                 let nome_norm = nome.replace('\\', "/");
                 if nome_norm.starts_with('/') || nome_norm.contains(':') ||
                     nome_norm.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
                     return Err(format!("caminho inseguro no ZIP: {nome:?}"));
                 }
                 let mut destino = out_raiz.clone();
-                for seg in nome_norm.split('/') {
-                    if seg == "." || seg == ".." || seg.is_empty() { return Err(format!("caminho inseguro no ZIP: {nome:?}")); }
-                    destino.push(seg);
+                for seg in nome_norm.split('/') { destino.push(seg); }
+                total_declarado += usize_ as u64;
+                entradas.push(EntradaZip { nome, destino, method, crc, csize, usize_, data_off });
+            }
+            fs::create_dir_all(&out_dir).map_err(|e| format!("erro criando {}: {e}", out_dir.display()))?;
+            let mut arquivos: Vec<String> = Vec::new();
+            let mut total_escrito: u64 = 0;
+            let mut usou_gpu = false;
+            let escrever = |e: &EntradaZip, dados: &[u8]| -> Result<(), String> {
+                if let Some(par) = e.destino.parent() {
+                    if !par.as_os_str().is_empty() {
+                        fs::create_dir_all(par).map_err(|err| format!("erro criando pasta: {err}"))?;
+                    }
                 }
-                if let Some(par) = destino.parent() {
-                    fs::create_dir_all(par).map_err(|e| format!("erro criando pasta: {e}"))?;
+                fs::write(&e.destino, dados)
+                    .map_err(|err| format!("erro escrevendo {}: {err}", e.destino.display()))?;
+                Ok(())
+            };
+            // método 0 (stored): valida tamanho/CRC e escreve
+            for e in entradas.iter().filter(|e| e.method == 0) {
+                let dados = &blob[e.data_off..e.data_off + e.csize];
+                if dados.len() != e.usize_ {
+                    return Err(format!("entrada {:?} decodificou {} != {}", e.nome, dados.len(), e.usize_));
                 }
-                fs::write(&destino, &dados).map_err(|e| format!("erro escrevendo {}: {e}", destino.display()))?;
-                total_out += dados.len();
-                arquivos.push(nome);
+                if core.crc32(dados) != e.crc { return Err(format!("CRC32 não confere em {:?}", e.nome)); }
+                escrever(e, dados)?;
+                arquivos.push(e.nome.clone());
+                total_escrito += dados.len() as u64;
+            }
+            // método 8 (Deflate): CPU sequencial ou CUDA em lote (uma chamada)
+            let idx8: Vec<usize> = entradas.iter().enumerate()
+                .filter(|(_, e)| e.method == 8).map(|(i, _)| i).collect();
+            if !idx8.is_empty() {
+                let n8 = idx8.len();
+                let total8: u64 = idx8.iter().map(|&i| entradas[i].usize_ as u64).sum();
+                // inflate CUDA é 1 thread por stream: só compensa em lote com
+                // muitas entradas pequenas (>=64 entradas, média <=64 KiB)
+                let usar_batch = cuda.is_some() && n8 >= 64
+                    && total8 <= (n8 as u64) * (64 * 1024);
+                if usar_batch {
+                    let g = cuda.as_ref().unwrap();
+                    let mut coff: Vec<u32> = Vec::with_capacity(n8);
+                    let mut clen: Vec<u32> = Vec::with_capacity(n8);
+                    let mut ooff: Vec<u32> = Vec::with_capacity(n8);
+                    let mut ocap: Vec<u32> = Vec::with_capacity(n8);
+                    let mut acum: u64 = 0;
+                    for &i in &idx8 {
+                        let e = &entradas[i];
+                        if e.data_off > u32::MAX as usize || e.csize > u32::MAX as usize
+                            || e.usize_ as u64 > (u32::MAX as u64) - acum {
+                            return Err("ZIP grande demais para inflate CUDA em lote (use --motor cpu)".to_string());
+                        }
+                        coff.push(e.data_off as u32);
+                        clen.push(e.csize as u32);
+                        ooff.push(acum as u32);
+                        ocap.push(e.usize_ as u32);
+                        acum += e.usize_ as u64;
+                    }
+                    let mut out_all = vec![0u8; acum.max(1) as usize];
+                    let mut written = vec![0i32; n8];
+                    g.inflate_batch(&blob, &coff, &clen, &mut out_all, &ooff, &ocap, &mut written)?;
+                    usou_gpu = true;
+                    for j in 0..n8 {
+                        let e = &entradas[idx8[j]];
+                        let w = written[j];
+                        if w < 0 {
+                            return Err(format!("inflate CUDA falhou na entrada {:?} (código {})", e.nome, w));
+                        }
+                        if w as usize != e.usize_ {
+                            return Err(format!("entrada {:?} decodificou {} != {}", e.nome, w, e.usize_));
+                        }
+                        let ini8 = ooff[j] as usize;
+                        let dados = &out_all[ini8..ini8 + e.usize_];
+                        if core.crc32(dados) != e.crc { return Err(format!("CRC32 não confere em {:?}", e.nome)); }
+                        escrever(e, dados)?;
+                        arquivos.push(e.nome.clone());
+                        total_escrito += dados.len() as u64;
+                    }
+                } else {
+                    for &i in &idx8 {
+                        let e = &entradas[i];
+                        let comp = &blob[e.data_off..e.data_off + e.csize];
+                        let dados = core.deflate_decompress(comp, e.usize_ as u64)?;
+                        if dados.len() != e.usize_ {
+                            return Err(format!("entrada {:?} decodificou {} != {}", e.nome, dados.len(), e.usize_));
+                        }
+                        if core.crc32(&dados) != e.crc { return Err(format!("CRC32 não confere em {:?}", e.nome)); }
+                        escrever(e, &dados)?;
+                        arquivos.push(e.nome.clone());
+                        total_escrito += dados.len() as u64;
+                    }
+                }
             }
             let dt = t0.elapsed().as_secs_f64();
             let tempo_ms = dt * 1000.0;
-            let mib_s = if dt > 0.0 { total_out as f64 / (1 << 20) as f64 / dt } else { 0.0 };
+            let mib_s = if dt > 0.0 { total_escrito as f64 / (1 << 20) as f64 / dt } else { 0.0 };
+            let versao_core = match &cuda { Some(g) => g.versao(), None => core.versao() };
+            let motor_txt = if usou_gpu { "nativo CUDA" } else { "nativo CPU" };
             let txt = format!(
-                "{} -> {}/: {} arquivo(s), {} -> {} bytes ({:.1} MiB/s, {:.1} ms, nativo CPU)",
-                entrada, out_dir.display(), arquivos.len(), blob.len(), total_out, mib_s, tempo_ms
+                "{} -> {}/: {} arquivo(s), {} -> {} bytes ({:.1} MiB/s, {:.1} ms, {}, core {})",
+                entrada, out_dir.display(), arquivos.len(), blob.len(), total_escrito, mib_s,
+                tempo_ms, motor_txt, versao_core
             );
             let arqs_json: Vec<String> = arquivos.iter().map(|e| format!("\"{}\"", json_esc(e))).collect();
             let extra = format!(
                 "\"entrada\": \"{}\", \"arquivos\": [{}], \"n_arquivos\": {}",
                 json_esc(entrada), arqs_json.join(", "), arquivos.len()
             );
-            emitir_final("unzip", blob.len(), total_out, &out_dir.to_string_lossy(), 0.0, mib_s,
-                         tempo_ms, &format!("nativo_cpu_core_{}", core.versao()), &txt, args.json, &extra);
+            let motor_json = if usou_gpu {
+                format!("nativo_cuda_core_{versao_core}")
+            } else {
+                format!("nativo_cpu_core_{versao_core}")
+            };
+            emitir_final("unzip", blob.len(), total_escrito as usize, &out_dir.to_string_lossy(), 0.0,
+                         mib_s, tempo_ms, &motor_json, &txt, args.json, &extra);
             Ok(())
         }
         _ => Err("comando desconhecido".to_string()),

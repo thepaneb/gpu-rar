@@ -49,6 +49,34 @@
 #define GPURAR_CUDA_BUILD 1
 #include "gpurar_core.cpp"
 
+// Funções C dos outros TUs linkados no gpurar_cuda (LZ77/pack/inflate/DP CPU).
+extern "C" {
+int gpurar_lz77_greedy(const uint8_t* in, uint32_t n, int32_t min_len, int32_t max_len,
+                       int32_t janela, int32_t cadeia, int32_t lazy, int32_t max_lazy,
+                       int32_t too_far, int32_t* out_starts, int32_t* out_lens,
+                       int32_t* out_dists, int64_t* out_count);
+int gpurar_lz77_pareto(const uint8_t* in, uint32_t n, int32_t min_len, int32_t max_len,
+                       int32_t janela, int32_t cadeia, int32_t too_far, int32_t* out_off,
+                       uint32_t* out_pairs, uint32_t cap_pairs, int64_t* out_total,
+                       int32_t* out_m);
+int gpurar_tokens_begin(const uint8_t* in, uint32_t n, const int32_t* starts,
+                        const int32_t* lens, const int32_t* dists, int32_t n_matches,
+                        int32_t* counts_ll, int32_t* counts_d, int64_t* extra_len,
+                        int64_t* extra_dist, int32_t* n_tokens);
+int gpurar_pack_block(const int32_t* hdr_vals, const int32_t* hdr_bits, int32_t n_hdr,
+                      const uint16_t* ll_len, const uint16_t* ll_rev, const uint16_t* d_len,
+                      const uint16_t* d_rev, uint32_t* out_words, uint32_t cap_words,
+                      int64_t* total_bits, int32_t* n_words);
+int gpurar_inflate_batch(const uint8_t* comp_all, const uint32_t* comp_off,
+                         const uint32_t* comp_len, uint8_t* out_all, const uint32_t* out_off,
+                         const uint32_t* out_cap, int32_t* written, int n_entries);
+int gpurar_dp_pareto_cpu(const uint8_t* in, uint32_t n, const int32_t* off, int32_t m,
+                         const uint32_t* pares, int32_t min_len, int32_t max_len,
+                         int32_t iteracoes, int32_t podar, int32_t* out_starts,
+                         int32_t* out_lens, int32_t* out_dists, int64_t* out_count,
+                         int64_t* out_bits);
+}
+
 namespace {
 
 constexpr int GPU_MAX_CHUNK = 8 << 20;
@@ -1158,7 +1186,583 @@ bool decode_payload_gpu(const uint8_t* p, size_t len, int alg, std::vector<uint8
 
 }  // namespace gpurar_gpu
 
+// ---------------------------------------------------------------------------
+// Deflate/ZIP nativo: host C++ sobre os kernels CUDA de LZ77/pack/inflate
+// (mesmo pipeline do caminho CUDA do Python, sem torch/numpy no processo)
+// ---------------------------------------------------------------------------
+namespace {
+
+struct DeflateBufs {
+    std::vector<int32_t> starts, lens, dists, off;
+    std::vector<uint32_t> pairs;
+    std::vector<int32_t> hdr_vals, hdr_bits;
+    std::vector<uint32_t> words;
+};
+thread_local DeflateBufs g_db;
+
+struct BlockWords {
+    bool ok = false;
+    uint64_t bits = 0;
+    std::vector<uint32_t> words;
+};
+
+struct WordBits {
+    std::vector<uint32_t> w;
+    uint64_t nbits = 0;
+    void put(uint32_t val, int n) {
+        for (int k = 0; k < n; ++k) {
+            uint64_t pos = nbits;
+            if ((pos & 31) == 0) w.push_back(0);
+            if ((val >> k) & 1u) w.back() |= (1u << (pos & 31));
+            ++nbits;
+        }
+    }
+    void put_byte(uint8_t b) {
+        uint64_t pos = nbits;
+        size_t need = (size_t)((pos + 8 + 31) / 32);
+        if (w.size() < need) w.resize(need, 0);
+        size_t idx = (size_t)(pos >> 5);
+        unsigned sh = (unsigned)(pos & 31);
+        uint64_t v = (uint64_t)b << sh;
+        w[idx] |= (uint32_t)v;
+        if ((v >> 32) != 0) w[idx + 1] |= (uint32_t)(v >> 32);
+        nbits += 8;
+    }
+};
+
+void build_fixed_tables(uint16_t ll_len[288], uint16_t ll_rev[288],
+                        uint16_t d_len[32], uint16_t d_rev[32]) {
+    static bool feito = false;
+    static uint16_t s_ll_len[288], s_ll_rev[288], s_d_len[32], s_d_rev[32];
+    if (!feito) {
+        std::vector<int> a, b;
+        std::vector<uint32_t> ac, bc;
+        fixed_huffman_tables(a, ac, b, bc);
+        for (int i = 0; i < 288; ++i) {
+            s_ll_len[i] = (uint16_t)a[(size_t)i];
+            s_ll_rev[i] = (uint16_t)rev_bits(ac[(size_t)i], a[(size_t)i]);
+        }
+        for (int i = 0; i < 32; ++i) {
+            s_d_len[i] = (uint16_t)b[(size_t)i];
+            s_d_rev[i] = (uint16_t)rev_bits(bc[(size_t)i], b[(size_t)i]);
+        }
+        feito = true;
+    }
+    std::memcpy(ll_len, s_ll_len, sizeof(s_ll_len));
+    std::memcpy(ll_rev, s_ll_rev, sizeof(s_ll_rev));
+    std::memcpy(d_len, s_d_len, sizeof(s_d_len));
+    std::memcpy(d_rev, s_d_rev, sizeof(s_d_rev));
+}
+
+std::vector<std::pair<int, int>> rle_comprimentos(const std::vector<int>& lengths) {
+    std::vector<std::pair<int, int>> out;
+    size_t i = 0, n = lengths.size();
+    while (i < n) {
+        int v = lengths[i];
+        size_t j = i;
+        while (j < n && lengths[j] == v) ++j;
+        size_t run = j - i;
+        if (v == 0) {
+            while (run > 0) {
+                if (run >= 11) {
+                    size_t c = std::min<size_t>(run, 138);
+                    out.push_back({18, (int)c});
+                    run -= c;
+                } else if (run >= 3) {
+                    size_t c = std::min<size_t>(run, 10);
+                    out.push_back({17, (int)c});
+                    run -= c;
+                } else {
+                    out.push_back({0, 0});
+                    run -= 1;
+                }
+            }
+        } else {
+            out.push_back({v, 0});
+            run -= 1;
+            while (run > 0) {
+                if (run >= 4) {
+                    size_t c = std::min<size_t>(run, 6);
+                    out.push_back({16, (int)c});
+                    run -= c;
+                } else if (run == 3) {
+                    out.push_back({16, 3});
+                    run -= 3;
+                } else {
+                    out.push_back({v, 0});
+                    run -= 1;
+                }
+            }
+        }
+        i = j;
+    }
+    return out;
+}
+
+struct DynGpu {
+    std::vector<int32_t> hdr_vals, hdr_bits;
+    uint16_t ll_len[288], ll_rev[288], d_len[32], d_rev[32];
+    uint64_t hdr_bits_total = 0;
+};
+
+void build_dynamic_gpu(const int32_t counts_ll[286], const int32_t counts_d[30], bool final,
+                       DynGpu& out) {
+    std::vector<uint64_t> cll(286, 0), cd(30, 0);
+    bool tem_d = false;
+    for (int i = 0; i < 286; ++i) cll[(size_t)i] = (uint64_t)(uint32_t)counts_ll[i];
+    for (int i = 0; i < 30; ++i) {
+        cd[(size_t)i] = (uint64_t)(uint32_t)counts_d[i];
+        if (counts_d[i] > 0) tem_d = true;
+    }
+    std::vector<int> lens_ll, lens_d;
+    huffman_lengths(cll, 286, 15, lens_ll);
+    if (tem_d) huffman_lengths(cd, 30, 15, lens_d);
+    else lens_d.assign(30, 0);
+    int hlit = 257;
+    for (int i = 285; i >= 257; --i)
+        if (lens_ll[(size_t)i] > 0) {
+            hlit = i + 1;
+            break;
+        }
+    int hdist = 1;
+    for (int i = 29; i >= 0; --i)
+        if (lens_d[(size_t)i] > 0) {
+            if (i + 1 > hdist) hdist = i + 1;
+            break;
+        }
+    std::vector<int> comb;
+    comb.reserve((size_t)hlit + (size_t)hdist);
+    for (int i = 0; i < hlit; ++i) comb.push_back(lens_ll[(size_t)i]);
+    for (int i = 0; i < hdist; ++i) comb.push_back(lens_d[(size_t)i]);
+    auto rle = rle_comprimentos(comb);
+    std::vector<uint64_t> ccl(19, 0);
+    for (auto& rc : rle) ccl[(size_t)rc.first] += 1;
+    std::vector<int> lens_cl;
+    huffman_lengths(ccl, 19, 7, lens_cl);
+    std::vector<uint32_t> codes_cl;
+    canonical_codes(lens_cl, 19, codes_cl);
+    int hclen = 19;
+    while (hclen > 4 && lens_cl[(size_t)DL_CL_ORDER[hclen - 1]] == 0) --hclen;
+
+    out.hdr_vals.clear();
+    out.hdr_bits.clear();
+    uint64_t hb = 0;
+    auto add = [&](int32_t v, int b) {
+        out.hdr_vals.push_back(v);
+        out.hdr_bits.push_back(b);
+        hb += (uint64_t)b;
+    };
+    add((final ? 1 : 0) | (2 << 1), 3);
+    add(hlit - 257, 5);
+    add(hdist - 1, 5);
+    add(hclen - 4, 4);
+    for (int i = 0; i < hclen; ++i) add(lens_cl[(size_t)DL_CL_ORDER[i]], 3);
+    for (auto& rc : rle) {
+        int sym = rc.first, cnt = rc.second;
+        int l = lens_cl[(size_t)sym];
+        add((int32_t)rev_bits(codes_cl[(size_t)sym], l), l);
+        if (sym == 16) add(cnt - 3, 2);
+        else if (sym == 17) add(cnt - 3, 3);
+        else if (sym == 18) add(cnt - 11, 7);
+    }
+    out.hdr_bits_total = hb;
+
+    std::memset(out.ll_len, 0, sizeof(out.ll_len));
+    std::memset(out.ll_rev, 0, sizeof(out.ll_rev));
+    std::vector<uint32_t> codes_ll;
+    canonical_codes(lens_ll, 286, codes_ll);
+    for (int s = 0; s < 286; ++s) {
+        int l = lens_ll[(size_t)s];
+        out.ll_len[s] = (uint16_t)l;
+        if (l > 0) out.ll_rev[s] = (uint16_t)rev_bits(codes_ll[(size_t)s], l);
+    }
+    std::memset(out.d_len, 0, sizeof(out.d_len));
+    std::memset(out.d_rev, 0, sizeof(out.d_rev));
+    std::vector<uint32_t> codes_d;
+    canonical_codes(lens_d, 30, codes_d);
+    for (int s = 0; s < 30; ++s) {
+        int l = lens_d[(size_t)s];
+        out.d_len[s] = (uint16_t)l;
+        if (l > 0) out.d_rev[s] = (uint16_t)rev_bits(codes_d[(size_t)s], l);
+    }
+}
+
+uint64_t bits_dos_tokens_gpu(const int32_t counts_ll[286], const int32_t counts_d[30],
+                             int64_t extra_len, int64_t extra_dist, const uint16_t* ll_len,
+                             const uint16_t* d_len) {
+    uint64_t total = (uint64_t)extra_len + (uint64_t)extra_dist;
+    for (int i = 0; i < 286; ++i)
+        if (counts_ll[i] > 0) total += (uint64_t)counts_ll[i] * (uint64_t)ll_len[i];
+    for (int i = 0; i < 30; ++i)
+        if (counts_d[i] > 0) total += (uint64_t)counts_d[i] * (uint64_t)d_len[i];
+    return total;
+}
+
+uint64_t bits_stored_gpu(uint64_t n, int off_mod8) {
+    uint64_t bits = 0;
+    uint64_t off = (uint64_t)off_mod8;
+    uint64_t rem = n;
+    if (n == 0) {
+        uint64_t pad = (8 - ((off + 3) % 8)) % 8;
+        return 3 + pad + 32;
+    }
+    while (rem > 0) {
+        uint64_t sub = std::min<uint64_t>(rem, 0xFFFF);
+        uint64_t pad = (8 - ((off + 3) % 8)) % 8;
+        uint64_t b = 3 + pad + 32 + 8 * sub;
+        bits += b;
+        off = (off + b) % 8;
+        rem -= sub;
+    }
+    return bits;
+}
+
+BlockWords build_stored_block(const uint8_t* data, size_t n, bool final, int off_mod8) {
+    WordBits wb;
+    int off = off_mod8;
+    if (n == 0) {
+        int pad = (8 - ((off + 3) % 8)) % 8;
+        wb.put(final ? 1u : 0u, 1);
+        wb.put(0u, 2);
+        if (pad) wb.put(0u, pad);
+        wb.put(0u, 16);
+        wb.put(0xFFFFu, 16);
+        BlockWords r;
+        r.ok = true;
+        r.bits = wb.nbits;
+        r.words = std::move(wb.w);
+        return r;
+    }
+    size_t pos = 0;
+    while (pos < n) {
+        size_t sub = std::min<size_t>(n - pos, 0xFFFF);
+        bool ultimo = pos + sub >= n;
+        int pad = (8 - ((off + 3) % 8)) % 8;
+        wb.put((final && ultimo) ? 1u : 0u, 1);
+        wb.put(0u, 2);
+        if (pad) wb.put(0u, pad);
+        uint16_t len = (uint16_t)sub;
+        uint16_t nlen = (uint16_t)(len ^ 0xFFFF);
+        wb.put(len, 16);
+        wb.put(nlen, 16);
+        for (size_t i = 0; i < sub; ++i) wb.put_byte(data[pos + i]);
+        uint64_t b = 3 + (uint64_t)pad + 32 + 8 * (uint64_t)sub;
+        off = (int)((off + b) % 8);
+        pos += sub;
+    }
+    BlockWords r;
+    r.ok = true;
+    r.bits = wb.nbits;
+    r.words = std::move(wb.w);
+    return r;
+}
+
+BlockWords pack_block_gpu(const std::vector<int32_t>& hv, const std::vector<int32_t>& hb,
+                          const uint16_t ll_len[288], const uint16_t ll_rev[288],
+                          const uint16_t d_len[32], const uint16_t d_rev[32],
+                          uint64_t alvo_bits) {
+    BlockWords r;
+    uint64_t cap64 = (alvo_bits + 31) / 32 + 8;
+    if (cap64 > 0x3FFFFFFFull) {
+        g_erro = "pack_block CUDA: bloco grande demais";
+        return r;
+    }
+    uint32_t cap = (uint32_t)std::max<uint64_t>(cap64, 8);
+    for (int tent = 0; tent < 4; ++tent) {
+        g_db.words.assign(cap, 0);
+        int64_t total = 0;
+        int32_t nw = 0;
+        int rc = gpurar_pack_block(hv.data(), hb.data(), (int32_t)hv.size(), ll_len, ll_rev,
+                                   d_len, d_rev, g_db.words.data(), cap, &total, &nw);
+        if (rc == 0) {
+            if (nw < 0) {
+                g_erro = "pack_block CUDA: n_words invalido";
+                return r;
+            }
+            r.ok = true;
+            r.bits = (uint64_t)total;
+            r.words.assign(g_db.words.begin(), g_db.words.begin() + (size_t)nw);
+            return r;
+        }
+        if (rc == 2) {
+            uint32_t novo = (uint32_t)std::max<int64_t>((int64_t)nw, (int64_t)cap + 1);
+            if (novo <= cap) break;
+            cap = novo;
+            continue;
+        }
+        g_erro = "pack_block CUDA falhou (codigo " + std::to_string(rc) + ")";
+        return r;
+    }
+    g_erro = "pack_block CUDA: buffer pequeno";
+    return r;
+}
+
+void append_block_words(std::vector<uint32_t>& acc, uint64_t& off_bits, uint64_t bits,
+                        const std::vector<uint32_t>& w) {
+    size_t k = w.size();
+    if (k) {
+        size_t g = (size_t)(off_bits >> 5);
+        unsigned sh = (unsigned)(off_bits & 31);
+        size_t need = g + k + (sh ? 1 : 0);
+        if (acc.size() < need) acc.resize(need, 0);
+        for (size_t i = 0; i < k; ++i) {
+            uint32_t wi = w[i];
+            acc[g + i] += (uint32_t)(wi << sh);
+            if (sh) acc[g + i + 1] += (uint32_t)(wi >> (32 - sh));
+        }
+    }
+    off_bits += bits;
+}
+
+bool deflate_gpu_compress(const uint8_t* in, size_t n, size_t chunk_size, int parsing,
+                          int podar, int iteracoes, int workers, std::vector<uint8_t>& out) {
+    if (parsing != 0 && parsing != 1) {
+        g_erro = "parsing invalido (0=guloso, 1=otimo)";
+        return false;
+    }
+    if (podar < 0 || iteracoes < 1 || workers < 0) {
+        g_erro = "parametros do Deflate invalidos";
+        return false;
+    }
+    if (chunk_size == 0) chunk_size = 1 << 20;
+    if (chunk_size > (1u << 20)) chunk_size = 1u << 20;  // teto do caminho CUDA (como no Python)
+    if (n == 0) {
+        // bloco final fixo vazio: BFINAL=1, BTYPE=01 + EOB (codigo 0, 7 bits)
+        out.assign(2, 0);
+        out[0] = 0x03;
+        out[1] = 0x00;
+        return true;
+    }
+    uint16_t fll[288], fllrev[288], fdl[32], fdlrev[32];
+    build_fixed_tables(fll, fllrev, fdl, fdlrev);
+    std::vector<uint32_t> acc;
+    uint64_t off_bits = 0;
+    size_t nchunks = (n + chunk_size - 1) / chunk_size;
+    for (size_t ci = 0; ci < nchunks; ++ci) {
+        size_t off = ci * chunk_size;
+        size_t len = std::min(chunk_size, n - off);
+        const uint8_t* ch = in + off;
+        bool final = ci + 1 == nchunks;
+        int off_mod8 = (int)(off_bits & 7);
+
+        g_db.starts.resize(len);
+        g_db.lens.resize(len);
+        g_db.dists.resize(len);
+        int64_t n_matches = 0;
+        if (parsing == 0) {
+            int rc = gpurar_lz77_greedy(ch, (uint32_t)len, 3, 258, 32768, 128, 0, 0, 0,
+                                        g_db.starts.data(), g_db.lens.data(),
+                                        g_db.dists.data(), &n_matches);
+            if (rc != 0) {
+                g_erro = "lz77 CUDA falhou (codigo " + std::to_string(rc) + ")";
+                return false;
+            }
+        } else {
+            int m = (int)len - 3 + 1;
+            if (m >= 2) {
+                size_t cap = std::max<size_t>(1024, (size_t)len * 4);
+                bool ok = false;
+                for (int tent = 0; tent < 4; ++tent) {
+                    g_db.off.resize((size_t)m + 1);
+                    g_db.pairs.resize(cap);
+                    int64_t total = 0;
+                    int32_t m_out = 0;
+                    int rc = gpurar_lz77_pareto(ch, (uint32_t)len, 3, 258, 32768, 128, 0,
+                                                g_db.off.data(), g_db.pairs.data(),
+                                                (uint32_t)cap, &total, &m_out);
+                    if (rc == 2) {
+                        if (total > (int64_t)cap) {
+                            cap = (size_t)total;
+                            continue;
+                        }
+                        g_erro = "lz77_pareto CUDA: buffer pequeno";
+                        return false;
+                    }
+                    if (rc != 0) {
+                        g_erro = "lz77_pareto CUDA falhou (codigo " + std::to_string(rc) + ")";
+                        return false;
+                    }
+                    int64_t cnt = 0, bits_est = 0;
+                    int rc2 = gpurar_dp_pareto_cpu(ch, (uint32_t)len, g_db.off.data(), m_out,
+                                                   g_db.pairs.data(), 3, 258, iteracoes, podar,
+                                                   g_db.starts.data(), g_db.lens.data(),
+                                                   g_db.dists.data(), &cnt, &bits_est);
+                    if (rc2 != 0) {
+                        g_erro = "dp_pareto CPU falhou (codigo " + std::to_string(rc2) + ")";
+                        return false;
+                    }
+                    n_matches = cnt;
+                    ok = true;
+                    break;
+                }
+                if (!ok) {
+                    if (g_erro.empty()) g_erro = "parsing otimo CUDA falhou";
+                    return false;
+                }
+            }
+        }
+        if (n_matches < 0 || (uint64_t)n_matches > (uint64_t)len) {
+            g_erro = "matches invalidos";
+            return false;
+        }
+        int32_t counts_ll[286], counts_d[30];
+        int64_t extra_len = 0, extra_dist = 0;
+        int32_t T = 0;
+        int rc = gpurar_tokens_begin(ch, (uint32_t)len, g_db.starts.data(), g_db.lens.data(),
+                                     g_db.dists.data(), (int32_t)n_matches, counts_ll,
+                                     counts_d, &extra_len, &extra_dist, &T);
+        if (rc != 0) {
+            g_erro = "tokens_begin CUDA falhou (codigo " + std::to_string(rc) + ")";
+            return false;
+        }
+        DynGpu dyn;
+        build_dynamic_gpu(counts_ll, counts_d, final, dyn);
+        uint64_t bits_d = dyn.hdr_bits_total +
+            bits_dos_tokens_gpu(counts_ll, counts_d, extra_len, extra_dist, dyn.ll_len, dyn.d_len);
+        uint64_t bits_f = 3 +
+            bits_dos_tokens_gpu(counts_ll, counts_d, extra_len, extra_dist, fll, fdl);
+        uint64_t bits_s = (len <= 0xFFFFFF) ? bits_stored_gpu((uint64_t)len, off_mod8)
+                                            : (1ull << 62);
+        BlockWords blk;
+        if (bits_d <= bits_f && bits_d <= bits_s) {
+            blk = pack_block_gpu(dyn.hdr_vals, dyn.hdr_bits, dyn.ll_len, dyn.ll_rev, dyn.d_len,
+                                 dyn.d_rev, bits_d);
+        } else if (bits_f <= bits_s) {
+            g_db.hdr_vals.assign(1, (int32_t)((final ? 1 : 0) | (1 << 1)));
+            g_db.hdr_bits.assign(1, 3);
+            blk = pack_block_gpu(g_db.hdr_vals, g_db.hdr_bits, fll, fllrev, fdl, fdlrev, bits_f);
+        } else {
+            blk = build_stored_block(ch, len, final, off_mod8);
+        }
+        if (!blk.ok) return false;
+        append_block_words(acc, off_bits, blk.bits, blk.words);
+    }
+    uint64_t nb = (off_bits + 7) / 8;
+    if (nb > (uint64_t)SIZE_MAX) {
+        g_erro = "saida Deflate grande demais";
+        return false;
+    }
+    out.assign((size_t)nb, 0);
+    for (size_t i = 0; i < (size_t)nb; ++i) {
+        uint32_t word = ((size_t)(i >> 2) < acc.size()) ? acc[i >> 2] : 0u;
+        out[i] = (uint8_t)(word >> (8 * (i & 3)));
+    }
+    return true;
+}
+
+bool inflate_gpu_stream(const uint8_t* in, size_t n, uint64_t max_out, std::vector<uint8_t>& out) {
+    if (n > 0xFFFFFFFFull) {
+        g_erro = "stream Deflate grande demais para inflate CUDA";
+        return false;
+    }
+    if (max_out > 0xFFFFFFFFull) max_out = 0xFFFFFFFFull;
+    uint64_t cap = 0;
+    if (max_out > 0) {
+        uint64_t inicial = std::max<uint64_t>((uint64_t)1 << 20, (uint64_t)n * 4);
+        cap = std::min(max_out, inicial);
+    }
+    std::vector<uint8_t> buf((size_t)(cap ? cap : 1), 0);
+    uint32_t coff = 0;
+    uint32_t clen = (uint32_t)n;
+    uint32_t ooff = 0;
+    int32_t written = 0;
+    for (int tent = 0; tent < 40; ++tent) {
+        uint32_t ocap = (uint32_t)cap;
+        int rc = gpurar_inflate_batch(in, &coff, &clen, buf.data(), &ooff, &ocap, &written, 1);
+        if (rc != 0) {
+            g_erro = "inflate CUDA: erro de execucao (CUDA)";
+            return false;
+        }
+        if (written >= 0) {
+            if ((uint64_t)written > cap) {
+                g_erro = "inflate CUDA: escrito maior que a capacidade";
+                return false;
+            }
+            out.assign(buf.begin(), buf.begin() + written);
+            return true;
+        }
+        if (written == -3) {
+            if (cap >= max_out) {
+                g_erro = "saida inflate excede o limite";
+                return false;
+            }
+            uint64_t novo = (cap == 0) ? 1 : cap * 2;
+            if (novo > max_out) novo = max_out;
+            if (novo <= cap) {
+                g_erro = "saida inflate excede o limite";
+                return false;
+            }
+            cap = novo;
+            buf.resize((size_t)cap);
+            continue;
+        }
+        g_erro = "inflate CUDA falhou (codigo " + std::to_string(written) + ")";
+        return false;
+    }
+    g_erro = "inflate CUDA: tentativas demais";
+    return false;
+}
+
+}  // namespace
+
 extern "C" {
+
+GPURAR_EXPORT int gpurar_cuda_deflate_compress_gpu(const uint8_t* in, uint64_t n,
+                                                   uint64_t chunk_size, int32_t parsing,
+                                                   int32_t podar, int32_t iteracoes,
+                                                   int32_t workers, uint8_t** out,
+                                                   uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) {
+            g_erro = "entrada nula";
+            return 1;
+        }
+        g_erro.clear();
+        std::vector<uint8_t> res;
+        if (!deflate_gpu_compress(in, (size_t)n, (size_t)chunk_size, (int)parsing, (int)podar,
+                                  (int)iteracoes, (int)workers, res))
+            return 1;
+        if (!copiar_saida(res, out, out_len)) {
+            g_erro = "falha de memoria";
+            return 1;
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int gpurar_cuda_inflate_gpu(const uint8_t* in, uint64_t n, uint64_t max_out,
+                                          uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) {
+            g_erro = "entrada nula";
+            return 1;
+        }
+        g_erro.clear();
+        std::vector<uint8_t> res;
+        if (!inflate_gpu_stream(in, (size_t)n, max_out, res)) return 1;
+        if (!copiar_saida(res, out, out_len)) {
+            g_erro = "falha de memoria";
+            return 1;
+        }
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
 
 GPURAR_EXPORT int gpurar_cuda_disponivel() {
     int n = 0;

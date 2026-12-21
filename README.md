@@ -42,7 +42,7 @@ native/
   lz77_cpu.cpp       # LZ77 guloso + DP de parsing otimo em CPU (C++/MSVC)
   deflate_pack.cu    # tokens (varredura+histogramas) e bit-packing (CUB+atomicOr)
   gpurar_core.cpp    # núcleo .gpurar alg1/alg2 + Deflate/ZIP em C++ puro (sem Python/torch)
-  gpurar_cuda.cu     # alg1/alg2 acelerado em CUDA nativo (sem torch), fallback CPU
+  gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch), fallback CPU
   cli_rust/          # CLI nativa em Rust (Cargo, sem deps) sobre gpurar_core/CUDA dlls
 tests/
   test_roundtrip.py
@@ -53,6 +53,7 @@ tests/
   test_cli.py
   test_daemon.py
   test_core_nativo.py
+  test_cuda_deflate.py
   test_fuzz_nativo.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
@@ -74,7 +75,7 @@ tools/
   build_lz77_native.ps1  # compila native/lz77_native.cu -> native/lz77_native.dll
   build_lz77_cpu.ps1     # compila native/lz77_cpu.cpp -> native/lz77_cpu.dll (MSVC)
   build_gpurar_core.ps1  # compila native/gpurar_core.cpp -> native/gpurar_core.dll (C++ puro)
-  build_gpurar_cuda.ps1  # compila native/gpurar_cuda.cu -> native/gpurar_cuda.dll (alg2 CUDA sem torch)
+  build_gpurar_cuda.ps1  # compila gpurar_cuda.cu + lz77_native/deflate_pack/inflate_native/lz77_cpu -> gpurar_cuda.dll
   build_cli_rust.ps1     # compila native/cli_rust -> native/gpurar-native.exe (Rust, Windows)
   build_cli_rust.sh      # compila native/cli_rust -> native/gpurar-native (Rust, Unix)
   build_native_unix.sh   # build Linux/macOS: core/CLI Rust/CUDA + kernels .so|dylib
@@ -108,6 +109,7 @@ python tests/test_zip_deflate.py # Deflate/ZIP: zlib valida o encoder; inflate C
 python tests/test_cli.py         # CLI completa (deflate/inflate/zip/unzip/.gpurar/JSON)
 python tests/test_daemon.py      # daemon local JSON-RPC (TCP/stdio, progresso, cancelar)
 python tests/test_core_nativo.py # núcleo C++ puro, CUDA alg2 e CLI nativa Rust (sem torch; pula CUDA sem DLL/GPU)
+python tests/test_cuda_deflate.py # Deflate/ZIP CUDA nativo (guloso/ótimo) + CLI Rust (pula sem DLL/GPU)
 python tests/test_fuzz_nativo.py # fuzz determinístico + hardening (mutações/truncados/zip bombs/limites)
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
@@ -119,9 +121,10 @@ native\gpurar-native.exe compress arquivo.bin -o arquivo.gpurar
 native\gpurar-native.exe decompress arquivo.gpurar -o arquivo.bin --json
 native\gpurar-native.exe compress arquivo.bin -o arquivo.gpurar --motor cuda --json
 native\gpurar-native.exe deflate arquivo.bin -o arquivo.deflate
+native\gpurar-native.exe deflate arquivo.bin -o arquivo.deflate --motor cuda --parsing otimo --podar 3 --iteracoes 3 --json
 native\gpurar-native.exe inflate arquivo.deflate -o arquivo.bin
-native\gpurar-native.exe zip a.txt b.json -o saida.zip
-native\gpurar-native.exe unzip saida.zip -o pasta --json
+native\gpurar-native.exe zip a.txt b.json -o saida.zip --motor cuda --json
+native\gpurar-native.exe unzip saida.zip -o pasta --motor auto --json
 
 # Unix/Linux/macOS: núcleo C++ + CLI Rust + kernels CUDA (se nvcc/CCCL) e
 # binário nativo em native/gpurar-native (carrega .so/.dylib via dlopen)
@@ -350,9 +353,28 @@ padrão (4 GiB teto absoluto), com APIs `*_limit` (`gpurar_decompress_limit`,
 por entrada e total, além de inflar limitado ao `usize` declarado (bomba
 subdeclarada de 4 MiB → ~4 KB abortada em ~9 ms). `--chunk-mib` vai até 16.
 Fase 3 concluída no essencial (CPU + CUDA alg2, Deflate/ZIP, CLI Rust
-multiplataforma, empacotamento e fuzz/hardening); o plano da **Fase 4**
-(4A Deflate/ZIP CUDA nativo na CLI, 4B GUI Tauri/Qt, 4C releases/assinatura,
-4D backlog de CI CUDA/pacotes Unix) está em `docs/evolucao.md`.
+multiplataforma, empacotamento e fuzz/hardening).
+
+**Fase 4A — Deflate/ZIP CUDA nativo na CLI Rust (concluída)**: `gpurar_cuda`
+agora linka também `lz77_native.cu`, `deflate_pack.cu`, `inflate_native.cu` e
+`lz77_cpu.cpp` e exporta `gpurar_cuda_deflate_compress_gpu` (guloso ou ótimo:
+Pareto CUDA + DP CPU, escolha dinâmico/fixo/stored, bit-packing CUDA) e
+`gpurar_cuda_inflate_gpu`/`gpurar_inflate_batch`; o encadeamento no host é
+C++ puro, **sem torch/numpy**, e a saída é **byte-idêntica ao caminho CUDA do
+Python** (validado em `tests/test_cuda_deflate.py`). O núcleo CPU ganhou
+`deflate_compress_ex` com `--parsing otimo` (`lz77_cpu.cpp` junto do core).
+CLI Rust: `--parsing guloso|otimo`, `--podar`, `--iteracoes`, `--workers`,
+`--motor auto|cpu|cuda` para `deflate`/`zip`/`unzip` (e `.gpurar`);
+`inflate` em stream única é sempre CPU (uma thread CUDA decodifica ~5–8 MiB/s
+vs 200–300 MiB/s do CPU; `--motor cuda` no `inflate` é rejeitado) e o `unzip`
+usa inflate CUDA **em lote** quando compensa (≥64 entradas pequenas, média
+≤64 KiB; kernel 6,3 ms para 2048×4 KiB = 8,3× o CPU). Medições (DLL em
+processo, 8 MiB guloso): GPU 119–136 MiB/s vs CPU 9,5–63 MiB/s (1,9–14,3×);
+ótimo 4 MiB: GPU 9,7–16,8 MiB/s vs CPU 1,4–2,2 MiB/s (4,6–9,4×, razões
+5,724/9,991/8,790/3,603); CLI em processo novo a 32 MiB: GPU 53–72 MiB/s
+(447–606 ms) vs CPU 7,4–36,7 MiB/s (1,6–9,4×). `auto` usa CUDA em
+`deflate`/`zip` ≥ 16 MiB e `unzip` em lote ≥ 8 MiB. Plano restante da Fase 4
+(4B GUI Tauri/Qt, 4C releases/assinatura, 4D backlog) em `docs/evolucao.md`.
 
 ## Etapas implementadas
 

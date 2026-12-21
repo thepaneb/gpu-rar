@@ -52,6 +52,14 @@ bool decode_payload_gpu(const uint8_t* p, size_t len, int alg, std::vector<uint8
 }  // namespace gpurar_gpu
 #endif
 
+// Parsing ótimo de CPU (lz77_cpu.cpp, linkado junto no core e no CUDA DLL).
+extern "C" int gpurar_lz77_opt_cpu(const uint8_t* in, uint32_t n, int32_t min_len,
+                                    int32_t max_len, int32_t janela, int32_t cadeia,
+                                    int32_t too_far, int32_t iteracoes, int32_t podar,
+                                    int32_t* out_starts, int32_t* out_lens,
+                                    int32_t* out_dists, int64_t* out_count,
+                                    int64_t* out_bits);
+
 namespace {
 
 // ---------------------------------------------------------------------------
@@ -1179,8 +1187,49 @@ int deflate_decode_sym(BitReader& br, const HuffTable& t) {
     return s;
 }
 
-std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t chunk_size) {
+std::vector<DTok> lz77_tokens_opt(const uint8_t* data, size_t n, int podar, int iteracoes) {
+    // Parsing ótimo: Pareto em CPU + DP com custos de Huffman (lz77_cpu.cpp).
+    static thread_local std::vector<int32_t> bs, bl, bd;
+    if (bs.size() < n) {
+        bs.resize(n);
+        bl.resize(n);
+        bd.resize(n);
+    }
+    int64_t cnt = 0, bits_est = 0;
+    int rc = gpurar_lz77_opt_cpu(data, (uint32_t)n, 3, 258, 32768, 128, 0, iteracoes, podar,
+                                 bs.data(), bl.data(), bd.data(), &cnt, &bits_est);
+    if (rc != 0) throw std::runtime_error("parsing otimo de CPU falhou");
+    if (cnt < 0 || (uint64_t)cnt > (uint64_t)n) throw std::runtime_error("parsing otimo invalido");
+    std::vector<DTok> toks;
+    toks.reserve(n / 2 + 16);
+    size_t mi = 0, pos = 0;
+    while (pos < n) {
+        if (mi < (size_t)cnt && (size_t)bs[mi] == pos) {
+            int L = bl[mi], D = bd[mi];
+            if (L < 3 || L > 258 || D < 1 || D > 32768 || (size_t)mi >= (size_t)cnt)
+                throw std::runtime_error("parsing otimo invalido (match)");
+            toks.push_back({(uint16_t)L, (uint16_t)D, 0});
+            pos += (size_t)L;
+            ++mi;
+        } else {
+            if (mi < (size_t)cnt && (size_t)bs[mi] < pos)
+                throw std::runtime_error("parsing otimo invalido (sobreposicao)");
+            toks.push_back({0, 0, data[pos]});
+            ++pos;
+        }
+    }
+    if (mi != (size_t)cnt) throw std::runtime_error("parsing otimo invalido (sobras)");
+    return toks;
+}
+
+std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t chunk_size,
+                                          int parsing = 0, int podar = 3, int iteracoes = 3) {
+    if (parsing != 0 && parsing != 1) throw std::runtime_error("parsing invalido (0=guloso, 1=otimo)");
+    if (podar < 0) throw std::runtime_error("podar invalido");
+    if (iteracoes < 1) throw std::runtime_error("iteracoes invalido");
     if (chunk_size == 0) chunk_size = 1 << 20;
+    if ((uint64_t)chunk_size > GPURAR_MAX_CHUNK)
+        throw std::runtime_error("chunk_size invalido (maximo 16 MiB no nucleo nativo)");
     BitWriter w;
     std::vector<int> fll_l, fdl_l;
     std::vector<uint32_t> fll_c, fdl_c;
@@ -1198,7 +1247,9 @@ std::vector<uint8_t> deflate_compress_cpp(const uint8_t* in, size_t n, size_t ch
         size_t off = ci * chunk_size;
         size_t clen = std::min(chunk_size, n - off);
         bool final = ci + 1 == nchunks;
-        std::vector<DTok> toks = lz77_tokens_greedy(in + off, clen, 128);
+        std::vector<DTok> toks = (parsing == 1)
+            ? lz77_tokens_opt(in + off, clen, podar, iteracoes)
+            : lz77_tokens_greedy(in + off, clen, 128);
         DynHeader dh = build_dyn_header(toks);
         uint64_t dyn_cost = 3 + dh.bits + deflate_tokens_bits(toks, dh.len_ll, dh.len_d);
         uint64_t fix_cost = 3 + deflate_tokens_bits(toks, fll_l, fdl_l);
@@ -1420,6 +1471,32 @@ GPURAR_EXPORT int GPURAR_API(deflate_decompress)(const uint8_t* in, uint64_t n,
         if (n > 0 && !in) throw std::runtime_error("entrada nula");
         std::vector<uint8_t> res =
             deflate_decompress_cpp(in, (size_t)n, GPURAR_MAX_SAIDA_PADRAO);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+// Compressao Deflate com opcoes: parsing 0=guloso / 1=otimo (DP de CPU),
+// podar>=0, iteracoes>=1; workers aceito por paridade com a CLI Python
+// (o nucleo CPU processa chunks sequencialmente).
+GPURAR_EXPORT int GPURAR_API(deflate_compress_ex)(const uint8_t* in, uint64_t n,
+                                                  uint64_t chunk_size, int32_t parsing,
+                                                  int32_t podar, int32_t iteracoes,
+                                                  int32_t workers, uint8_t** out,
+                                                  uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (workers < 0) throw std::runtime_error("workers invalido");
+        std::vector<uint8_t> res = deflate_compress_cpp(
+            in, (size_t)n, (size_t)chunk_size, (int)parsing, (int)podar, (int)iteracoes);
         if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
         return 0;
     } catch (const std::exception& e) {
