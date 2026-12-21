@@ -31,11 +31,38 @@ _OPERACOES = [
     ("unzip", "Extrair ZIP"),
     ("tar", "Criar TAR"),
     ("untar", "Extrair TAR"),
+    ("codec_compress", "Comprimir (codec)"),
+    ("codec_decompress", "Descomprimir (codec)"),
+    ("container_compress", "Comprimir (contêiner)"),
+    ("container_decompress", "Descomprimir (contêiner)"),
 ]
 _ROTULO = dict(_OPERACOES)
+_BASE_OP = {
+    "codec_compress": ("codec", "compress"),
+    "codec_decompress": ("codec", "decompress"),
+    "container_compress": ("container", "compress"),
+    "container_decompress": ("container", "decompress"),
+}
+_EXT_CONTAINER = {
+    "gzip": "gz", "bzip2": "bz2", "xz": "xz", "lzma": "lzma", "zstd": "zst",
+    "brotli": "br", "lz4": "lz4", "lzfse": "lzfse", "z": "Z", "zpaq": "zpaq",
+    "lzh": "lzh", "tar": "tar",
+}
+_CONTAINER_EXTS = tuple("." + e.lower() for e in set(_EXT_CONTAINER.values()) if e != "tar")
+_ALGORITMOS_FALLBACK = (
+    "stored", "alg1", "alg2", "lz4", "snappy", "lzf", "fastlz", "lzav", "lzjb",
+    "lzfx", "lizard", "lzo", "rle", "lzss", "lzw", "lzrw", "lzp", "zstd",
+    "brotli", "lzma", "lzma2", "bzip2", "ppmd", "zpaq", "lzfse", "lzvn",
+    "lzham", "density", "lzh", "huffman", "deflate",
+)
+_CONTAINERS_FALLBACK = (
+    "gzip", "bzip2", "xz", "lzma", "zstd", "brotli", "lz4", "lzfse", "z",
+    "zpaq", "lzh",
+)
 
 
-def _saida_sugerida(comando: str, entrada: str) -> str:
+def _saida_sugerida(comando: str, entrada: str, formato: str = "auto",
+                    frame: bool = False) -> str:
     p = Path(entrada)
     if comando == "compress":
         return str(p.with_name(p.name + ".gpurar"))
@@ -50,13 +77,33 @@ def _saida_sugerida(comando: str, entrada: str) -> str:
     if comando == "unzip":
         return str(p.with_name(p.stem or (p.name + "_extraido")))
     if comando == "tar":
-        return str(p.with_name(p.name + ".tar"))
+        fmt = str(formato or "auto").lower()
+        ext = ".tar" if fmt in ("auto", "", "tar") else ".tar." + _EXT_CONTAINER.get(fmt, "bin")
+        return str(p.with_name(p.name + ext))
     if comando == "untar":
         try:
             from .tarmod import pasta_untar_padrao
             return str(p.with_name(str(pasta_untar_padrao(entrada))))
         except Exception:
             return str(p.with_name(p.stem or (p.name + "_extraido")))
+    if comando == "codec_compress":
+        return str(p.with_name(p.name + (".frame" if frame else ".codec")))
+    if comando == "codec_decompress":
+        for suf in (".frame", ".codec"):
+            if p.name.lower().endswith(suf):
+                return str(p.with_name(p.name[:-len(suf)]))
+        return str(p.with_name(p.name + ".out"))
+    if comando == "container_compress":
+        fmt = str(formato or "auto").lower()
+        if fmt in ("auto", ""):
+            fmt = "zstd"
+        return str(p.with_name(p.name + "." + _EXT_CONTAINER.get(fmt, "bin")))
+    if comando == "container_decompress":
+        low = p.name.lower()
+        for ext in sorted(_CONTAINER_EXTS, key=len, reverse=True):
+            if low.endswith(ext):
+                return str(p.with_name(p.name[:-len(ext)]))
+        return str(p.with_name(p.name + ".out"))
     return str(p.with_name(p.name + ".out"))
 
 
@@ -92,6 +139,8 @@ class App:
         self.algoritmo = tk.StringVar(value="2")
         self.nivel = tk.StringVar(value="0")
         self.filtro = tk.StringVar(value="none")
+        self.formato = tk.StringVar(value="auto")
+        self.frame = tk.BooleanVar(value=False)
         self.limite = tk.StringVar(value="1024")
         self.streams = tk.IntVar(value=1)
         self.parsing = tk.StringVar(value="guloso")
@@ -156,7 +205,7 @@ class App:
         ttk.Label(opt, text="Streams:").grid(row=0, column=12, sticky="w")
         ttk.Spinbox(opt, from_=1, to=8, textvariable=self.streams, width=4).grid(row=0, column=13, padx=(4, 0))
 
-        opt2 = ttk.LabelFrame(frm, text="Codec / perfil (.gpurar) e limites", padding=6)
+        opt2 = ttk.LabelFrame(frm, text="Codec / perfil (.gpurar), contêiner/TAR e limites", padding=6)
         opt2.grid(row=3, column=0, sticky="ew", pady=(0, 6))
         ttk.Label(opt2, text="Perfil:").grid(row=0, column=0, sticky="w")
         cb_perfil = ttk.Combobox(opt2, textvariable=self.perfil, state="readonly", width=12,
@@ -164,12 +213,20 @@ class App:
         cb_perfil.grid(row=0, column=1, padx=(4, 10))
         cb_perfil.bind("<<ComboboxSelected>>", lambda _e: self._aplicar_perfil())
         ttk.Label(opt2, text="Algoritmo:").grid(row=0, column=2, sticky="w")
+        try:
+            from . import codecs as _cs
+            algos_disp = [c["nome"] for c in _cs.listar_codecs()]
+            conts_disp = [c["nome"] for c in _cs.listar_containers()]
+        except Exception:
+            algos_disp = list(_ALGORITMOS_FALLBACK)
+            conts_disp = list(_CONTAINERS_FALLBACK)
+        alg_vals = []
+        for a in ("2", "1") + tuple(algos_disp):
+            if a and a not in alg_vals:
+                alg_vals.append(a)
+        fmt_vals = ["auto", "tar"] + [c for c in conts_disp if c != "tar"]
         ttk.Combobox(opt2, textvariable=self.algoritmo, width=10,
-                     values=("2", "1", "rle", "lzss", "lzw", "lzrw", "lzp", "huffman",
-                             "deflate", "lz4", "snappy", "lzf", "fastlz", "lzav", "lzjb",
-                             "lzfx", "lizard", "zstd", "lzfse", "lzvn", "lzham", "density",
-                             "brotli", "lzma", "lzma2", "bzip2", "ppmd", "zpaq", "lzh")
-                     ).grid(row=0, column=3, padx=(4, 10))
+                     values=tuple(alg_vals)).grid(row=0, column=3, padx=(4, 10))
         ttk.Label(opt2, text="Nível:").grid(row=0, column=4, sticky="w")
         ttk.Entry(opt2, textvariable=self.nivel, width=4).grid(row=0, column=5, padx=(4, 10))
         ttk.Label(opt2, text="Filtro:").grid(row=0, column=6, sticky="w")
@@ -177,6 +234,13 @@ class App:
                      values=("none", "delta", "bcj", "shuffle")).grid(row=0, column=7, padx=(4, 10))
         ttk.Label(opt2, text="Limite MiB:").grid(row=0, column=8, sticky="w")
         ttk.Entry(opt2, textvariable=self.limite, width=6).grid(row=0, column=9, padx=(4, 0))
+        ttk.Label(opt2, text="Formato contêiner/TAR:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        ttk.Combobox(opt2, textvariable=self.formato, state="readonly", width=10,
+                     values=tuple(fmt_vals)).grid(row=1, column=1, padx=(4, 10), pady=(6, 0), sticky="w")
+        ttk.Checkbutton(opt2, text="Frame LZ4/Snappy (codec)", variable=self.frame).grid(
+            row=1, column=2, columnspan=4, padx=(4, 10), pady=(6, 0), sticky="w")
+        ttk.Label(opt2, text="Operações codec/contêiner usam algoritmo/nível/filtro/motor acima",
+                  foreground="#666").grid(row=1, column=6, columnspan=4, sticky="w", pady=(6, 0))
 
         colunas = ("op", "entrada", "saida", "status", "razao", "tempo")
         qf = ttk.Frame(frm)
@@ -247,7 +311,8 @@ class App:
     def _adicionar(self) -> None:
         if self._executando:
             return
-        comando = self._comando_atual()
+        operacao = self._comando_atual()
+        comando, _acao = _BASE_OP.get(operacao, (operacao, None))
         if comando == "unzip":
             ft = [("ZIP", "*.zip"), ("Todos", "*.*")]
         elif comando == "untar":
@@ -257,26 +322,37 @@ class App:
             ft = [("Deflate", "*.deflate *.z *.raw"), ("Todos", "*.*")]
         elif comando == "decompress":
             ft = [("gpu-rar", "*.gpurar"), ("Todos", "*.*")]
+        elif comando == "container_decompress":
+            padroes = " ".join("*" + e for e in _CONTAINER_EXTS)
+            ft = [("Contêineres", padroes), ("Todos", "*.*")]
         else:
             ft = [("Todos", "*.*")]
         caminhos = self.filedialog.askopenfilenames(title="Escolher arquivo(s)", filetypes=ft)
         if not caminhos:
             return
+        fmt = self.formato.get().strip() or "auto"
+        frame = bool(self.frame.get())
         if comando in ("zip", "tar"):
-            ext = ".zip" if comando == "zip" else ".tar"
-            rotulo = "ZIP" if comando == "zip" else "TAR"
+            if comando == "zip":
+                ext = ".zip"
+                rotulo = "ZIP"
+            else:
+                fmt_l = fmt.lower()
+                ext = ".tar" if fmt_l in ("auto", "", "tar") else ".tar." + _EXT_CONTAINER.get(fmt_l, "bin")
+                rotulo = "TAR"
             saida = self.filedialog.asksaveasfilename(
                 title=f"Salvar {rotulo}", defaultextension=ext,
                 initialfile=Path(caminhos[0]).name + ext,
                 filetypes=[(rotulo, "*" + ext), ("Todos", "*.*")])
             if not saida:
                 return
-            self._add_job(comando, entrada=list(caminhos), saida=saida)
+            self._add_job(operacao, entrada=list(caminhos), saida=saida)
             return
         for c in caminhos:
-            self._add_job(comando, entrada=c, saida=_saida_sugerida(comando, c))
+            self._add_job(operacao, entrada=c,
+                          saida=_saida_sugerida(operacao, c, fmt, frame))
 
-    def _add_job(self, comando: str, entrada, saida: str) -> None:
+    def _add_job(self, operacao: str, entrada, saida: str) -> None:
         self._seq += 1
         iid = f"j{self._seq}"
         if isinstance(entrada, (list, tuple)):
@@ -286,7 +362,11 @@ class App:
         else:
             desc = str(entrada)
             params = {"entrada": str(entrada), "saida": str(saida)}
-        job = {"iid": iid, "comando": comando, "entrada": entrada, "saida": str(saida),
+        comando, acao = _BASE_OP.get(operacao, (operacao, None))
+        if acao:
+            params["acao"] = acao
+        job = {"iid": iid, "op": operacao, "comando": comando, "acao": acao,
+               "entrada": entrada, "saida": str(saida),
                "descricao": desc, "params": params, "status": "Na fila",
                "razao": "—", "tempo": "—", "resultado": None}
         self.jobs.append(job)
@@ -294,7 +374,8 @@ class App:
         self.tree.insert("", "end", iid=iid, values=self._valores(job))
 
     def _valores(self, job: dict) -> tuple:
-        return (_ROTULO.get(job["comando"], job["comando"]), job["descricao"],
+        rot = _ROTULO.get(job.get("op", job["comando"]), job["comando"])
+        return (rot, job["descricao"],
                 job["saida"], job["status"], job["razao"], job["tempo"])
 
     def _atualizar(self, job: dict) -> None:
@@ -369,6 +450,8 @@ class App:
                 "algoritmo": self.algoritmo.get().strip() or "2",
                 "nivel": int(str(self.nivel.get()).strip() or "0"),
                 "filtro": self.filtro.get() or "none",
+                "formato": self.formato.get().strip() or "auto",
+                "frame": bool(self.frame.get()),
                 "limite_mib": float(str(self.limite.get()).strip() or "1024"),
             }
         except ValueError as e:
@@ -383,8 +466,12 @@ class App:
     def _params_job(job: dict, opcoes: dict) -> dict:
         p = dict(job["params"])
         c = job["comando"]
+        op = job.get("op", c)
+        fmt = opcoes.get("formato", "auto")
+        frame = bool(opcoes.get("frame", False))
+        dev = opcoes.get("device", "auto")
         if c in ("compress", "decompress"):
-            p["device"] = opcoes["device"]
+            p["device"] = dev
             p["streams"] = opcoes["streams"]
         if c == "compress":
             p["algoritmo"] = opcoes["algoritmo"]
@@ -392,10 +479,32 @@ class App:
             p["filtro"] = opcoes["filtro"]
             if opcoes.get("perfil") and opcoes["perfil"] != "personalizado":
                 p["perfil"] = opcoes["perfil"]
+        if op == "codec_compress":
+            p["algoritmo"] = opcoes["algoritmo"]
+            p["nivel"] = opcoes["nivel"]
+            p["filtro"] = opcoes["filtro"]
+            p["frame"] = frame
+            p["device"] = dev
+        if op == "codec_decompress":
+            p["algoritmo"] = opcoes["algoritmo"]
+            p["frame"] = frame
+            p["limite_mib"] = opcoes["limite_mib"]
+            p["device"] = dev
+        if op == "container_compress":
+            p["formato"] = fmt
+            p["nivel"] = opcoes["nivel"]
+            p["device"] = dev
+        if op == "container_decompress":
+            p["formato"] = fmt
+            p["limite_mib"] = opcoes["limite_mib"]
+            p["device"] = dev
         if c in ("decompress", "unzip", "untar", "inflate"):
             p["limite_mib"] = opcoes["limite_mib"]
         if c == "tar":
             p["nivel"] = opcoes["nivel"]
+            p["formato"] = fmt
+        if c == "untar":
+            p["formato"] = fmt
         if c in ("compress", "deflate", "zip"):
             p["chunk_mib"] = opcoes["chunk_mib"]
         if c in ("deflate", "zip"):
@@ -404,7 +513,7 @@ class App:
             p["iteracoes"] = opcoes["iteracoes"]
             p["workers"] = opcoes["workers"]
         if c in ("deflate", "zip", "compress", "unzip"):
-            p["device"] = opcoes["device"]
+            p["device"] = dev
         return p
 
     # ------------------------------------------------------------- execução
@@ -501,6 +610,16 @@ class App:
             return (f"{res.get('entrada')} -> {res.get('saida')}/: {res.get('n_arquivos')} arquivo(s), "
                     f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "
                     f"({res.get('tempo_ms', 0):.0f} ms, {res.get('device')})")
+        if comando == "codec":
+            return (f"{res.get('entrada')} -> {res.get('saida')}: codec {res.get('codec')} "
+                    f"({res.get('formato')}, nível {res.get('nivel', 0)}, filtro {res.get('filtro', 'none')}), "
+                    f"{res.get('razao', 0):.2f}x, {res.get('mib_s', 0):.1f} MiB/s, "
+                    f"{res.get('tempo_ms', 0):.0f} ms, {res.get('device', 'cpu')}")
+        if comando == "container":
+            return (f"{res.get('entrada')} -> {res.get('saida')}: contêiner {res.get('formato')} "
+                    f"nível {res.get('nivel', 0)}, {res.get('razao', 0):.2f}x, "
+                    f"{res.get('mib_s', 0):.1f} MiB/s, {res.get('tempo_ms', 0):.0f} ms, "
+                    f"{res.get('device', 'cpu')}")
         if comando in ("tar", "untar"):
             return (f"{comando} ({res.get('formato')}): {res.get('n_arquivos')} arquivo(s), "
                     f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "

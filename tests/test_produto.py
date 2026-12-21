@@ -331,7 +331,7 @@ def main() -> int:
               "CLI inflate --limite-mib 1 rejeita expansão")
 
         print("[CLI Python: codec, container, zip/unzip e métodos ZIP extras]")
-        # codec payload + filtro + frame
+        # codec payload + filtro + frame (com --device/--motor)
         ent_peq = d / "peq.bin"
         ent_peq.write_bytes(pequeno)
         for alg, filtro, frame in (("lzh", "shuffle", False), ("lzma2", "delta", False),
@@ -339,15 +339,35 @@ def main() -> int:
             p = d / f"c_{alg}.bin"
             o = d / f"c_{alg}.out"
             rc, j1, _ = rodar_json(["codec", "compress", str(ent_peq), "-o", str(p),
-                                    "--algoritmo", alg, "--filtro", filtro] +
+                                    "--algoritmo", alg, "--filtro", filtro,
+                                    "--device", "cpu"] +
                                    (["--frame"] if frame else []))
-            args = ["codec", "decompress", str(p), "-o", str(o), "--algoritmo", alg] + \
+            args = ["codec", "decompress", str(p), "-o", str(o), "--algoritmo", alg,
+                    "--device", "cpu"] + \
                    (["--frame"] if frame else [])
             rc2, j2, _ = rodar_json(args)
             checa(rc == 0 and rc2 == 0 and j1.get("ok") is True and j2.get("ok") is True and
                   j1.get("formato") == ("frame" if frame else "payload") and
+                  j1.get("device") == "cpu" and j1.get("motor") == "nativo_cpu" and
+                  j2.get("device") == "cpu" and
                   o.read_bytes() == pequeno,
-                  f"CLI codec {alg} {'frame' if frame else 'payload/filtro '+filtro} roundtrip")
+                  f"CLI codec {alg} {'frame' if frame else 'payload/filtro '+filtro} roundtrip + device cpu")
+        if disp_cuda:
+            p = d / "c_cuda.bin"
+            o = d / "c_cuda.out"
+            rc, j1, _ = rodar_json(["codec", "compress", str(ent_peq), "-o", str(p),
+                                    "--algoritmo", "zstd", "--nivel", "3",
+                                    "--device", "cuda"])
+            rc2, j2, _ = rodar_json(["codec", "decompress", str(p), "-o", str(o),
+                                     "--algoritmo", "zstd", "--motor", "cuda"])
+            checa(rc == 0 and rc2 == 0 and j1.get("device") == "cuda" and
+                  j1.get("motor") == "nativo_cuda" and j2.get("device") == "cuda" and
+                  o.read_bytes() == pequeno,
+                  "CLI codec --device/--motor cuda (wrapper CUDA) roundtrip")
+        rc, j, _ = rodar_json(["codec", "compress", str(ent_peq), "-o", str(d / "x"),
+                               "--algoritmo", "lz4", "--device", "invalido"])
+        checa(rc != 0 and j.get("ok") is False and "device" in j.get("erro", "").lower(),
+              "CLI codec --device inválido rejeitado")
         rc, j, _ = rodar_json(["codec", "decompress", str(d / "c_lzh.bin"),
                                "-o", str(d / "x"), "--algoritmo", "lzh",
                                "--limite-mib", "0.0001"])
@@ -364,13 +384,14 @@ def main() -> int:
             arq = d / f"cont_{nome}.{ext}"
             out = d / f"cont_{nome}.out"
             rc, j1, _ = rodar_json(["container", "compress", str(ent_peq), "-o", str(arq),
-                                    "--formato", nome])
+                                    "--formato", nome, "--device", "cpu"])
             rc2, j2, _ = rodar_json(["container", "decompress", str(arq), "-o", str(out),
-                                     "--formato", "auto"])
+                                     "--formato", "auto", "--device", "cpu"])
             checa(rc == 0 and rc2 == 0 and j1.get("ok") is True and j2.get("ok") is True and
                   j1.get("formato") == nome and j2.get("formato") == nome and
+                  j1.get("device") == "cpu" and j2.get("device") == "cpu" and
                   out.read_bytes() == pequeno,
-                  f"CLI container {nome}: compress/decompress + JSON")
+                  f"CLI container {nome}: compress/decompress + JSON + device cpu")
         rc, j, _ = rodar_json(["container", "compress", str(ent_peq),
                                "-o", str(d / "auto.foo"), "--formato", "auto"])
         checa(rc != 0 and j.get("ok") is False and "formato" in j.get("erro", "").lower(),
@@ -468,6 +489,65 @@ def main() -> int:
                                 "codec": "zstd", "nivel": 3, "filtro": "delta"})
     checa("codec zstd" in linha and ("nível 3" in linha or "nivel 3" in linha.lower()) and "delta" in linha,
           "GUI _linha_log reporta codec/nível/filtro")
+    # Novas operações da GUI Tk: codec payload/frame e contêiner standalone
+    opcoes_fmt = dict(opcoes_fake, formato="zstd", frame=True)
+    for op, base, acao in (("codec_compress", "codec", "compress"),
+                           ("codec_decompress", "codec", "decompress"),
+                           ("container_compress", "container", "compress"),
+                           ("container_decompress", "container", "decompress")):
+        pj = {"op": op, "comando": base, "acao": acao,
+              "params": {"entrada": "in", "saida": "out", "acao": acao}}
+        r = gui.App._params_job(pj, opcoes_fmt)
+        if op == "codec_compress":
+            ok = (r.get("acao") == "compress" and r.get("algoritmo") == "20" and
+                  r.get("nivel") == 9 and r.get("filtro") == "delta" and
+                  r.get("frame") is True and r.get("device") == "cpu")
+        elif op == "codec_decompress":
+            ok = (r.get("acao") == "decompress" and r.get("algoritmo") == "20" and
+                  r.get("frame") is True and r.get("limite_mib") == 256 and
+                  r.get("device") == "cpu")
+        elif op == "container_compress":
+            ok = (r.get("acao") == "compress" and r.get("formato") == "zstd" and
+                  r.get("nivel") == 9 and r.get("device") == "cpu")
+        else:
+            ok = (r.get("acao") == "decompress" and r.get("formato") == "zstd" and
+                  r.get("limite_mib") == 256 and r.get("device") == "cpu")
+        checa(ok, f"GUI _params_job {op} propaga ação/formato/algoritmo/frame/limite/device")
+    p_tar = gui.App._params_job({"op": "tar", "comando": "tar",
+                                 "params": {"entradas": ["in"], "saida": "out.tar.zst"}},
+                                opcoes_fmt)
+    p_untar = gui.App._params_job({"op": "untar", "comando": "untar",
+                                   "params": {"entrada": "out.tar.zst", "saida": "dir"}},
+                                  opcoes_fmt)
+    checa(p_tar.get("formato") == "zstd" and p_tar.get("nivel") == 9 and
+          p_untar.get("formato") == "zstd" and p_untar.get("limite_mib") == 256,
+          "GUI _params_job tar/untar propaga formato/nível/limite")
+    saidas_ok = (
+        gui._saida_sugerida("codec_compress", r"C:\dado\a.bin").endswith("a.bin.codec") and
+        gui._saida_sugerida("codec_compress", r"C:\dado\a.bin", frame=True).endswith("a.bin.frame") and
+        gui._saida_sugerida("codec_decompress", r"C:\dado\a.bin.frame").endswith("a.bin") and
+        gui._saida_sugerida("container_compress", r"C:\dado\a.bin", "zstd").endswith("a.bin.zst") and
+        gui._saida_sugerida("container_decompress", r"C:\dado\a.bin.zst").endswith("a.bin") and
+        gui._saida_sugerida("tar", r"C:\dado\a.bin", "zstd").endswith("a.bin.tar.zst")
+    )
+    checa(saidas_ok, "GUI _saida_sugerida codec/contêiner/tar extensões")
+    lc = gui.App._linha_log({"comando": "codec"},
+                            {"comando": "codec", "entrada": "in", "saida": "p.bin",
+                             "codec": "zstd", "formato": "frame", "nivel": 3,
+                             "filtro": "none", "razao": 2.0, "mib_s": 10.0,
+                             "tempo_ms": 1.0, "device": "cpu"})
+    lcont = gui.App._linha_log({"comando": "container"},
+                               {"comando": "container", "entrada": "in", "saida": "a.zst",
+                                "formato": "zstd", "nivel": 3, "razao": 2.0,
+                                "mib_s": 10.0, "tempo_ms": 1.0, "device": "cpu"})
+    checa("codec zstd" in lc and "frame" in lc and
+          "contêiner zstd" in lcont, "GUI _linha_log codec/contêiner")
+    ops_ui = {c for c, _r in gui._OPERACOES}
+    checa({"codec_compress", "codec_decompress", "container_compress",
+           "container_decompress"} <= ops_ui and
+          gui._BASE_OP["codec_compress"] == ("codec", "compress") and
+          gui._BASE_OP["container_decompress"] == ("container", "decompress"),
+          "GUI catálogo de operações inclui codec/contêiner")
 
     print("[daemon: codecs/codec/container/perfis e cancelamento nativo]")
     from gpurar import daemon_client as dc

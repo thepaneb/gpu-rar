@@ -215,13 +215,21 @@ def op_decompress(entrada, saida=None, device: str = "auto", streams: int = 1,
     }
 
 
+def _usar_cuda_device(device: str) -> bool:
+    dev = str(device or "auto").strip().lower()
+    if dev not in ("auto", "cpu", "cuda"):
+        raise ValueError("device deve ser auto, cpu ou cuda")
+    return dev == "cuda"
+
+
 def op_codec(acao: str, entrada, saida=None, algoritmo="2", nivel: int = 0,
              filtro="none", frame: bool = False, limite_mib: float = 1024.0,
-             progresso=None) -> dict:
+             device: str = "auto", progresso=None) -> dict:
     from . import codecs
     acao = str(acao).lower()
     if acao not in ("compress", "decompress"):
         raise ValueError("ação deve ser compress ou decompress")
+    usar_cuda = _usar_cuda_device(device)
     entrada = Path(entrada)
     dados = entrada.read_bytes()
     cid = codecs.resolver_algoritmo(algoritmo)
@@ -232,18 +240,21 @@ def op_codec(acao: str, entrada, saida=None, algoritmo="2", nivel: int = 0,
     t0 = time.perf_counter()
     if eh_compress:
         if frame:
-            out = codecs.comprimir_frame(cid, dados, int(nivel), progresso=progresso)
+            out = codecs.comprimir_frame(cid, dados, int(nivel), progresso=progresso,
+                                         usar_cuda=usar_cuda)
         else:
             out = codecs.comprimir_payload(cid, dados, int(nivel), filtro_i,
-                                           progresso=progresso)
+                                           progresso=progresso, usar_cuda=usar_cuda)
     else:
         limite_bytes = int(float(limite_mib) * (1 << 20))
         if limite_bytes <= 0:
             raise ValueError("limite-mib deve ser >= 1")
         if frame:
-            out = codecs.descomprimir_frame(cid, dados, limite_bytes, progresso=progresso)
+            out = codecs.descomprimir_frame(cid, dados, limite_bytes, progresso=progresso,
+                                            usar_cuda=usar_cuda)
         else:
-            out = codecs.descomprimir_payload(cid, dados, limite_bytes, progresso=progresso)
+            out = codecs.descomprimir_payload(cid, dados, limite_bytes, progresso=progresso,
+                                              usar_cuda=usar_cuda)
     dt = time.perf_counter() - t0
     saida = Path(saida) if saida else Path(str(entrada) + (".codec" if eh_compress else ".out"))
     saida.write_bytes(out)
@@ -264,17 +275,20 @@ def op_codec(acao: str, entrada, saida=None, algoritmo="2", nivel: int = 0,
         "razao": round(razao, 4), "tempo_ms": round(dt * 1e3, 2),
         "mib_s": round(mib_s, 2), "codec": info["nome"], "algoritmo": cid,
         "nivel": int(nivel), "filtro": codecs.nome_filtro(filtro_i),
-        "frame": bool(frame), "device": "nativo_cpu",
+        "frame": bool(frame), "device": "cuda" if usar_cuda else "cpu",
+        "motor": "nativo_cuda" if usar_cuda else "nativo_cpu",
         "limite_mib": limite_mib if not eh_compress else None,
     }
 
 
 def op_container(acao: str, entrada, saida=None, formato: str = "auto",
-                 nivel: int = 0, limite_mib: float = 1024.0, progresso=None) -> dict:
+                 nivel: int = 0, limite_mib: float = 1024.0,
+                 device: str = "auto", progresso=None) -> dict:
     from . import codecs
     acao = str(acao).lower()
     if acao not in ("compress", "decompress"):
         raise ValueError("ação deve ser compress ou decompress")
+    usar_cuda = _usar_cuda_device(device)
     entrada_p = Path(entrada)
     dados = entrada_p.read_bytes()
     eh_compress = acao == "compress"
@@ -300,7 +314,8 @@ def op_container(acao: str, entrada, saida=None, formato: str = "auto",
         if progresso is not None:
             progresso(0, len(dados))
         t0 = time.perf_counter()
-        out = codecs.container_comprimir(cid, dados, int(nivel), progresso=progresso)
+        out = codecs.container_comprimir(cid, dados, int(nivel), progresso=progresso,
+                                         usar_cuda=usar_cuda)
         dt = time.perf_counter() - t0
         out_path.write_bytes(out)
         razao = len(dados) / len(out) if out else 0.0
@@ -339,7 +354,7 @@ def op_container(acao: str, entrada, saida=None, formato: str = "auto",
             progresso(0, 0)
         t0 = time.perf_counter()
         out = codecs.container_descomprimir(cid, dados, max_out=limite_bytes,
-                                            progresso=progresso)
+                                            progresso=progresso, usar_cuda=usar_cuda)
         dt = time.perf_counter() - t0
         out_path.write_bytes(out)
         razao = len(out) / len(dados) if dados else 0.0
@@ -350,7 +365,9 @@ def op_container(acao: str, entrada, saida=None, formato: str = "auto",
         "entrada_bytes": len(dados), "saida_bytes": len(out),
         "razao": round(razao, 4), "tempo_ms": round(dt * 1e3, 2),
         "mib_s": round(mib_s, 2), "nivel": int(nivel),
-        "motor": "nativo_cpu", "device": "cpu",
+        "motor": "nativo_cuda" if usar_cuda else "nativo_cpu",
+        "device": "cuda" if usar_cuda else "cpu",
+        "limite_mib": None if eh_compress else limite_mib,
     }
 
 

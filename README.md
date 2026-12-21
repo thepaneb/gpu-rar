@@ -914,6 +914,18 @@ filtros): 32 KiB 429->462 MiB/s (+8%), 64 KiB 392->412 (+5%), **1 MiB
 263->423, snappy shuffle 237->444, lzf shuffle 191->409, lzfx shuffle
 186->392, lzvn none 257->411. **18 suites verdes**.
 
+**Produto Python - codecs modernos e conteineres no CLI/daemon/GUI Tk
+(concluido em 2026-12-21)**: `codec` e `container` da CLI Python agora
+aceitam `--device/--motor` (`auto`/`cpu`/`cuda`, repassando `usar_cuda` ao
+wrapper e reportando `device`/`motor`). A GUI Tk ganhou operacoes
+**Comprimir/Descomprimir (codec)** (payload ou frame LZ4/Snappy) e
+**Comprimir/Descomprimir (conteiner)**, seletor **Formato conteiner/TAR**
+(`auto`, `tar`, `gzip`, `bzip2`, `xz`, `lzma`, `zstd`, `brotli`, `lz4`,
+`lzfse`, `z`, `zpaq`, `lzh`), checkbox de frame, lista de algoritmos do
+catalogo, propagacao de `formato/nivel/limite/device` para codec/container/
+tar/untar, sugestao de extensoes e log detalhado. Testes novos em
+`tests/test_produto.py`. **18 suites verdes**.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |

@@ -232,7 +232,8 @@ def _rodar_codec(args: argparse.Namespace) -> int:
     from . import ops
     r = ops.op_codec(args.acao, args.entrada, saida=args.saida, algoritmo=args.algoritmo,
                      nivel=args.nivel, filtro=args.filtro, frame=args.frame,
-                     limite_mib=args.limite_mib, progresso=_progresso(args, "codec"))
+                     limite_mib=args.limite_mib, device=args.device,
+                     progresso=_progresso(args, "codec"))
     txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
            f"(razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.1f} ms, "
            f"codec {r['codec']} {r['formato']})")
@@ -244,7 +245,7 @@ def _rodar_container(args: argparse.Namespace) -> int:
     from . import ops
     r = ops.op_container(args.acao, args.entrada, saida=args.saida,
                          formato=args.formato, nivel=args.nivel,
-                         limite_mib=args.limite_mib,
+                         limite_mib=args.limite_mib, device=args.device,
                          progresso=_progresso(args, "container"))
     txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
            f"(formato {r['formato']}, razão {r['razao']:.2f}x, {r['mib_s']:.1f} MiB/s, "
@@ -377,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
                       help="usa frame padrão LZ4/Snappy em vez do payload interno")
     pcod.add_argument("--limite-mib", type=float, default=1024.0,
                       help="limite de expansão em MiB (default 1024)")
+    pcod.add_argument("--device", "--motor", dest="device", default="auto",
+                      help="auto/cpu (referência) ou cuda (DLL CUDA no wrapper; requer device)")
     _add_json(pcod)
     _add_progresso(pcod)
 
@@ -389,6 +392,8 @@ def main(argv: list[str] | None = None) -> int:
     pcont.add_argument("--nivel", type=int, default=0, help="nível do formato (0=default)")
     pcont.add_argument("--limite-mib", type=float, default=1024.0,
                        help="limite de expansão em MiB (default 1024)")
+    pcont.add_argument("--device", "--motor", dest="device", default="auto",
+                       help="auto/cpu (referência) ou cuda (DLL CUDA no wrapper)")
     _add_json(pcont)
     _add_progresso(pcont)
 

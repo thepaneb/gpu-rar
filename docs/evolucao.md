@@ -905,6 +905,15 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   Destaques 1 MiB: lz4 none 360->452, lz4 shuffle 263->423, snappy shuffle
   237->444, lzf shuffle 191->409, lzfx shuffle 186->392, lzvn none 257->411.
   18 suítes verdes.
+- **Produto Python — codecs modernos/contêineres no CLI/daemon/GUI Tk
+  (concluída em 2026-12-21)**: `codec`/`container` da CLI Python com
+  `--device/--motor` (`auto`/`cpu`/`cuda`, `usar_cuda` no wrapper, resultado
+  com `device`/`motor`); GUI Tk com operações Comprimir/Descomprimir (codec)
+  payload/frame e Comprimir/Descomprimir (contêiner), seletor Formato
+  contêiner/TAR (auto/tar/gzip/bzip2/xz/lzma/zstd/brotli/lz4/lzfse/z/zpaq/
+  lzh), checkbox Frame LZ4/Snappy, algoritmos do catálogo, propagação de
+  formato/nível/limite/device para codec/container/tar/untar e sugestões de
+  extensão/log. Testes novos em `test_produto.py`; 18 suítes verdes.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

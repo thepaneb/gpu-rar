@@ -2728,3 +2728,43 @@ de raizes e shuffle em lote (shuffle +5-13%).
   proprios; o caminho sem filtro ainda copia 4 MiB D2H + copias do core/Python;
   `--motor auto` segue CPU.
 - **Build**: `gpurar_cuda.dll` 3.991.552 B.
+
+## Fase 6 - Produto Python: codecs modernos e conteineres no CLI/daemon/GUI Tk
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **CLI Python `codec` e `container` com `--device/--motor`**
+  (`auto`/`cpu`/`cuda`): quando `cuda` e pedido, o wrapper `gpurar.codecs`
+  carrega a DLL CUDA (`usar_cuda=True`, filtros/CRC/GPU no wrapper) e o
+  resultado reporta `device` (`cpu`/`cuda`) e `motor`
+  (`nativo_cpu`/`nativo_cuda`); valor invalido e rejeitado. `ops.op_codec` e
+  `ops.op_container` aceitam `device` e validam a opcao.
+- **GUI Tk com operacoes de codecs e conteineres**:
+  - novas operacoes **Comprimir/Descomprimir (codec)** (payload interno ou
+    frame LZ4/Snappy via checkbox `Frame LZ4/Snappy (codec)`) e
+    **Comprimir/Descomprimir (conteiner)**;
+  - seletor **Formato conteiner/TAR** (`auto`, `tar`, `gzip`, `bzip2`, `xz`,
+    `lzma`, `zstd`, `brotli`, `lz4`, `lzfse`, `z`, `zpaq`, `lzh`) e lista de
+    algoritmos carregada dinamicamente do catalogo (fallback estatico com
+    todos os 31 codecs);
+  - `tar`/`untar` da GUI agora propagam `formato`, `nivel` e `limite_mib`;
+    `_params_job` envia `acao`, `formato`, `frame`, `algoritmo`, `nivel`,
+    `filtro`, `limite_mib` e `device`; `_adicionar`/`_add_job`/`_valores`
+    mapeiam operacoes compostas para os comandos `codec`/`container`;
+    `_saida_sugerida` sugere extensoes (`.codec`/`.frame`, `.zst`, `.tar.zst`,
+    remocao da extensao na descompressao); log mostra codec/contêiner/formato/
+    device.
+- **Testes**: `tests/test_produto.py` ganhou cobertura de `--device cpu` em
+  `codec`/`container`, `--device/--motor cuda` condicional ao device,
+  `--device` invalido, propagacao de parametros da GUI para codec/container/
+  tar/untar, sugestao de saida, linhas de log e catalogo de operacoes; smoke
+  manual da janela Tk (`App(root)`) ok.
+
+### Validacao
+
+- **18 suites Python verdes**, incluindo `test_produto.py`, `test_cli.py`,
+  `test_daemon.py` e `test_hardening.py`.
+- Sem mudanca de formato `.gpurar` nem de binarios nativos; wheel/release
+  regeneradas com o Python atualizado.
