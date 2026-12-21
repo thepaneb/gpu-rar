@@ -74,6 +74,18 @@ type FnCompExProg = unsafe extern "C" fn(
 type FnCodecTotal = unsafe extern "C" fn() -> i32;
 type FnCodecInfo = unsafe extern "C" fn(i32, *mut CodecInfo) -> i32;
 type FnCodecIdPorNome = unsafe extern "C" fn(*const c_char) -> i32;
+type FnCodecComp = unsafe extern "C" fn(
+    i32, *const u8, u64, i32, i32, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+) -> i32;
+type FnCodecDecomp = unsafe extern "C" fn(
+    i32, *const u8, u64, u64, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+) -> i32;
+type FnFrameComp = unsafe extern "C" fn(
+    i32, *const u8, u64, i32, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+) -> i32;
+type FnFrameDecomp = unsafe extern "C" fn(
+    i32, *const u8, u64, u64, Option<FnProgressoCb>, *mut c_void, *mut *mut u8, *mut u64,
+) -> i32;
 
 #[repr(C)]
 struct CodecInfo {
@@ -124,6 +136,10 @@ struct Core {
     codec_info_indice: FnCodecInfo,
     codec_info_id: FnCodecInfo,
     codec_id_por_nome: FnCodecIdPorNome,
+    codec_comp: FnCodecComp,
+    codec_decomp: FnCodecDecomp,
+    frame_comp: FnFrameComp,
+    frame_decomp: FnFrameDecomp,
     crc: FnCrc,
     free: FnFree,
     erro: FnErro,
@@ -362,12 +378,21 @@ impl Core {
                 modulo, "gpurar_core_codec_info_por_id", dll)?);
             let codec_id_por_nome: FnCodecIdPorNome = std::mem::transmute(resolve(
                 modulo, "gpurar_core_codec_id_por_nome", dll)?);
+            let codec_comp: FnCodecComp = std::mem::transmute(resolve(
+                modulo, "gpurar_core_codec_comprimir", dll)?);
+            let codec_decomp: FnCodecDecomp = std::mem::transmute(resolve(
+                modulo, "gpurar_core_codec_descomprimir", dll)?);
+            let frame_comp: FnFrameComp = std::mem::transmute(resolve(
+                modulo, "gpurar_core_codec_frame_comprimir", dll)?);
+            let frame_decomp: FnFrameDecomp = std::mem::transmute(resolve(
+                modulo, "gpurar_core_codec_frame_descomprimir", dll)?);
             let crc: FnCrc = std::mem::transmute(resolve(modulo, "gpurar_core_crc32", dll)?);
             let free: FnFree = std::mem::transmute(resolve(modulo, "gpurar_core_free", dll)?);
             let erro: FnErro = std::mem::transmute(resolve(modulo, "gpurar_core_ultimo_erro", dll)?);
             let ver: FnVer = std::mem::transmute(resolve(modulo, "gpurar_core_versao", dll)?);
             Ok(Core { comp_ex, decomp, def_comp, def_decomp, codec_total,
                       codec_info_indice, codec_info_id, codec_id_por_nome,
+                      codec_comp, codec_decomp, frame_comp, frame_decomp,
                       crc, free, erro, ver })
         }
     }
@@ -440,6 +465,58 @@ impl Core {
         Ok(self.pegar(ptr, len))
     }
 
+    fn codec_comprimir(&self, id: i32, dados: &[u8], nivel: i32, filtro: i32,
+                       progresso: bool) -> Result<Vec<u8>, String> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
+        let rc = unsafe {
+            (self.codec_comp)(id, dados.as_ptr(), dados.len() as u64, nivel, filtro, cb,
+                              std::ptr::null_mut(), &mut ptr, &mut len)
+        };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(self.pegar(ptr, len))
+    }
+
+    fn codec_descomprimir(&self, id: i32, dados: &[u8], limite: u64,
+                          progresso: bool) -> Result<Vec<u8>, String> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
+        let rc = unsafe {
+            (self.codec_decomp)(id, dados.as_ptr(), dados.len() as u64, limite, cb,
+                                std::ptr::null_mut(), &mut ptr, &mut len)
+        };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(self.pegar(ptr, len))
+    }
+
+    fn codec_frame_comprimir(&self, id: i32, dados: &[u8], nivel: i32,
+                             progresso: bool) -> Result<Vec<u8>, String> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
+        let rc = unsafe {
+            (self.frame_comp)(id, dados.as_ptr(), dados.len() as u64, nivel, cb,
+                              std::ptr::null_mut(), &mut ptr, &mut len)
+        };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(self.pegar(ptr, len))
+    }
+
+    fn codec_frame_descomprimir(&self, id: i32, dados: &[u8], limite: u64,
+                                progresso: bool) -> Result<Vec<u8>, String> {
+        let mut ptr: *mut u8 = std::ptr::null_mut();
+        let mut len: u64 = 0;
+        let cb = if progresso { Some(progresso_cb as FnProgressoCb) } else { None };
+        let rc = unsafe {
+            (self.frame_decomp)(id, dados.as_ptr(), dados.len() as u64, limite, cb,
+                                std::ptr::null_mut(), &mut ptr, &mut len)
+        };
+        if rc != 0 { return Err(self.ultimo_erro()); }
+        Ok(self.pegar(ptr, len))
+    }
+
     fn crc32(&self, dados: &[u8]) -> u32 {
         unsafe { (self.crc)(dados.as_ptr(), dados.len() as u64) }
     }
@@ -504,6 +581,7 @@ Uso:
   gpurar-native compress <entrada> [-o saida] [--chunk-mib N] [--algoritmo nome|id] [--nivel N] [--filtro none|delta|bcj|shuffle] [--motor auto|cpu|cuda] [--json]
   gpurar-native decompress <entrada> [-o saida] [--motor auto|cpu|cuda] [--json]
   gpurar-native codecs [--json]
+  gpurar-native codec <compress|decompress> <entrada> -o saida --algoritmo <nome|id> [--frame] [--nivel N] [--filtro none|delta|bcj|shuffle] [--limite-mib N] [--json]
   gpurar-native deflate <entrada> [-o saida] [--chunk-mib N] [--parsing guloso|otimo] [--podar N] [--iteracoes N] [--workers N] [--motor auto|cpu|cuda] [--json]
   gpurar-native inflate <entrada> [-o saida] [--motor auto|cpu|cuda] [--limite-mib N] [--json]
   gpurar-native zip <arquivos...> [-o saida.zip] [--metodo auto|deflate|stored] [--chunk-mib N] [--parsing guloso|otimo] [--podar N] [--iteracoes N] [--workers N] [--motor auto|cpu|cuda] [--json]
@@ -533,6 +611,7 @@ Opções:
                            em .gpurar >=1 MiB comp / >=256 KiB decomp,
                            deflate/zip >=16 MiB e unzip em lote >=8 MiB com
                            >=64 entradas pequenas; inflate stream única é CPU)
+  --frame                (so com 'codec') usa frame padrao LZ4/Snappy em vez do payload interno
   --progresso            emite eventos JSON de progresso no stderr
                            (compress/decompress/deflate/inflate/zip/unzip)
   --limite-mib <N>       limite de expansão em MiB para decompress/inflate/
@@ -559,6 +638,7 @@ struct Args {
     iteracoes: i32,
     workers: i32,
     limite_mib: u64,
+    frame: bool,
     progresso: bool,
     json: bool,
 }
@@ -576,7 +656,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
         return Err("__version__".to_string());
     }
     let comando = argv[0].clone();
-    if !matches!(comando.as_str(), "compress" | "decompress" | "deflate" | "inflate" | "zip" | "unzip" | "codecs") {
+    if !matches!(comando.as_str(), "compress" | "decompress" | "deflate" | "inflate" | "zip" | "unzip" | "codecs" | "codec") {
         return Err(format!("comando desconhecido: {comando} (use --help)"));
     }
     let mut pos: Vec<String> = Vec::new();
@@ -593,6 +673,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut iteracoes: i32 = 3;
     let mut workers: i32 = 0;
     let mut limite_mib: u64 = 1024;
+    let mut frame = false;
     let mut progresso = false;
     let mut json = false;
     let mut i = 1;
@@ -678,6 +759,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
                 limite_mib = argv[i].parse().map_err(|_| "limite-mib inválido".to_string())?;
                 if limite_mib == 0 { return Err("limite-mib deve ser >= 1".to_string()); }
             }
+            "--frame" => frame = true,
             "--progresso" => progresso = true,
             "--json" => json = true,
             a if a.starts_with('-') => return Err(format!("opção desconhecida: {a}")),
@@ -687,10 +769,17 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     }
     if comando == "codecs" {
         if !pos.is_empty() { return Err("codecs nao aceita arquivos de entrada".to_string()); }
+    } else if comando == "codec" {
+        if pos.len() != 2 || !matches!(pos[0].as_str(), "compress" | "decompress") {
+            return Err("uso: codec <compress|decompress> <entrada> -o saida --algoritmo <nome|id> [--frame]".to_string());
+        }
     } else if comando == "zip" {
         if pos.is_empty() { return Err("informe ao menos um arquivo para o zip".to_string()); }
     } else if pos.len() != 1 {
         return Err("informe exatamente um arquivo de entrada".to_string());
+    }
+    if frame && comando != "codec" {
+        return Err("--frame so pode ser usado com o comando codec".to_string());
     }
     if !(chunk_mib > 0.0) { return Err("chunk-mib deve ser > 0".to_string()); }
     if chunk_mib > 16.0 { return Err("chunk-mib deve ser <= 16 (limite do núcleo nativo)".to_string()); }
@@ -699,7 +788,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if workers < 0 { return Err("workers deve ser >= 0".to_string()); }
     Ok(Args { comando, entradas: pos, saida, chunk_mib, algoritmo, algoritmo_nome,
               nivel, filtro, metodo, motor, parsing, podar, iteracoes, workers,
-              limite_mib, progresso, json })
+              limite_mib, frame, progresso, json })
 }
 
 fn emitir_final(
@@ -850,9 +939,14 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                 if (alg_id == 1 || alg_id == 2) && (args.nivel != 0 || args.filtro != 0) {
                     return Err("alg1/alg2 não aceitam --nivel/--filtro; use um codec novo (rle, lzss, lzw, lzrw, lzp, huffman, deflate)".to_string());
                 }
-                if args.nivel < info.nivel_min || args.nivel > info.nivel_max {
+                let sem_niveis = info.nivel_min == 0 && info.nivel_max == 0;
+                if sem_niveis {
+                    if args.nivel != 0 {
+                        return Err(format!("codec {nome} não aceita nível (use 0)"));
+                    }
+                } else if args.nivel != 0 && (args.nivel < info.nivel_min || args.nivel > info.nivel_max) {
                     return Err(format!(
-                        "codec {nome} aceita nível {}..{} (padrão 0)",
+                        "codec {nome} aceita nível 0 (padrão) ou {}..{}",
                         info.nivel_min, info.nivel_max
                     ));
                 }
@@ -951,6 +1045,97 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
             };
             emitir_final(&args.comando, dados.len(), out.len(), &saida.to_string_lossy(),
                          razao, mib_s, tempo_ms, &motor_json, &txt, args.json, &extra);
+            Ok(())
+        }
+        "codec" => {
+            let acao = args.entradas[0].as_str();
+            let entrada = &args.entradas[1];
+            let dados = fs::read(entrada).map_err(|e| format!("erro lendo {entrada}: {e}"))?;
+            let eh_compress = acao == "compress";
+            if alg_id < 3 {
+                return Err("comando codec cobre IDs >= 3; use compress/decompress para alg1/alg2".to_string());
+            }
+            let mut info = codec_info_vazia();
+            let rc = unsafe { (core.codec_info_id)(alg_id, &mut info) };
+            if rc != 0 {
+                return Err(format!("algoritmo inválido: {alg_id} (use 'gpurar-native codecs')"));
+            }
+            let nome = campo_cstr(&info.nome);
+            if info.implementado == 0 {
+                return Err(format!(
+                    "codec {nome} (id {alg_id}) não está implementado nesta build (veja 'gpurar-native codecs')"
+                ));
+            }
+            let sem_niveis = info.nivel_min == 0 && info.nivel_max == 0;
+            if sem_niveis {
+                if args.nivel != 0 {
+                    return Err(format!("codec {nome} não aceita nível (use 0)"));
+                }
+            } else if args.nivel != 0 && (args.nivel < info.nivel_min || args.nivel > info.nivel_max) {
+                return Err(format!(
+                    "codec {nome} aceita nível 0 (padrão) ou {}..{}",
+                    info.nivel_min, info.nivel_max
+                ));
+            }
+            if args.frame {
+                if alg_id != 3 && alg_id != 4 {
+                    return Err("--frame só é suportado para lz4 (3) e snappy (4)".to_string());
+                }
+                if args.filtro != 0 {
+                    return Err("--frame não aceita --filtro".to_string());
+                }
+            } else if args.filtro < 0 || (args.filtro != 0 && (info.filtros & (1 << args.filtro)) == 0) {
+                return Err(format!("codec {nome} não suporta o filtro selecionado"));
+            }
+            let t0 = Instant::now();
+            let out = if args.frame {
+                if eh_compress {
+                    core.codec_frame_comprimir(alg_id, &dados, args.nivel, args.progresso)?
+                } else {
+                    core.codec_frame_descomprimir(alg_id, &dados, limite_bytes, args.progresso)?
+                }
+            } else if eh_compress {
+                core.codec_comprimir(alg_id, &dados, args.nivel, args.filtro, args.progresso)?
+            } else {
+                core.codec_descomprimir(alg_id, &dados, limite_bytes, args.progresso)?
+            };
+            let dt = t0.elapsed().as_secs_f64();
+            let in_len = dados.len() as f64;
+            let out_len = out.len() as f64;
+            let saida: PathBuf = match &args.saida {
+                Some(s) => PathBuf::from(s),
+                None => {
+                    if eh_compress {
+                        PathBuf::from(format!("{entrada}.codec"))
+                    } else {
+                        PathBuf::from(format!("{entrada}.out"))
+                    }
+                }
+            };
+            fs::write(&saida, &out).map_err(|e| format!("erro escrevendo {}: {e}", saida.display()))?;
+            let (razao, mib_s) = if eh_compress {
+                (if out_len > 0.0 { in_len / out_len } else { 0.0 },
+                 if dt > 0.0 { in_len / (1 << 20) as f64 / dt } else { 0.0 })
+            } else {
+                (if in_len > 0.0 { out_len / in_len } else { 0.0 },
+                 if dt > 0.0 { out_len / (1 << 20) as f64 / dt } else { 0.0 })
+            };
+            let tempo_ms = dt * 1000.0;
+            let formato = if args.frame { "frame" } else { "payload" };
+            if args.json {
+                println!(
+                    "{{\"ok\": true, \"comando\": \"codec\", \"acao\": \"{}\", \"formato\": \"{}\", \"saida\": \"{}\", \"entrada_bytes\": {}, \"saida_bytes\": {}, \"razao\": {:.4}, \"tempo_ms\": {:.2}, \"mib_s\": {:.2}, \"motor\": \"nativo_cpu\", \"algoritmo\": {}, \"algoritmo_nome\": \"{}\", \"frame\": {}, \"nivel\": {}, \"filtro\": {}}}",
+                    acao, formato, json_esc(&saida.to_string_lossy()), dados.len(), out.len(),
+                    razao, tempo_ms, mib_s, alg_id, json_esc(&nome),
+                    if args.frame { "true" } else { "false" }, args.nivel, args.filtro
+                );
+            } else {
+                println!(
+                    "{} -> {}: {} -> {} bytes (razão {:.2}x, {:.1} MiB/s, {:.1} ms, nativo CPU, codec {}{})",
+                    entrada, saida.display(), dados.len(), out.len(), razao, mib_s, tempo_ms,
+                    nome, if args.frame { " frame" } else { "" }
+                );
+            }
             Ok(())
         }
         "zip" => {

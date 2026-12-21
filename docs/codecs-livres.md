@@ -32,8 +32,8 @@ Onda 4).
 
 - `native/gpurar_codec_api.h` (IDs 0–31, filtros, struct `gpurar_codec_info` e
   layout do mini-header de 16 bytes) e registro/catálogo com 31 entradas
-  (implementados nesta build: IDs 1, 2, 12, 13, 14, 15, 16, 29, 30; demais
-  planejados/fora do escopo).
+  (implementados na Onda 0: IDs 1, 2, 12, 13, 14, 15, 16, 29, 30; após a
+  Onda 1: também 3..10; demais planejados/fora do escopo).
 - Mini-header `versao/codec_id/nivel/filtro/flags/reservado/tamanho_original`
   aplicado aos codecs novos; alg1/alg2 seguem sem mini-header e byte-idênticos.
 - Codecs próprios implementados em `native/gpurar_codecs_impl.h` (incluído no
@@ -65,8 +65,47 @@ Onda 4).
 - `THIRD_PARTY_NOTICES.md` criado (nenhum código de terceiros vendorizado nesta
   onda); CI ganhou `tests/test_codecs.py` em `ci.yml` e `cuda.yml`.
 
+**Onda 1 — concluída em CPU/frames em 2026-12-21** (`tests/test_codecs_lz.py`,
+13ª suíte; **GPU em lote de LZ4/Snappy/LZF ainda pendente**):
+
+- Implementados em `native/gpurar_codecs_lz_impl.h` (incluído no core/CUDA):
+  **3 lz4** (block raw padrão + níveis 0/1 fast e 2..12 hash-chain HC),
+  **4 snappy** (raw block padrão), **5 lzf** (stream liblzf padrão),
+  **6 fastlz** (stream padrão níveis 1/2, incluindo distância far do nível 2),
+  **7 lzav** (`native/third_party/lzav.h` v7.2 vendorizado, MIT, mref=5/formato
+  4), **8 lzjb** (mapa de 8 tokens, janela 1023, implementação própria),
+  **9 lzfx** (alias com streams 100% compatíveis com LZF, como na referência) e
+  **10 lizard** (Lizard/LZ5 níveis 10..19 com codewords LZ4 no formato de 5
+  streams de blocos de 128 KiB).
+- **Frames padrão** via API C `gpurar_core_codec_frame_comprimir/
+  descomprimir` e CLI `gpurar-native codec <compress|decompress> ... --frame`:
+  **LZ4 frame** (magic 0x184D2204, FLG 0x6C, BD 0x40/blocos 64 KiB
+  independentes, content size 8 B, header checksum xxh32>>8, endmark 0,
+  content checksum xxh32; decoder aceita também B.Indep=0 e frames
+  concatenados; frame legacy obsoleto não implementado) e **Snappy framing**
+  (stream identifier `sNaPpY`, chunks 0x00 comprimido/0x01 uncompressed com
+  CRC32C mascarado em LE32, padding/skippable, chunks reservados rejeitados).
+- **CLI**: `gpurar-native codec` para payload interno/frames; `codecs` e
+  `--algoritmo` refletem a Onda 1; `--nivel` com validação por codec (LZ4
+  0..12, FastLZ 1..2, Lizard 10..19; 0 = default) e `--frame` restrito a
+  LZ4/Snappy. `.gpurar` aceita todos os IDs 3..10 com filtros delta/bcj/
+  shuffle, `--progresso` e `--limite-mib`; alg1/alg2 preservados.
+- **Testes**: referências Python puras para LZ4 block/frame (xxhash32),
+  Snappy raw/framing (CRC32C), LZF/LZFX, FastLZ 1/2 (incluindo far), LZJB e
+  Lizard 10..19, com validação nos dois sentidos, filtros, níveis,
+  truncamentos e `max_out`; validação local adicional contra lz4/python-snappy
+  e DLLs de referência de liblzf, FastLZ e Lizard. LZAV validado por
+  roundtrip/limites/filtros usando o próprio header vendorizado.
+- **Limitações assumidas**: aceleração GPU em lote de LZ4/Snappy/LZF não foi
+  implementada nesta passada (codecs novos rodam em CPU; `gpu=0` no registro;
+  com `gpurar_cuda` presente e `--motor cuda`, o CLI usa fallback CPU);
+  Lizard níveis 20..29 (LIZv1) e 30..49 (Huffman) não incluídos; LZ4 legacy
+  frame não incluído; `nivel` 0 é default nos codecs com faixa de níveis;
+  Python CLI/daemon/GUI ainda não expõem `--algoritmo` dos codecs novos
+  (Onda 5).
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
-`docs/resultados.md`. Ondas 1–5 permanecem planejadas.
+`docs/resultados.md`. Ondas 2–5 permanecem planejadas.
 
 ## 1. Escopo
 
@@ -334,7 +373,7 @@ benchmarks em `docs/resultados.md` e commit próprio.
 | Onda | Foco | Codecs/entregas | GPU | Esforço estimado |
 |---|---|---|---|---:|
 | **0 — Fundação (concluída)** | registro, contrato e oráculos | `gpurar_codec_api.h`, tabela de IDs, `gpurar codecs`, mini-header de payload, harness de referência (zlib/bz2/lzma; oráculos externos opcionais), `THIRD_PARTY_NOTICES.md`, RLE, LZSS, LZRW, LZP, LZW/LZC, Huffman estático, Deflate raw, filtros delta/BCJ/shuffle (range/aritmético e módulo `gpurar_codecs` ficam nas Ondas 2–3) | filtros em GPU (opcional; adiado) | 1–2 semanas (feito) |
-| **1 — LZ rápidos** | throughput e compatibilidade de frame | LZ4 block/frame/legacy + HC, Snappy raw/framing, LZF, FastLZ, LZAV, LZJB, LZFX, Lizard/LZ5, LZO clean-room (se aprovado), Density | LZ4/Snappy/LZF/FastLZ/LZAV em lote; demais CPU | 2–4 semanas |
+| **1 — LZ rápidos (concluída em CPU/frames)** | throughput e compatibilidade de frame | LZ4 block/frame + HC (legacy fora), Snappy raw/framing, LZF, FastLZ 1/2, LZAV (vendorizado), LZJB, LZFX (alias LZF), Lizard 10..19 (codewords LZ4); LZO/Faixa B fora; Lizard 20..49 e Density ficam para a Onda 2 | CPU nesta passada; **GPU em lote pendente** | 2–4 semanas (feito) |
 | **2 — Modernos + entropia** | FSE/tANS, frames e razão média | FSE/tANS/rANS (primitivas e `.gpurar`), Zstd (decode → encode níveis 1–3/19, dicionários opcionais, frame RFC 8878), LZFSE/LZVN, LZHAM (domínio público), Density se não entrar na 1 | FSE/rANS em lote; blocos Zstd/LZFSE | 4–8 semanas |
 | **3 — Alto razão** | formatos de referência e modelagem | LZMA/LZMA2 + contêiner `.xz`/`.lzma` + filtros BCJ/delta, bzip2 (reaproveitando BWT/MTF/RLE/Huffman), Brotli (RFC 7932, dicionário estático, CPU primeiro), PPMd var.H/I, ZPAQ/PAQ (CM) | bzip2 (BWT/MTF/Huffman existentes); resto CPU | 6–12 semanas |
 | **4 — Legado e contêineres** | interoperabilidade histórica | `.Z` (LZW), LZH/LHA, `tar` + codecs, gzip/bzip2/xz/zst/br/lz4/lzfse/lzma standalone, `--formato auto`; leitura opcional de ZIP bzip2/LZMA/Zstd, CAB (MSZIP; LZX se aprovado), MS-XCA (XPRESS/LZNT1/LZX read-only), 7z (LZMA/LZMA2/BCJ/Delta); LZX/MS-XCA só após revisão legal | filtros e descompressão em lote quando simples | 4–8 semanas |
@@ -373,17 +412,16 @@ LZMA2/bzip2/Brotli), legado e modelagem por último.
 | Kernel CUDA incorreto/instável | médio | CPU é referência; GPU só com saída byte-idêntica; fallback automático; testes CUDA pulam sem DLL/GPU |
 | Manutenção de libs vendorizadas (CVEs) | médio | pin de versão + `THIRD_PARTY_NOTICES.md`; rodar fuzz/ASan; atualizar apenas com suíte completa |
 
-## 7. Decisões abertas (para o usuário)
+## 7. Decisões tomadas e próximas
 
-1. **Início**: começar já pela Onda 0 (fundação + codecs simples) ou revisar o
-   plano antes de implementar?
-2. **Estratégia para codecs complexos**: híbrido recomendado (próprio nos
-   simples/GPU + referência permissiva vendorizada nos complexos, ex.: Zstd,
-   Brotli, LZMA, LZFSE, PPMd/ZPAQ) ou clean-room total?
-3. **Faixa B**: incluir LZO clean-room? Incluir decoder opcional de LZX/MS-XCA
-   (CAB/WIM) após revisão, ou deixar para depois?
-4. **Contêineres**: limitar a `.gpurar` + streams/frames abertos, ou incluir
-   leitura/escrita de contêineres (7z/CAB/ZIP estendido) na Onda 4?
+Decisões de **2026-12-20/21**: Onda 0 concluída primeiro; estratégia **híbrida**
+(próprio nos codecs simples/GPU + referência permissiva vendorizada nos
+complexos — primeiro uso: `lzav.h` MIT na Onda 1); escopo **somente Faixa A**
+por enquanto (LZO clean-room e decoders LZX/MS-XCA ficam fora; contêineres
+legados só serão reavaliados na Onda 4). **Onda 1** concluída em CPU/frames
+em 2026-12-21; a aceleração **GPU em lote de LZ4/Snappy/LZF** ficou pendente
+e é uma decisão em aberto, junto com avançar para a **Onda 2**
+(FSE/tANS/rANS, Zstd, LZFSE/LZVN, LZHAM, Density; Lizard níveis 20..49).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

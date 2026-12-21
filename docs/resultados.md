@@ -1320,3 +1320,93 @@ Ondas 1–3; números de outros datasets podem variar.
   codecs novos (Onda 5).
 
 
+
+## Fase 6 — Onda 1 (codecs LZ rápidos e frames LZ4/Snappy)
+
+Data: 2026-12-21. Escopo entregue (detalhes em `docs/codecs-livres.md` e
+`docs/evolucao.md`): `native/gpurar_codecs_lz_impl.h` com **LZ4** block raw
+(níveis 0/1 fast e 2..12 HC), **Snappy** raw block, **LZF** (liblzf),
+**FastLZ** níveis 1/2 (incluindo distância far do nível 2), **LZAV** v7.2
+(`native/third_party/lzav.h` vendorizado, MIT, mref=5/formato 4), **LZJB**
+próprio, **LZFX** (alias com streams 100% LZF) e **Lizard/LZ5** níveis 10..19
+(codewords LZ4, blocos de 128 KiB/5 streams); registro IDs 3..10 implementado
+(`gpu=0`). Frames padrão via API C `gpurar_core_codec_frame_comprimir/
+descomprimir` e CLI `gpurar-native codec <compress|decompress> ... --frame`:
+**LZ4 frame** (magic 0x184D2204, FLG 0x6C, BD 0x40/blocos 64 KiB, content
+size 8 B, header checksum xxh32>>8, endmark 0, content checksum xxh32;
+decoder aceita blocos dependentes e frames concatenados) e **Snappy framing**
+(stream identifier sNaPpY, chunks 0x00/0x01 com CRC32C mascarado, padding e
+skippable; chunks reservados rejeitados). `--nivel` validado por codec (LZ4
+0..12, FastLZ 1..2, Lizard 10..19; 0 = default) e `--frame` restrito a
+`codec`/LZ4/Snappy. Algoritmos são **CPU** nesta onda; a aceleração GPU em
+lote de LZ4/Snappy/LZF ficou **pendente** (com `gpurar_cuda` presente e
+`--motor cuda`, o CLI usa fallback CPU e reporta motor CPU).
+
+### Benchmark (4 MiB misto, CLI `gpurar-native`, CPU, chunk 1 MiB, mediana de 7)
+
+Dataset determinístico: 4 MiB de texto repetitivo + bytes 0..255 repetidos +
+300 KiB pseudoaleatórios (seed 20261221), recortado em 4 MiB; cada execução
+inclui startup da CLI e escrita em disco; roundtrip validado por hash (Ryzen 7
+5700X). `nivel 0` usa o default do codec; Lizard testado no nível 17.
+
+| codec | ID | nível | razão | compressão (MiB/s) | descompressão (MiB/s) |
+|---|---:|---:|---:|---:|---:|
+| `lz4` | 3 | 0/1 | 13,21× | 170,6 | 148,8 |
+| `lz4` | 3 | 9 (HC) | 13,21× | 171,0 | 150,6 |
+| `snappy` | 4 | 0 | 8,67× | 185,0 | 150,5 |
+| `lzf` | 5 | 0 | 11,73× | 155,9 | 148,6 |
+| `fastlz` | 6 | 1 | 11,64× | 159,6 | 153,4 |
+| `fastlz` | 6 | 2 | 11,18× | 168,3 | 155,3 |
+| `lzav` | 7 | 0 | 13,78× | 204,0 | 179,8 |
+| `lzjb` | 8 | 0 | 6,32× | 175,4 | 149,3 |
+| `lzfx` | 9 | 0 | 11,73× | 155,3 | 150,7 |
+| `lizard` | 10 | 17 | 13,78× | 185,3 | 152,1 |
+
+Os codecs novos em geral têm throughput de parede similar (~150–185 MiB/s
+comp/descomp) porque o tempo inclui startup da CLI, I/O em disco, CRC32 e
+cópia de chunks; a razão é o diferencial principal nesta tabela (dados
+repetitivos favorecem LZAV/Lizard/LZ4). O HC do LZ4 não aumentou a razão
+nesse dataset (os matches longos já são encontrados pelo fast); em dados com
+colisões de hash o HC tende a melhorar.
+
+### Validação e testes
+
+- `tests/test_codecs_lz.py` (13ª suíte): **tudo certo** — registro IDs 3..10
+  implementados; roundtrip e interoperabilidade nos dois sentidos com
+  referências Python puras para LZ4 block/frame (xxhash32), Snappy
+  raw/framing (CRC32C), LZF/LZFX, FastLZ níveis 1/2 (incluindo distância far
+  em 19.580 B), LZJB e Lizard níveis 10/17/19; LZAV validado por
+  roundtrip/limites/filtros (header vendorizado é a referência); filtros
+  delta/bcj/shuffle em todos os 8 codecs; `max_out` menor e 8 truncamentos
+  rejeitados; frames LZ4/Snappy nos dois sentidos (inclusive vazio/1 B),
+  corrupção de content checksum LZ4 e CRC32C Snappy rejeitada; CLI `.gpurar`
+  para os 8 codecs (níveis LZ4 9, FastLZ 2, Lizard 19), `--algoritmo` numérico,
+  filtros via CLI, progresso em 3 chunks até 100%, `codec` payload/frame,
+  leitura de frames gerados pela referência Python e erros esperados.
+- Validação local adicional (fora da suíte Python pura): LZ4 e Snappy
+  conferidos contra os pacotes `lz4` e `python-snappy`; LZF/LZFX contra
+  `liblzf`; FastLZ níveis 1/2 contra FastLZ de referência; Lizard níveis
+  10/17/19 contra `lizard_ref.dll` compilada do repositório oficial (nos dois
+  sentidos: Lizard de referência lendo nossos blocos e vice-versa).
+- **13 suítes Python verdes** (`test_roundtrip`, `test_arquivo`, `test_mtf_par`,
+  `test_native`, `test_zip_deflate`, `test_cli`, `test_daemon`,
+  `test_core_nativo`, `test_cuda_deflate`, `test_progresso_workers`,
+  `test_fuzz_nativo`, `test_codecs`, `test_codecs_lz`); `cargo test --release`
+  do desktop: 3 ok.
+- **Fuzz/ASan**: `native/fuzz_target.cpp` ampliado para os 15 codecs
+  implementados (Ondas 0+1) e para `codec_lz4_frame_dec`/`codec_snappy_frame_dec`;
+  `tools/build_fuzz_asan.ps1` (MSVC `/fsanitize=address`) compilou e rodou seed
+  42 com 400 iterações + sementes válidas/mutadas: `fuzz standalone ok`, sem
+  erros.
+- **Builds afetados**: `gpurar_core.dll` (362.496 B), `gpurar_cuda.dll`
+  (1.359.360 B) e `gpurar-native.exe` (274.944 B) recompilados localmente;
+  `ci.yml` e `cuda.yml` executam `test_codecs_lz.py`.
+- **Limitações assumidas na Onda 1**: GPU em lote de LZ4/Snappy/LZF não
+  implementada (codecs novos em CPU; fallback CPU com `gpurar_cuda`); Lizard
+  níveis 20..29 (LIZv1) e 30..49 (Huffman) não incluídos; LZ4 legacy frame
+  (obsoleto) não incluído; níveis disponíveis: LZ4 0..12, FastLZ 1..2,
+  Lizard 10..19 (demais codecs só default); Python CLI/daemon/GUI ainda não
+  expõem os codecs novos (Onda 5); release local `dist/release/v0.2.0/` não
+  regenerada nesta onda.
+
+

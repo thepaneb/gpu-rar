@@ -44,6 +44,8 @@ native/
   deflate_pack.cu    # tokens (varredura+histogramas) e bit-packing (CUB+atomicOr)
   gpurar_codec_api.h # API/IDs dos codecs da Fase 6 e layout do mini-header (16 B)
   gpurar_codecs_impl.h # codecs livres da Onda 0 (RLE/LZSS/LZW/LZRW/LZP/Huffman/Deflate) + filtros
+  gpurar_codecs_lz_impl.h # codecs/frames da Onda 1 (LZ4, Snappy, LZF, FastLZ, LZAV, LZJB, LZFX, Lizard 10..19)
+  third_party/lzav.h # LZAV v7.2 vendorizado (MIT) usado pelo codec LZAV
   gpurar_core.cpp    # núcleo .gpurar alg1/alg2 + Deflate/ZIP em C++ puro (sem Python/torch)
   gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch), fallback CPU
   cli_rust/          # CLI nativa em Rust (Cargo, sem deps) sobre gpurar_core/CUDA dlls
@@ -61,6 +63,7 @@ tests/
   test_progresso_workers.py
   test_fuzz_nativo.py
   test_codecs.py
+  test_codecs_lz.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
   codecs-livres.md    # plano da Fase 6: codecs livres/patentes expiradas (matriz legal, ondas, arquitetura)
@@ -128,6 +131,7 @@ python tests/test_cuda_deflate.py # Deflate/ZIP CUDA nativo (guloso/ótimo) + CL
 python tests/test_progresso_workers.py # --progresso (eventos JSON) e workers>1 paralelo byte-idêntico
 python tests/test_fuzz_nativo.py # fuzz determinístico + hardening (mutações/truncados/zip bombs/limites; GPURAR_FUZZ_SEED)
 python tests/test_codecs.py      # Fase 6/Onda 0: registry, RLE/LZSS/LZW/LZRW/LZP/Huffman/Deflate, filtros (referências Python) e CLI
+python tests/test_codecs_lz.py   # Fase 6/Onda 1: LZ4/Snappy/LZF/FastLZ/LZAV/LZJB/LZFX/Lizard, frames LZ4/Snappy, CLI codec/--frame
 pip install -e .                 # opcional: entry point `gpurar` (também `pip wheel .`)
 
 # núcleo nativo sem Python/torch (.gpurar alg1/alg2 em C++ CPU + CUDA + CLI Rust)
@@ -519,9 +523,33 @@ LZX/MS-XCA ficam fora). Entregues na Onda 0:
   `THIRD_PARTY_NOTICES.md` criado (nenhum código de terceiros vendorizado).
   Medido em 4 MiB misto na CLI (CPU, mediana de 7, chunk 1 MiB): razão LZP
   12,4×, Deflate 13,2×, LZSS 5,3×, LZRW 4,8×, LZW 3,7×, Huffman 1,4×, RLE 1,0×
-  (stored); detalhes em `docs/resultados.md`. Ondas 1–5 permanecem planejadas
-  (LZ4/Snappy/LZF/..., Zstd/FSE/LZFSE, LZMA2/bzip2/Brotli/PPMd/ZPAQ, legado e
-  produto).
+  (stored); detalhes em `docs/resultados.md`.
+
+**Onda 1 - codecs LZ rapidos e frames (concluida em CPU/frames em 2026-12-21;
+GPU em lote pendente)**: `native/gpurar_codecs_lz_impl.h` implementa **LZ4**
+block padrao + niveis 0/1 fast e 2..12 HC, **Snappy** raw block, **LZF**
+(liblzf), **FastLZ** niveis 1/2 (com distancia far), **LZAV** v7.2 (header
+`native/third_party/lzav.h` vendorizado, MIT, mref=5/formato 4), **LZJB**
+proprio, **LZFX** (alias de streams 100% LZF) e **Lizard/LZ5** niveis 10..19
+(codewords LZ4, blocos de 128 KiB/5 streams). Frames padrao via API C
+`gpurar_core_codec_frame_comprimir/descomprimir` e CLI
+`gpurar-native codec <compress|decompress> ... --frame`: **LZ4 frame**
+(FLG 0x6C/BD 0x40, content size e checksums xxh32; decoder aceita blocos
+dependentes e frames concatenados) e **Snappy framing** (chunks 0x00/0x01 com
+CRC32C mascarado). `--nivel` e validado por codec (LZ4 0..12, FastLZ 1..2,
+Lizard 10..19; 0=default) e `--frame` so vale em `codec`/LZ4/Snappy.
+`tests/test_codecs_lz.py` (13a suite) valida nos dois sentidos com referencias
+Python puras (LZ4 block/frame, Snappy raw/framing, LZF, FastLZ 1/2, LZJB,
+Lizard 10..19), filtros, niveis, truncamentos/`max_out`, CLI `.gpurar`/`codec`/
+`--frame`/JSON/progresso e erros; localmente tambem validado contra lz4,
+python-snappy e DLLs de referencia de liblzf, FastLZ e Lizard. Medido em 4 MiB
+misto na CLI (CPU, mediana de 7, chunk 1 MiB): razao LZAV 13,78x, Lizard 17
+13,78x, LZ4 13,21x, LZF/LZFX 11,73x, FastLZ 11,64x, Snappy 8,67x, LZJB 6,32x;
+detalhes em `docs/resultados.md`. Limitacoes assumidas: **GPU em lote de
+LZ4/Snappy/LZF nao implementada** (codecs novos em CPU; fallback CPU com
+`gpurar_cuda`), Lizard 20..49 (LIZv1/Huffman) e LZ4 legacy frame fora; Python
+CLI/daemon/GUI ainda nao expoem os codecs novos (Onda 5). Ondas 2-5 permanecem
+planejadas (Zstd/FSE/LZFSE, LZMA2/bzip2/Brotli/PPMd/ZPAQ, legado e produto).
 
 ## Etapas implementadas
 

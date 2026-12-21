@@ -29,7 +29,7 @@
 
 #include "gpurar_core.cpp"
 
-static const int GPURAR_FUZZ_CODECS[] = {12, 13, 14, 15, 16, 29, 30};
+static const int GPURAR_FUZZ_CODECS[] = {3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 29, 30};
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     if (!data) return 0;
@@ -79,6 +79,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
             (void)codec_decode_payload(cid, buf.data(), buf.size(), orig, orig);
         } catch (...) {
         }
+    }
+    // Frames padrao LZ4/Snappy (Onda 1) tambem sao exercitados como stream.
+    try {
+        (void)codec_lz4_frame_dec(data, size, 4096);
+    } catch (...) {
+    }
+    try {
+        (void)codec_snappy_frame_dec(data, size, 4096);
+    } catch (...) {
     }
     return 0;
 }

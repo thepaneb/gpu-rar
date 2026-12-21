@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "gpurar_codec_api.h"
+#include "third_party/lzav.h"
 
 #ifdef _WIN32
 #define GPURAR_EXPORT __declspec(dllexport)
@@ -1778,6 +1779,63 @@ GPURAR_EXPORT int GPURAR_API(codec_descomprimir)(int id, const uint8_t* in, uint
         if (max_out > GPURAR_MAX_SAIDA_ABS) max_out = GPURAR_MAX_SAIDA_ABS;
         if (cb && n > 0) cb(0, n, user);
         std::vector<uint8_t> res = codec_decode_payload(id, in, (size_t)n, UINT64_MAX, max_out);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        if (cb) cb(n, n, user);
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+// Frames padrao de stream (Onda 1): LZ4 frame (id 3) e Snappy framing (id 4).
+GPURAR_EXPORT int GPURAR_API(codec_frame_comprimir)(
+    int id, const uint8_t* in, uint64_t n, int32_t nivel, gpurar_cb_progresso cb, void* user,
+    uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        const CodecDef* d = codec_por_id(id);
+        if (!d || (id != GPURAR_CODEC_LZ4 && id != GPURAR_CODEC_SNAPPY))
+            throw std::runtime_error("frame de stream so suportado para lz4 (3) e snappy (4)");
+        codec_validar_opcoes(*d, (int)nivel, 0);
+        if (n > GPURAR_MAX_SAIDA_ABS) throw std::runtime_error("entrada grande demais para frame");
+        static const uint8_t vazio = 0;
+        const uint8_t* ptr = in ? in : &vazio;
+        if (cb && n > 0) cb(0, n, user);
+        std::vector<uint8_t> res = (id == GPURAR_CODEC_LZ4)
+                                        ? codec_lz4_frame_enc(ptr, (size_t)n, (int)nivel)
+                                        : codec_snappy_frame_enc(ptr, (size_t)n, (int)nivel);
+        if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
+        if (cb) cb(n, n, user);
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
+GPURAR_EXPORT int GPURAR_API(codec_frame_descomprimir)(
+    int id, const uint8_t* in, uint64_t n, uint64_t max_out, gpurar_cb_progresso cb,
+    void* user, uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (n > 0 && !in) throw std::runtime_error("entrada nula");
+        if (id != GPURAR_CODEC_LZ4 && id != GPURAR_CODEC_SNAPPY)
+            throw std::runtime_error("frame de stream so suportado para lz4 (3) e snappy (4)");
+        if (max_out > GPURAR_MAX_SAIDA_ABS) max_out = GPURAR_MAX_SAIDA_ABS;
+        if (cb && n > 0) cb(0, n, user);
+        std::vector<uint8_t> res = (id == GPURAR_CODEC_LZ4)
+                                        ? codec_lz4_frame_dec(in, (size_t)n, max_out)
+                                        : codec_snappy_frame_dec(in, (size_t)n, max_out);
         if (!copiar_saida(res, out, out_len)) throw std::runtime_error("falha de memoria");
         if (cb) cb(n, n, user);
         return 0;

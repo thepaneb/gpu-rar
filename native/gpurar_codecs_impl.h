@@ -71,6 +71,9 @@ inline void codec_put_le32(uint8_t* p, uint32_t v) {
     p[3] = (uint8_t)(v >> 24);
 }
 
+// Codecs LZ rapidos da Onda 1 + frames LZ4/Snappy.
+#include "gpurar_codecs_lz_impl.h"
+
 // ---------------------------------------------------------------------------
 // Mini-header do payload (16 bytes) - layout em gpurar_codec_api.h
 // ---------------------------------------------------------------------------
@@ -967,14 +970,14 @@ const CodecDef kCodecs[] = {
     {0, "stored", "armazenamento sem compressao (fallback automatico de chunks incompressiveis)", "proprio", 'A', 0, 0, 0, 0, 0},
     {1, "alg1", "BWT + RLE + Huffman (formato .gpurar original, byte-identico ao Python)", "proprio", 'A', 1, 1, 0, 0, 0},
     {2, "alg2", "BWT + MTF + RLE + Huffman (padrao .gpurar, byte-identico ao Python)", "proprio", 'A', 1, 1, 0, 0, 0},
-    {3, "lz4", "LZ4 (+HC/frame) - Onda 1", "BSD-2-Clause", 'A', 0, 0, 0, 0, 0},
-    {4, "snappy", "Snappy raw/framing - Onda 1", "BSD-3-Clause", 'A', 0, 0, 0, 0, 0},
-    {5, "lzf", "LZF (liblzf) - Onda 1", "BSD-style", 'A', 0, 0, 0, 0, 0},
-    {6, "fastlz", "FastLZ - Onda 1", "MIT", 'A', 0, 0, 0, 0, 0},
-    {7, "lzav", "LZAV - Onda 1", "MIT", 'A', 0, 0, 0, 0, 0},
-    {8, "lzjb", "LZJB (clean-room) - Onda 1", "algoritmo livre", 'A', 0, 0, 0, 0, 0},
-    {9, "lzfx", "LZFX - Onda 1", "BSD (verificar)", 'A', 0, 0, 0, 0, 0},
-    {10, "lizard", "Lizard/LZ5 - Onda 1", "BSD-2-Clause", 'A', 0, 0, 0, 0, 0},
+    {3, "lz4", "LZ4 block/frame/HC (formato LZ4 padrao; niveis 0..12=HC) - Onda 1", "BSD-2-Clause (formato livre)", 'A', 1, 0, 0, 12, CODEC_FILTROS_TODOS},
+    {4, "snappy", "Snappy raw block/framing (formato padrao) - Onda 1", "BSD-3-Clause (formato livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
+    {5, "lzf", "LZF (stream liblzf padrao) - Onda 1", "BSD-style (formato livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
+    {6, "fastlz", "FastLZ niveis 1/2 (stream FastLZ padrao) - Onda 1", "MIT (formato livre)", 'A', 1, 0, 1, 2, CODEC_FILTROS_TODOS},
+    {7, "lzav", "LZAV v7.2 (lzav.h vendorizado MIT, formato 4) - Onda 1", "MIT (lzav.h vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
+    {8, "lzjb", "LZJB (mapa 8 tokens, janela 1023, proprio) - Onda 1", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
+    {9, "lzfx", "LZFX (alias compativel LZF; streams 100% LZF) - Onda 1", "BSD (formato LZF)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
+    {10, "lizard", "Lizard/LZ5 niveis 10..19 (codewords LZ4; LIZv1/Huffman fora) - Onda 1", "BSD-2-Clause", 'A', 1, 0, 10, 19, CODEC_FILTROS_TODOS},
     {11, "lzo", "LZO (clean-room; referencia GPL) - Faixa B fora do escopo atual", "algoritmo livre / ref GPL", 'B', 0, 0, 0, 0, 0},
     {12, "rle", "RLE PackBits (literais 1..128, runs 2..128) - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {13, "lzss", "LZSS janela 4 KiB, match 3..18, flags MSB (formato proprio) - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
@@ -1021,6 +1024,21 @@ bool codec_existe_implementado(int id) {
 std::vector<uint8_t> codec_encode_body(int id, const uint8_t* in, size_t n, int nivel) {
     (void)nivel;
     switch (id) {
+        case GPURAR_CODEC_LZ4:
+            return codec_lz4_block_enc(in, n, nivel);
+        case GPURAR_CODEC_SNAPPY:
+            return codec_snappy_block_enc(in, n, nivel);
+        case GPURAR_CODEC_LZF:
+        case GPURAR_CODEC_LZFX:
+            return codec_lzf_enc(in, n);
+        case GPURAR_CODEC_FASTLZ:
+            return codec_fastlz_enc(in, n, nivel);
+        case GPURAR_CODEC_LZAV:
+            return codec_lzav_enc(in, n, nivel);
+        case GPURAR_CODEC_LZJB:
+            return codec_lzjb_enc(in, n, nivel);
+        case GPURAR_CODEC_LIZARD:
+            return codec_lizard_enc(in, n, nivel);
         case GPURAR_CODEC_RLE:
             return codec_rle_enc(in, n);
         case GPURAR_CODEC_LZSS:
@@ -1044,6 +1062,21 @@ std::vector<uint8_t> codec_encode_body(int id, const uint8_t* in, size_t n, int 
 
 std::vector<uint8_t> codec_decode_body(int id, const uint8_t* p, size_t len, uint64_t expected) {
     switch (id) {
+        case GPURAR_CODEC_LZ4:
+            return codec_lz4_block_dec(p, len, expected);
+        case GPURAR_CODEC_SNAPPY:
+            return codec_snappy_block_dec(p, len, expected);
+        case GPURAR_CODEC_LZF:
+        case GPURAR_CODEC_LZFX:
+            return codec_lzf_dec(p, len, expected);
+        case GPURAR_CODEC_FASTLZ:
+            return codec_fastlz_dec(p, len, expected);
+        case GPURAR_CODEC_LZAV:
+            return codec_lzav_dec(p, len, expected);
+        case GPURAR_CODEC_LZJB:
+            return codec_lzjb_dec(p, len, expected);
+        case GPURAR_CODEC_LIZARD:
+            return codec_lizard_dec(p, len, expected);
         case GPURAR_CODEC_RLE:
             return codec_rle_dec(p, len, expected);
         case GPURAR_CODEC_LZSS:
@@ -1068,9 +1101,14 @@ std::vector<uint8_t> codec_decode_body(int id, const uint8_t* p, size_t len, uin
 }
 
 void codec_validar_opcoes(const CodecDef& d, int nivel, int filtro) {
-    if (nivel < d.nivel_min || nivel > d.nivel_max)
+    if (d.nivel_min == 0 && d.nivel_max == 0) {
+        if (nivel != 0)
+            throw std::runtime_error(std::string("codec ") + d.nome + " nao aceita nivel (use 0)");
+    } else if (nivel != 0 && (nivel < d.nivel_min || nivel > d.nivel_max)) {
         throw std::runtime_error(std::string("nivel invalido para o codec ") + d.nome +
-                                 " (use 0; niveis serao adicionados nas proximas ondas)");
+                                 " (0=default; niveis " + std::to_string(d.nivel_min) + ".." +
+                                 std::to_string(d.nivel_max) + ")");
+    }
     if (filtro < GPURAR_FILTRO_NENHUM || filtro > GPURAR_FILTRO_MAX)
         throw std::runtime_error("filtro invalido");
     if ((d.filtros & (1 << filtro)) == 0)

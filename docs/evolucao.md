@@ -110,9 +110,9 @@ mercado estão marcadas como **[estimado]**.
   CLI Rust (cargo) e módulos CUDA (`gpurar_cuda`, `lz77_native`,
   `deflate_pack`, `inflate_native`, `rans_native`) se houver `nvcc`+CCCL;
   `tools/gerar_release_unix.sh` gera wheel da plataforma e tarball da CLI +
-  bibliotecas. Validado no CI Linux/macOS (execução e testes das 12 suítes).
+  bibliotecas. Validado no CI Linux/macOS (execução e testes das 13 suítes).
 - **CI**: `.github/workflows/ci.yml` roda em `windows-latest`,
-  `ubuntu-latest` e `macos-latest`, compila os nativos CPU, roda as 12 suítes
+  `ubuntu-latest` e `macos-latest`, compila os nativos CPU, roda as 13 suítes
   e publica artefatos (`native/*.dll|exe|so|dylib` e `native/gpurar-native`);
   `cuda.yml` (workflow_dispatch, runner self-hosted GPU) compila/testa CUDA;
   `fuzz.yml` roda fuzz noturno com seeds; `release.yml` publica GitHub Release
@@ -578,6 +578,29 @@ plano completo em `docs/codecs-livres.md`)**
   `ci.yml` e `cuda.yml`. Resultados em `docs/resultados.md` (4 MiB misto, CLI,
   mediana de 7, CPU). Decisões: Onda 0 primeiro, estratégia híbrida, somente
   Faixa A por enquanto.
+- **Onda 1 (concluída em CPU/frames em 2026-12-21; `tests/test_codecs_lz.py`,
+  13ª suíte)**: `native/gpurar_codecs_lz_impl.h` implementa LZ4 block raw
+  (níveis 0..12; 0/1 fast, 2..12 HC), Snappy raw block, LZF (stream liblzf),
+  FastLZ níveis 1/2 (incluindo far do nível 2), LZAV v7.2 (header MIT
+  vendorizado em `native/third_party/lzav.h`, mref=5/formato 4), LZJB próprio,
+  LZFX (alias de streams 100% LZF) e Lizard/LZ5 níveis 10..19 (codewords LZ4,
+  blocos de 128 KiB, 5 streams; observação: nesse modo o nibble baixo do token
+  é o literal e o alto é match-4). Frames padrão via
+  `gpurar_core_codec_frame_comprimir/descomprimir` e CLI
+  `gpurar-native codec <compress|decompress> ... --frame`: LZ4 frame (FLG
+  0x6C/BD 0x40, content size/checksums xxh32; decoder aceita blocos
+  dependentes e frames concatenados; legacy obsoleto fora) e Snappy framing
+  (chunks 0x00/0x01 com CRC32C mascarado); `--nivel` validado por codec
+  (LZ4 0..12, FastLZ 1..2, Lizard 10..19; 0=default), `--frame` só em
+  `codec`/LZ4/Snappy. Testes: referências Python puras (LZ4 block/frame,
+  Snappy raw/framing, LZF, FastLZ 1/2, LZJB, Lizard 10..19) nos dois sentidos,
+  filtros/níveis/truncamentos/`max_out`, CLI `.gpurar`/`codec`/JSON/progresso
+  e validação local extra contra lz4, python-snappy, liblzf, FastLZ e Lizard
+  de referência. Resultados em `docs/resultados.md` (4 MiB misto, CLI, mediana
+  de 7, CPU). **Pendente/assumido**: GPU em lote de LZ4/Snappy/LZF não
+  implementada nesta passada (codecs novos em CPU; fallback CPU com
+  `gpurar_cuda`); Lizard níveis 20..49 (LIZv1/Huffman) e LZ4 legacy frame não
+  incluídos.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
@@ -620,6 +643,8 @@ plano completo em `docs/codecs-livres.md`)**
 - Núcleo nativo sem torch: `native/gpurar_core.cpp` (`.gpurar` + Deflate/ZIP
   + APIs de progresso/limite), `native/gpurar_codec_api.h` e
   `native/gpurar_codecs_impl.h` (registro/API e codecs da Onda 0),
+  `native/gpurar_codecs_lz_impl.h` (codecs/frames da Onda 1),
+  `native/third_party/lzav.h` (LZAV v7.2 MIT vendorizado),
   `native/gpurar_cuda.cu` (alg2 + Deflate/ZIP CUDA + DP paralelo),
   `native/lz77_native.cu`, `native/deflate_pack.cu`, `native/inflate_native.cu`,
   `native/lz77_cpu.cpp`, `native/fuzz_target.cpp` (alvo libFuzzer/ASan); CLI
@@ -638,11 +663,11 @@ plano completo em `docs/codecs-livres.md`)**
   `tools/build_fuzz_asan.ps1`, `setup.py`, `pyproject.toml`, `MANIFEST.in`.
 - CI/workflows: `.github/workflows/ci.yml`, `release.yml`, `cuda.yml`,
   `fuzz.yml` (fuzz Python, ASan/libFuzzer e lint), `.github/actionlint.yaml`.
-- Testes (12 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
+- Testes (13 suítes): `tests/test_roundtrip.py`, `test_arquivo.py`,
   `test_mtf_par.py`, `test_native.py`, `test_zip_deflate.py`, `test_cli.py`,
   `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,
-  `test_progresso_workers.py`, `test_fuzz_nativo.py`, `test_codecs.py`;
-  backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
+  `test_progresso_workers.py`, `test_fuzz_nativo.py`, `test_codecs.py`,
+  `test_codecs_lz.py`; backend desktop: `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
 - Catálogo/plano de codecs livres e de patentes expiradas (Fase 6):
   `docs/codecs-livres.md`; avisos de licenças: `THIRD_PARTY_NOTICES.md`.
 - Resultados que embasam os números: `docs/resultados.md`,
