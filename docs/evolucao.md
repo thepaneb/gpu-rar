@@ -936,6 +936,12 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   certificado). Sem certificado de CA no ambiente a release sai sem
   assinatura; com `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD` o passo
   [6/7] de `tools/gerar_release.ps1` assina os `.exe`/`.msi`.
+- **CAB (MS-CAB) NONE/MSZIP — leitura (concluída em 2026-12-21)**: `uncab`
+  (Python `gpurar/cab.py` + Rust CLI) extrai cabinets NONE/MSZIP, rejeita
+  Quantum/LZX/multi-volume com erro claro, valida assinatura/versão/offsets/
+  tamanhos/nomes seguros e aplica `--limite-mib`. GUI Tk + desktop Tauri
+  mapeiam "Extrair CAB". `tests/test_cab.py` cobre roundtrip, reserve, erros,
+  `ops.op_uncab` e CLIs Python/Rust. 7z segue pendente.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

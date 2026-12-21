@@ -653,6 +653,7 @@ Uso:
   gpurar-native inflate <entrada> [-o saida] [--motor auto|cpu|cuda] [--limite-mib N] [--json]
   gpurar-native zip <arquivos...> [-o saida.zip] [--metodo auto|deflate|stored] [--chunk-mib N] [--parsing guloso|otimo] [--podar N] [--iteracoes N] [--workers N] [--motor auto|cpu|cuda] [--json]
   gpurar-native unzip <arquivo.zip> [-o pasta] [--motor auto|cpu|cuda] [--limite-mib N] [--json]
+  gpurar-native uncab <arquivo.cab> [-o pasta] [--limite-mib N] [--json]
   gpurar-native container <compress|decompress> <entrada> [-o saida] [--formato auto|gzip|bz2|xz|lzma|zst|br|lz4|lzfse|z|zpaq|lzh] [--nivel N] [--limite-mib N] [--json]
   gpurar-native tar <arquivos...> [-o saida.tar[.gz|.bz2|.xz|.zst|.br|.lz4|.lzfse|.lzma]] [--formato auto|tar|gzip|bz2|xz|lzma|zst|br|lz4|lzfse] [--nivel N] [--json]
   gpurar-native untar <arquivo.tar[.gz|.bz2|.xz|.zst|.br|.lz4|.lzfse|.lzma]> [-o pasta] [--formato auto|tar|gzip|bz2|xz|lzma|zst|br|lz4|lzfse] [--limite-mib N] [--json]
@@ -738,7 +739,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     }
     let comando = argv[0].clone();
     if !matches!(comando.as_str(), "compress" | "decompress" | "deflate" | "inflate" | "zip" |
-                 "unzip" | "codecs" | "codec" | "container" | "tar" | "untar") {
+                 "unzip" | "uncab" | "codecs" | "codec" | "container" | "tar" | "untar") {
         return Err(format!("comando desconhecido: {comando} (use --help)"));
     }
     let mut pos: Vec<String> = Vec::new();
@@ -920,7 +921,7 @@ fn emitir_final(
         println!(
             "{{\"ok\": true, \"comando\": \"{}\", \"formato\": \"{}\", \"saida\": \"{}\", \"entrada_bytes\": {}, \"saida_bytes\": {}, \"razao\": {:.4}, \"tempo_ms\": {:.2}, \"mib_s\": {:.2}, \"motor\": \"{}\"{}}}",
             comando,
-            if comando == "zip" || comando == "unzip" { "zip" } else if comando == "compress" || comando == "decompress" { "gpurar" } else { "deflate" },
+            if comando == "zip" || comando == "unzip" || comando == "uncab" { "zip" } else if comando == "compress" || comando == "decompress" { "gpurar" } else { "deflate" },
             json_esc(saida),
             dados_len, out_len, razao, tempo_ms, mib_s, json_esc(motor), campo_extra
         );
@@ -2118,8 +2119,183 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                          mib_s, tempo_ms, &motor_json, &txt, args.json, &extra);
             Ok(())
         }
+
+        "uncab" => {
+            let entrada = &args.entradas[0];
+            let blob = fs::read(entrada).map_err(|e| format!("erro lendo {entrada}: {e}"))?;
+            let out_dir: PathBuf = match &args.saida {
+                Some(s) => PathBuf::from(s),
+                None => {
+                    let p = Path::new(entrada);
+                    let s = p.file_stem().and_then(|x| x.to_str()).unwrap_or("extraido");
+                    PathBuf::from(s)
+                }
+            };
+            fs::create_dir_all(&out_dir).map_err(|e| format!("erro criando {}: {e}", out_dir.display()))?;
+            let t0 = Instant::now();
+            let arquivos = extrair_cab(&core, &blob, &out_dir, limite_bytes, args.progresso)?;
+            let total_escrito: u64 = arquivos.iter().map(|(_, s)| *s as u64).sum();
+            let dt = t0.elapsed().as_secs_f64();
+            let mib_s = if dt > 0.0 { total_escrito as f64 / (1<<20) as f64 / dt } else { 0.0 };
+            let tempo_ms = dt * 1000.0;
+            let txt = format!("{} -> {}/: {} arquivo(s), {} -> {} bytes ({:.1} MiB/s, {:.0} ms, cab NONE/MSZIP)",
+                              entrada, out_dir.display(), arquivos.len(), blob.len(), total_escrito, mib_s, tempo_ms);
+            let arqs_json: Vec<String> = arquivos.iter().map(|(e,_)| format!("\"{}\"", json_esc(e))).collect();
+            let extra = format!("\"entrada\": \"{}\", \"arquivos\": [{}], \"n_arquivos\": {}",
+                                json_esc(entrada), arqs_json.join(", "), arquivos.len());
+            let motor_json = format!("nativo_cpu_core_{}", core.versao());
+            emitir_final("uncab", blob.len(), total_escrito as usize, &out_dir.to_string_lossy(), 0.0,
+                         mib_s, tempo_ms, &motor_json, &txt, args.json, &extra);
+            Ok(())
+        }
         _ => Err("comando desconhecido".to_string()),
     }
+}
+
+
+
+fn cab_u16(b: &[u8], off: usize) -> Result<u16, String> {
+    if off + 2 > b.len() { return Err("CAB: truncado".to_string()); }
+    Ok(u16::from_le_bytes([b[off], b[off+1]]))
+}
+fn cab_u32(b: &[u8], off: usize) -> Result<u32, String> {
+    if off + 4 > b.len() { return Err("CAB: truncado".to_string()); }
+    Ok(u32::from_le_bytes([b[off], b[off+1], b[off+2], b[off+3]]))
+}
+
+fn extrair_cab(core: &Core, blob: &[u8], out_dir: &Path, limite: u64, progresso: bool) -> Result<Vec<(String, usize)>, String> {
+    if blob.len() < 36 || &blob[0..4] != b"MSCF" { return Err("CAB: assinatura MSCF ausente".to_string()); }
+    let cb_cabinet = cab_u32(blob, 8)? as usize;
+    let coff_files = cab_u32(blob, 16)? as usize;
+    let ver_minor = blob[24];
+    let ver_major = blob[25];
+    let c_folders = cab_u16(blob, 26)? as usize;
+    let c_files = cab_u16(blob, 28)? as usize;
+    let flags = cab_u16(blob, 30)? as usize;
+    if cb_cabinet > blob.len() || cb_cabinet < 36 { return Err("CAB: cbCabinet inválido".to_string()); }
+    if ver_major != 1 { return Err(format!("CAB: versão não suportada {ver_major}.{ver_minor}")); }
+    if (flags & 0x0003) != 0 { return Err("CAB: cabinet multi-volume (prev/next) não suportado".to_string()); }
+    let mut off = 36usize;
+    let mut cb_cf_folder = 0usize;
+    let mut cb_cf_data = 0usize;
+    if (flags & 0x0004) != 0 {
+        if off + 4 > blob.len() { return Err("CAB: reserve truncado".to_string()); }
+        let cb_cf_header = cab_u16(blob, off)? as usize;
+        cb_cf_folder = blob[off+2] as usize;
+        cb_cf_data = blob[off+3] as usize;
+        off += 4;
+        if off + cb_cf_header > blob.len() { return Err("CAB: reserve header truncado".to_string()); }
+        off += cb_cf_header;
+    }
+    if coff_files > cb_cabinet { return Err("CAB: coffFiles fora do cabinet".to_string()); }
+    // folders
+    let mut folders: Vec<(usize, usize, u16)> = Vec::new();
+    let mut foff = off;
+    for _ in 0..c_folders {
+        if foff + 8 + cb_cf_folder > blob.len() { return Err("CAB: pasta truncada".to_string()); }
+        let coff_cab_start = cab_u32(blob, foff)? as usize;
+        let nblocks = cab_u16(blob, foff + 4)? as usize;
+        let type_compress = cab_u16(blob, foff + 6)?;
+        foff += 8 + cb_cf_folder;
+        let t = type_compress & 0x000F;
+        match t {
+            0 | 1 => {}
+            2 => return Err("CAB: compressão Quantum não suportada".to_string()),
+            3 => return Err("CAB: compressão LZX não suportada (Faixa B; apenas NONE/MSZIP)".to_string()),
+            _ => return Err(format!("CAB: tipo de compressão desconhecido ({t})")),
+        }
+        if coff_cab_start > cb_cabinet { return Err("CAB: coffCabStart fora do cabinet".to_string()); }
+        folders.push((coff_cab_start, nblocks, type_compress));
+    }
+    // files
+    let mut files: Vec<(String, u32, u32, u16)> = Vec::new();
+    let mut po = coff_files;
+    for _ in 0..c_files {
+        if po + 16 > blob.len() { return Err("CAB: arquivo truncado".to_string()); }
+        let cb_file = cab_u32(blob, po)?;
+        let uoff_folder_start = cab_u32(blob, po + 4)?;
+        let i_folder = cab_u16(blob, po + 8)?;
+        po += 16;
+        let rel = blob.get(po..cb_cabinet).ok_or_else(|| "CAB: nome fora do cabinet".to_string())?;
+        let Some(zpos) = rel.iter().position(|&x| x == 0) else { return Err("CAB: nome sem terminador".to_string()); };
+        let name = String::from_utf8_lossy(&rel[..zpos]).to_string();
+        po = po + zpos + 1;
+        if (i_folder as usize) >= c_folders { return Err(format!("CAB: iFolder inválido ({i_folder})")); }
+        if name.is_empty() { return Err("CAB: nome vazio".to_string()); }
+        files.push((name, cb_file, uoff_folder_start, i_folder));
+    }
+    let mut total_decl: u64 = 0;
+    for f in &files {
+        total_decl += f.1 as u64;
+        if total_decl > limite { return Err(format!("CAB: saída declarada excede o limite ({limite} bytes)")); }
+    }
+    // decode referenced folders
+    let mut needed: Vec<usize> = files.iter().map(|f| f.3 as usize).collect();
+    needed.sort();
+    needed.dedup();
+    let mut folder_out: std::collections::BTreeMap<usize, Vec<u8>> = std::collections::BTreeMap::new();
+    let mut total_out: u64 = 0;
+    for idx in needed {
+        let (coff_cab_start, nblocks, type_compress) = folders[idx];
+        let t = type_compress & 0x000F;
+        let mut out: Vec<u8> = Vec::new();
+        let mut boff = coff_cab_start;
+        for _bi in 0..nblocks {
+            if boff + 8 > blob.len() { return Err("CAB: CFDATA truncado".to_string()); }
+            let cb_data = cab_u16(blob, boff + 4)? as usize;
+            let cb_uncomp = cab_u16(blob, boff + 6)? as usize;
+            boff += 8;
+            if cb_uncomp > 32768 { return Err("CAB: cbUncomp inválido (>32768)".to_string()); }
+            let total = boff + cb_data + cb_cf_data;
+            if total > blob.len() || total > cb_cabinet { return Err("CAB: bloco CFDATA fora do cabinet".to_string()); }
+            let payload = &blob[boff..boff+cb_data];
+            boff = total;
+            let chunk: Vec<u8> = match t {
+                0 => {
+                    if cb_data != cb_uncomp { return Err("CAB: bloco NONE com cbData!=cbUncomp".to_string()); }
+                    payload.to_vec()
+                }
+                1 => {
+                    if payload.len() < 2 || &payload[0..2] != b"CK" { return Err("CAB/MSZIP: assinatura CK ausente".to_string()); }
+                    let dec = core.deflate_decompress(&payload[2..], cb_uncomp as u64, false)?;
+                    if dec.len() != cb_uncomp { return Err(format!("CAB/MSZIP: tamanho descomprimido {} != esperado {cb_uncomp}", dec.len())); }
+                    dec
+                }
+                _ => return Err("CAB: compressão não suportada".to_string()),
+            };
+            total_out += chunk.len() as u64;
+            if total_out > limite { return Err(format!("CAB: saída excede o limite ({limite} bytes)")); }
+            out.extend_from_slice(&chunk);
+            if progresso { emitir_progresso_json("uncab", total_out, if total_decl>0{total_decl}else{total_out}); }
+        }
+        folder_out.insert(idx, out);
+    }
+    // extract files
+    let mut result: Vec<(String, usize)> = Vec::new();
+    let mut total_escrito: u64 = 0;
+    for (name, size, uoff, ifolder) in &files {
+        let data = folder_out.get(&(*ifolder as usize)).ok_or_else(|| "CAB: pasta ausente".to_string())?;
+        let start = *uoff as usize;
+        let end = start + (*size as usize);
+        if end > data.len() { return Err(format!("CAB: arquivo fora da pasta: {name}")); }
+        let nome_norm = name.replace('\\', "/");
+        if nome_norm.starts_with('/') || nome_norm.contains(':') ||
+            nome_norm.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..") {
+            return Err(format!("caminho inseguro no CAB: {name:?}"));
+        }
+        let mut destino = out_dir.to_path_buf();
+        for seg in nome_norm.split('/') { destino.push(seg); }
+        if let Some(parent) = destino.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| format!("erro criando pasta: {e}"))?;
+            }
+        }
+        fs::write(&destino, &data[start..end]).map_err(|e| format!("erro escrevendo {}: {e}", destino.display()))?;
+        total_escrito += *size as u64;
+        result.push((nome_norm, *size as usize));
+    }
+    if progresso { emitir_progresso_json("uncab", total_escrito, total_escrito); }
+    Ok(result)
 }
 
 fn main() -> ExitCode {

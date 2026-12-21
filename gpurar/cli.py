@@ -16,7 +16,7 @@ from pathlib import Path
 from . import __version__
 
 _COMANDOS = ("bench", "compress", "decompress", "deflate", "inflate", "zip",
-             "unzip", "tar", "untar", "codecs", "codec", "container", "gui", "daemon")
+             "unzip", "uncab", "tar", "untar", "codecs", "codec", "container", "gui", "daemon")
 
 
 def _emitir(args: argparse.Namespace, texto: str, obj: dict) -> None:
@@ -209,6 +209,17 @@ def _rodar_unzip(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rodar_uncab(args: argparse.Namespace) -> int:
+    from . import ops
+    r = ops.op_uncab(args.entrada, saida=args.saida, limite_mib=args.limite_mib,
+                     progresso=_progresso(args, "uncab"))
+    txt = (f"{r['entrada']} -> {r['saida']}/: {r['n_arquivos']} arquivo(s), "
+           f"{r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"({r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, cab NONE/MSZIP)")
+    _emitir(args, txt, r)
+    return 0
+
+
 def _rodar_codecs(args: argparse.Namespace) -> int:
     from . import ops
     r = ops.op_codecs()
@@ -363,6 +374,15 @@ def main(argv: list[str] | None = None) -> int:
     _add_json(punz)
     _add_progresso(punz)
 
+    pcab = sub.add_parser("uncab", help="extrai um CAB (MS-CAB; compressão NONE/MSZIP; Quantum/LZX rejeitados)")
+    pcab.add_argument("entrada", help="arquivo .cab")
+    pcab.add_argument("-o", "--saida", default=None,
+                      help="pasta de saída (default: nome do cab sem extensão)")
+    pcab.add_argument("--limite-mib", type=float, default=1024.0,
+                      help="limite de expansão em MiB (default 1024)")
+    _add_json(pcab)
+    _add_progresso(pcab)
+
     pcs = sub.add_parser("codecs", help="lista o catálogo de codecs, contêineres e perfis")
     _add_json(pcs)
 
@@ -446,6 +466,8 @@ def main(argv: list[str] | None = None) -> int:
             return _rodar_zip(args)
         if args.cmd == "unzip":
             return _rodar_unzip(args)
+        if args.cmd == "uncab":
+            return _rodar_uncab(args)
         if args.cmd == "tar":
             return _rodar_tar(args)
         if args.cmd == "untar":

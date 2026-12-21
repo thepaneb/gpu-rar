@@ -15,7 +15,7 @@ from pathlib import Path
 __all__ = [
     "executar", "op_compress", "op_decompress", "op_deflate", "op_inflate",
     "op_zip", "op_unzip", "op_codecs", "op_codec", "op_container",
-    "op_tar", "op_untar",
+    "op_tar", "op_untar", "op_uncab",
 ]
 
 _EXT_FORMATO = {
@@ -616,6 +616,36 @@ def op_untar(entrada, saida=None, formato: str = "auto", limite_mib: float = 102
     }
 
 
+def op_uncab(entrada, saida=None, limite_mib: float = 1024.0, progresso=None) -> dict:
+    from . import cab
+    entrada = Path(entrada)
+    blob = entrada.read_bytes()
+    limite_bytes = int(float(limite_mib) * (1 << 20))
+    if limite_bytes <= 0:
+        raise ValueError("limite-mib deve ser >= 1")
+    t0 = time.perf_counter()
+    dados = cab.ler_cab(blob, limite_bytes=limite_bytes, progresso=progresso)
+    dt_leitura = time.perf_counter() - t0
+    raiz = Path(saida) if saida else Path(entrada.stem or "extraido")
+    raiz.mkdir(parents=True, exist_ok=True)
+    total = 0
+    for nome, conteudo in dados.items():
+        extrair_seguro(nome, conteudo, raiz)
+        total += len(conteudo)
+    dt = time.perf_counter() - t0
+    mib_s = (total / (1 << 20)) / dt if dt > 0 else 0.0
+    return {
+        "ok": True, "comando": "uncab", "formato": "cab",
+        "entrada": str(entrada), "saida": str(raiz),
+        "arquivos": list(dados.keys()), "n_arquivos": len(dados),
+        "entrada_bytes": len(blob), "saida_bytes": total,
+        "tempo_ms": round(dt * 1e3, 2), "decode_ms": round(dt_leitura * 1e3, 2),
+        "mib_s": round(mib_s, 2), "device": "cpu",
+        "codec": "cab", "limite_mib": limite_mib,
+        "compressao_suportada": "none,mszip",
+    }
+
+
 _FUNCOES = {
     "codecs": op_codecs,
     "compress": op_compress,
@@ -624,13 +654,14 @@ _FUNCOES = {
     "inflate": op_inflate,
     "zip": op_zip,
     "unzip": op_unzip,
+    "uncab": op_uncab,
     "codec": op_codec,
     "container": op_container,
     "tar": op_tar,
     "untar": op_untar,
 }
 
-_COM_PROGRESSO = {"compress", "decompress", "deflate", "zip", "unzip", "codec",
+_COM_PROGRESSO = {"compress", "decompress", "deflate", "zip", "unzip", "uncab", "codec",
                   "container", "tar", "untar"}
 
 

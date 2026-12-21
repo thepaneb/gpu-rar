@@ -2845,3 +2845,20 @@ Data: **2026-12-21**.
   nao foram instalados silenciosamente nesta rodada (apenas compilados com
   sucesso/verificacao do empacotador); portatil Python (`-ComPortatil`) nao
   foi regenerado.
+
+## Fase 6 - CAB (MS-CAB) leitura NONE/MSZIP
+
+Data: **2026-12-21**.
+
+- **Implementado**: `gpurar/cab.py` (parser CAB + CFDATA) com suporte a
+  `tcompTYPE_NONE` e `tcompTYPE_MSZIP` (CK + Deflate raw por bloco, saída
+  limitada a 32768 bytes/bloco); rejeição explícita de Quantum, LZX e
+  multi-volume (`prev/next`). Valida MSCF, versão, `cbCabinet`, offsets,
+  reserve header/folder/data, nomes seguros (sem `..`/absoluto/drive) e limite
+  total (`--limite-mib`). `ops.op_uncab`, CLI Python `uncab`, CLI Rust `uncab`,
+  GUI Tk "Extrair CAB", desktop Tauri operação `uncab`.
+- **Testes**: `tests/test_cab.py` (NONE/MSZIP, reserve, erros de assinatura/
+  versão/LZX/Quantum/multi-volume/truncado/limite/traversal, `ops.op_uncab`,
+  CLI Python/Rust JSON). 18 suítes anteriores + `test_cab.py` verdes.
+- **Limitações**: sem Quantum/LZX (Faixa B/C), sem multi-volume, sem escrita
+  de CAB, sem verificação de checksum CFDATA.

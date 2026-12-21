@@ -950,6 +950,15 @@ certificado). A release sai sem assinatura por nao haver certificado de CA no
 ambiente; definir `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD` e rodar
 `tools/gerar_release.ps1` assina todos os `.exe`/`.msi`.
 
+**CAB (MS-CAB) NONE/MSZIP - leitura (concluido em 2026-12-21)**: novo comando
+`uncab` (Python + Rust CLI) extrai CABs com compressao NONE (0) e MSZIP (1,
+Deflate por bloco CFDATA com assinatura CK), rejeitando explicitamente Quantum
+(2) e LZX (3, Faixa B) e cabinets multi-volume. Validacao de assinatura/versao/
+offsets/tamanhos/nomes seguros e limite de saida (`--limite-mib`). GUI Tk com
+operacao "Extrair CAB"; desktop Tauri com `uncab` mapeado. `tests/test_cab.py`
+cobre NONE/MSZIP/reserve, erros (LZX/Quantum/truncado/assinatura/limite/
+traversal), `ops.op_uncab` e CLIs Python/Rust.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |

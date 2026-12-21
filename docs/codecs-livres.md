@@ -997,8 +997,12 @@ CHANGELOG/SHA256SUMS. Pipeline Authenticode validado com
 timestamp, verificação por `Get-AuthenticodeSignature` e remoção do
 certificado). A release local sai sem assinatura por não haver certificado de
 CA no ambiente; definir `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD` e
-rodar `tools/gerar_release.ps1` assina os `.exe`/`.msi`. Próximo passo
-possível: revisar a entrega ou avaliar 7z/CAB (Faixa B).
+rodar `tools/gerar_release.ps1` assina os `.exe`/`.msi`. **CAB (MS-CAB) leitura NONE/MSZIP** concluída em 2026-12-21 (Faixa B parcial):
+comando `uncab` (Python + Rust CLI/desktop) extrai `tcompTYPE_NONE` e
+`tcompTYPE_MSZIP` (CK + Deflate raw por bloco CFDATA), rejeita Quantum/LZX e
+multi-volume, valida offsets/nomes/limite; `tests/test_cab.py` cobre roundtrip,
+reserve, erros e CLIs. 7z segue pendente. Próximo passo possível: implementar
+leitor 7z faseado ou revisar a entrega.
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

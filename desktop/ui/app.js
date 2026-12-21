@@ -19,6 +19,7 @@
     unzip: "Extrair ZIP",
     tar: "Criar TAR",
     untar: "Extrair TAR",
+    uncab: "Extrair CAB",
     codec_compress: "Comprimir codec",
     codec_decompress: "Descomprimir codec",
     container_compress: "Comprimir contêiner",
@@ -33,6 +34,7 @@
     unzip: "ZIP ↑",
     tar: "TAR ↓",
     untar: "TAR ↑",
+    uncab: "CAB ↑",
     codec_compress: "codec ↓",
     codec_decompress: "codec ↑",
     container_compress: "contêiner ↓",
@@ -141,6 +143,7 @@
         return f === "auto" || f === "" || f === "tar" ? `${arq}.tar` : `${arq}.tar.${extContainer(f)}`;
       }
       case "untar": return juntar(dir, semSufixoTar(base));
+      case "uncab": return juntar(dir, semExt(base));
       case "codec_compress": return `${arq}${cfg && cfg.frame ? ".frame" : ".codec"}`;
       case "codec_decompress": {
         const e = extDe(base);
@@ -158,6 +161,7 @@
     const base = baseNome(caminho);
     const lower = base.toLowerCase();
     if (lower === ".gpurar" || lower.endsWith(".gpurar")) return "gpurar_decompress";
+    if (lower.endsWith(".cab")) return "uncab";
     if (TAR_SUFIXOS.slice(0, -1).some((s) => lower.endsWith(s)) || lower.endsWith(".tar")) return "untar";
     if (base.endsWith(".Z")) return "container_decompress";
     const e = extDe(base);
