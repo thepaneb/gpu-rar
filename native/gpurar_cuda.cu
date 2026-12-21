@@ -2077,6 +2077,333 @@ bool compress_lzvn_small_gpu(const uint8_t* in, size_t n, size_t chunk_size, int
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// LZ4/Snappy/LZF (LZF/LZFX): encoder sequencial por chunk na GPU (1
+// thread/bloco, hash table uint16 em shared) para chunks pequenos (<=64 KiB),
+// gerando o stream completo no dispositivo (sem CUB/stream builder host).
+// ---------------------------------------------------------------------------
+__device__ __forceinline__ uint32_t dev_lz_hash4(const uint8_t* p) {
+    uint32_t v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+                 ((uint32_t)p[3] << 24);
+    return (v * 2654435761u) >> 19;  // 8192 buckets
+}
+
+__device__ __forceinline__ bool dev_lz4_emit_lit(uint8_t* dst, uint32_t cap, uint32_t& op,
+                                                 const uint8_t* src, uint32_t start,
+                                                 uint32_t lit, bool token_hi_only) {
+    uint32_t hi = lit < 15 ? lit : 15;
+    if (token_hi_only) {
+        if (op >= cap) return false;
+        dst[op++] = (uint8_t)(hi << 4);
+        if (lit >= 15) {
+            uint32_t v = lit - 15;
+            while (v >= 255) {
+                if (op >= cap) return false;
+                dst[op++] = 255;
+                v -= 255;
+            }
+            if (op >= cap) return false;
+            dst[op++] = (uint8_t)v;
+        }
+    }
+    if ((uint64_t)op + lit > (uint64_t)cap) return false;
+    for (uint32_t i = 0; i < lit; ++i) dst[op++] = src[start + i];
+    return true;
+}
+
+__device__ bool dev_enc_lz4_chunk(const uint8_t* src, uint32_t n, uint16_t* tab,
+                                  uint8_t* dst, uint32_t cap, uint32_t& out_len) {
+    uint32_t op = 0;
+    if (n < 13) {
+        if (!dev_lz4_emit_lit(dst, cap, op, src, 0, n, true)) return false;
+        out_len = op;
+        return true;
+    }
+    uint32_t pos = 0, anchor = 0;
+    while (pos + 12 <= n) {
+        uint32_t h = dev_lz_hash4(src + pos);
+        uint16_t c16 = tab[h];
+        tab[h] = (uint16_t)pos;
+        uint32_t best = 0, bdist = 0;
+        if (c16 != 0xFFFFu) {
+            uint32_t cand = (uint32_t)c16;
+            if (cand < pos) {
+                uint32_t dist = pos - cand;
+                if (dist <= 65535u) {
+                    uint32_t maxl = n - 5u - pos;
+                    if (maxl > 258u) maxl = 258u;
+                    uint32_t l = 0;
+                    while (l < maxl && src[cand + l] == src[pos + l]) ++l;
+                    if (l >= 4u) { best = l; bdist = dist; }
+                }
+            }
+        }
+        if (best >= 4u) {
+            uint32_t lit = pos - anchor;
+            uint32_t hi = lit < 15 ? lit : 15;
+            uint32_t ml = best - 4u;
+            uint32_t lo = ml < 15 ? ml : 15;
+            if (op >= cap) return false;
+            dst[op++] = (uint8_t)((hi << 4) | lo);
+            if (lit >= 15) {
+                uint32_t v = lit - 15;
+                while (v >= 255) {
+                    if (op >= cap) return false;
+                    dst[op++] = 255;
+                    v -= 255;
+                }
+                if (op >= cap) return false;
+                dst[op++] = (uint8_t)v;
+            }
+            if ((uint64_t)op + lit > (uint64_t)cap) return false;
+            for (uint32_t i = 0; i < lit; ++i) dst[op++] = src[anchor + i];
+            if (op + 2 > cap) return false;
+            dst[op++] = (uint8_t)(bdist & 255u);
+            dst[op++] = (uint8_t)((bdist >> 8) & 255u);
+            if (ml >= 15) {
+                uint32_t v = ml - 15;
+                while (v >= 255) {
+                    if (op >= cap) return false;
+                    dst[op++] = 255;
+                    v -= 255;
+                }
+                if (op >= cap) return false;
+                dst[op++] = (uint8_t)v;
+            }
+            pos += best;
+            anchor = pos;
+        } else {
+            ++pos;
+        }
+    }
+    if (!dev_lz4_emit_lit(dst, cap, op, src, anchor, n - anchor, true)) return false;
+    out_len = op;
+    return true;
+}
+
+__device__ __forceinline__ bool dev_snappy_lit(uint8_t* dst, uint32_t cap, uint32_t& op,
+                                               const uint8_t* src, uint32_t start,
+                                               uint32_t len) {
+    if (len == 0) return true;
+    uint32_t v = len - 1u;
+    if (v < 60u) {
+        if (op >= cap) return false;
+        dst[op++] = (uint8_t)(v << 2);
+    } else {
+        int nb = 1;
+        while (nb < 4 && (v >> (8 * nb)) != 0) ++nb;
+        if (op >= cap) return false;
+        dst[op++] = (uint8_t)((59 + nb) << 2);
+        for (int i = 0; i < nb; ++i) {
+            if (op >= cap) return false;
+            dst[op++] = (uint8_t)((v >> (8 * i)) & 255u);
+        }
+    }
+    if ((uint64_t)op + len > (uint64_t)cap) return false;
+    for (uint32_t i = 0; i < len; ++i) dst[op++] = src[start + i];
+    return true;
+}
+
+__device__ bool dev_enc_snappy_chunk(const uint8_t* src, uint32_t n, uint16_t* tab,
+                                     uint8_t* dst, uint32_t cap, uint32_t& out_len) {
+    uint32_t op = 0;
+    uint32_t v = n;
+    while (v >= 128u) {
+        if (op >= cap) return false;
+        dst[op++] = (uint8_t)((v & 127u) | 128u);
+        v >>= 7;
+    }
+    if (op >= cap) return false;
+    dst[op++] = (uint8_t)v;
+    if (n == 0) { out_len = op; return true; }
+    uint32_t pos = 0, lit_start = 0;
+    while (pos + 4 <= n) {
+        uint32_t h = dev_lz_hash4(src + pos);
+        uint16_t c16 = tab[h];
+        tab[h] = (uint16_t)pos;
+        uint32_t best = 0, bdist = 0;
+        if (c16 != 0xFFFFu) {
+            uint32_t cand = (uint32_t)c16;
+            if (cand < pos) {
+                uint32_t dist = pos - cand;
+                if (dist <= 65535u) {
+                    uint32_t maxl = n - pos;
+                    uint32_t l = 0;
+                    while (l < maxl && src[cand + l] == src[pos + l]) ++l;
+                    if (l >= 4u) { best = l; bdist = dist; }
+                }
+            }
+        }
+        if (best >= 4u) {
+            if (!dev_snappy_lit(dst, cap, op, src, lit_start, pos - lit_start)) return false;
+            uint32_t rem = best;
+            while (rem > 0) {
+                uint32_t chunk = rem < 64u ? rem : 64u;
+                if (op + 3 > cap) return false;
+                dst[op++] = (uint8_t)(((chunk - 1u) << 2) | 0x02u);
+                dst[op++] = (uint8_t)(bdist & 255u);
+                dst[op++] = (uint8_t)((bdist >> 8) & 255u);
+                rem -= chunk;
+            }
+            pos += best;
+            lit_start = pos;
+        } else {
+            ++pos;
+        }
+    }
+    if (!dev_snappy_lit(dst, cap, op, src, lit_start, n - lit_start)) return false;
+    out_len = op;
+    return true;
+}
+
+__device__ __forceinline__ bool dev_lzf_lit(uint8_t* dst, uint32_t cap, uint32_t& op,
+                                            const uint8_t* src, uint32_t start,
+                                            uint32_t len) {
+    uint32_t cur = start, rem = len;
+    while (rem > 0) {
+        uint32_t c = rem < 32u ? rem : 32u;
+        if (op + 1 + c > cap) return false;
+        dst[op++] = (uint8_t)(c - 1u);
+        for (uint32_t i = 0; i < c; ++i) dst[op++] = src[cur + i];
+        cur += c;
+        rem -= c;
+    }
+    return true;
+}
+
+__device__ bool dev_enc_lzf_chunk(const uint8_t* src, uint32_t n, uint16_t* tab,
+                                  uint8_t* dst, uint32_t cap, uint32_t& out_len) {
+    uint32_t op = 0;
+    if (n == 0) { out_len = 0; return true; }
+    uint32_t pos = 0, lit_start = 0;
+    while (pos + 4 <= n) {
+        uint32_t h = dev_lz_hash4(src + pos);
+        uint16_t c16 = tab[h];
+        tab[h] = (uint16_t)pos;
+        uint32_t best = 0, bdist = 0;
+        if (c16 != 0xFFFFu) {
+            uint32_t cand = (uint32_t)c16;
+            if (cand < pos) {
+                uint32_t dist = pos - cand;
+                if (dist <= 8192u) {
+                    uint32_t maxl = n - pos;
+                    if (maxl > 264u) maxl = 264u;
+                    uint32_t l = 0;
+                    while (l < maxl && src[cand + l] == src[pos + l]) ++l;
+                    if (l >= 3u) { best = l; bdist = dist; }
+                }
+            }
+        }
+        if (best >= 3u) {
+            if (!dev_lzf_lit(dst, cap, op, src, lit_start, pos - lit_start)) return false;
+            uint32_t off = bdist - 1u;
+            if (best <= 8u) {
+                if (op + 2 > cap) return false;
+                dst[op++] = (uint8_t)(((best - 2u) << 5) | (off >> 8));
+            } else {
+                if (op + 3 > cap) return false;
+                dst[op++] = (uint8_t)((7u << 5) | (off >> 8));
+                dst[op++] = (uint8_t)(best - 9u);
+            }
+            dst[op++] = (uint8_t)(off & 255u);
+            pos += best;
+            lit_start = pos;
+        } else {
+            ++pos;
+        }
+    }
+    if (!dev_lzf_lit(dst, cap, op, src, lit_start, n - lit_start)) return false;
+    out_len = op;
+    return true;
+}
+
+template <int ALG>
+__global__ void k_encode_lz_chunks(const uint8_t* __restrict__ in, uint32_t total,
+                                   uint32_t chunk_size, uint32_t nch,
+                                   uint8_t* __restrict__ out, uint32_t out_cap,
+                                   uint32_t* __restrict__ lens) {
+    __shared__ uint16_t tab[8192];
+    for (int b = threadIdx.x; b < 8192; b += blockDim.x) tab[b] = 0xFFFFu;
+    __syncthreads();
+    if (threadIdx.x != 0) return;
+    uint32_t ci = blockIdx.x;
+    if (ci >= nch) return;
+    uint32_t off = ci * chunk_size;
+    uint32_t n = total - off;
+    if (n > chunk_size) n = chunk_size;
+    const uint8_t* src = in + off;
+    uint8_t* dst = out + (size_t)ci * (size_t)out_cap;
+    uint32_t len = 0;
+    bool ok = false;
+    if (ALG == 3)
+        ok = dev_enc_lz4_chunk(src, n, tab, dst, out_cap, len);
+    else if (ALG == 4)
+        ok = dev_enc_snappy_chunk(src, n, tab, dst, out_cap, len);
+    else
+        ok = dev_enc_lzf_chunk(src, n, tab, dst, out_cap, len);
+    lens[ci] = ok ? len : 0xFFFFFFFFu;
+}
+
+bool compress_lz_small_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_size, int filtro,
+                           std::vector<std::vector<uint8_t>>& bodies) {
+    g_ultimo_gpu = false;
+    if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9)) return false;
+    if (!in || n == 0 || chunk_size == 0 || chunk_size > 65536 || n > 0xFFFFFFFFull)
+        return false;
+    size_t nch = (n + chunk_size - 1) / chunk_size;
+    if (nch > 0x7FFFFFFFull) return false;
+    uint32_t cap = (uint32_t)(chunk_size + (chunk_size >> 2) + 512);
+    size_t out_bytes = nch * (size_t)cap;
+    if (out_bytes > n * 4 + (1u << 20)) return false;
+    size_t lens_bytes = nch * sizeof(uint32_t);
+    if (!le_alloc(reinterpret_cast<void**>(&g_le.in), g_le.cap_in, n)) return false;
+    if (!le_alloc(reinterpret_cast<void**>(&g_le.out), g_le.cap_out, out_bytes)) return false;
+    if (!le_alloc(reinterpret_cast<void**>(&g_le.lens), g_le.cap_lens, lens_bytes)) return false;
+    if (cudaMemcpy(g_le.in, in, n, cudaMemcpyHostToDevice) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    const uint8_t* src_dev = g_le.in;
+    if (filtro != 0) {
+        if (n > 0x7FFFFFFFull) return false;
+        if (!le_alloc(reinterpret_cast<void**>(&g_le.filt), g_le.cap_filt, n)) return false;
+        if (!filtro_aplicar_chunks_dev(filtro, g_le.in, g_le.filt, n, chunk_size)) return false;
+        src_dev = g_le.filt;
+    }
+    if (alg == 3)
+        k_encode_lz_chunks<3><<<(unsigned)nch, 256>>>(src_dev, (uint32_t)n,
+                                                      (uint32_t)chunk_size, (uint32_t)nch,
+                                                      g_le.out, cap, g_le.lens);
+    else if (alg == 4)
+        k_encode_lz_chunks<4><<<(unsigned)nch, 256>>>(src_dev, (uint32_t)n,
+                                                      (uint32_t)chunk_size, (uint32_t)nch,
+                                                      g_le.out, cap, g_le.lens);
+    else
+        k_encode_lz_chunks<5><<<(unsigned)nch, 256>>>(src_dev, (uint32_t)n,
+                                                      (uint32_t)chunk_size, (uint32_t)nch,
+                                                      g_le.out, cap, g_le.lens);
+    if (cudaGetLastError() != cudaSuccess) return false;
+    std::vector<uint32_t> h_lens(nch);
+    if (cudaMemcpy(h_lens.data(), g_le.lens, lens_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    for (size_t i = 0; i < nch; ++i)
+        if (h_lens[i] == 0xFFFFFFFFu || h_lens[i] > cap) return false;
+    std::vector<uint8_t> h_out(out_bytes);
+    if (cudaMemcpy(h_out.data(), g_le.out, out_bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    bodies.assign(nch, {});
+    for (size_t i = 0; i < nch; ++i) {
+        bodies[i].assign(h_out.begin() + i * (size_t)cap,
+                         h_out.begin() + i * (size_t)cap + (size_t)h_lens[i]);
+    }
+    g_ultimo_gpu = true;
+    return true;
+}
+
 bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_size, int nivel,
                            int filtro, std::vector<std::vector<uint8_t>>& bodies) {
     (void)nivel;  // GPU usa matching LZ77 proprio (nivel/HC nao alteram o stream GPU)
@@ -2086,6 +2413,9 @@ bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_si
     if (n > 0xFFFFFFFFull) return false;
     if (alg == 25 && chunk_size <= 65536)
         return compress_lzvn_small_gpu(in, n, chunk_size, filtro, bodies);
+    if ((alg == 3 || alg == 4 || alg == 5 || alg == 9) && chunk_size <= 65536) {
+        if (compress_lz_small_gpu(alg, in, n, chunk_size, filtro, bodies)) return true;
+    }
     int min_len, max_len, janela, cadeia;
     if (alg == 3 || alg == 4) {
         // max_len moderado (como o Deflate CUDA): o custo do k_cands cresce

@@ -477,6 +477,18 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   26-33 x 156-202; lzfx 27-36 x 164-203 (matcher LZ77+CUB por chunk domina);
   lzvn 260-347 x 70-91 (GPU 3-4x mais rápida). 18 suítes verdes.
 
+- **Onda CUDA moderna 5 - matcher/encoder sequencial em GPU (LZ4/Snappy/
+  LZF/LZFX <=64 KiB, concluída em 2026-12-21)**: `k_encode_lz_chunks<ALG>`
+  (1 thread/bloco, hash 8192 buckets `uint16_t` em shared memory, hash4,
+  matches >=4) gera os streams LZ4 block, Snappy block e LZF/LZFX completos
+  no dispositivo, com filtros fundidos e cópia única de saída. Em 32 KiB:
+  lz4 244-212-184 -> 326-350-284 MiB/s; snappy 304-263-255 -> 305-321-331;
+  lzf 218-198-200 -> 351-390-331; lzfx 219-195-197 -> 391-391-304; lzvn
+  124-111-107 -> 354-344-274 (CPU -> GPU, delta/BCJ/shuffle). Em 64 KiB
+  LZF/LZFX/LZVN superam o CPU e LZ4/Snappy ficam ~1,2-1,5x atrás; >64 KiB
+  seguem no CUB. Streams ~3-10% maiores (Snappy ~igual). Testes de
+  `test_codecs_lz.py` validam contra decoders Python; 18 suítes verdes.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -839,8 +851,17 @@ dos bytes filtrados para montar o stream no host; LZVN <=64 KiB continua
 sem cópia intermediária. Validação nova em `test_codecs_lz.py` (12 casos).
 Em 32 KiB os quatro codecs LZ rápidos seguem limitados pelo matcher
 LZ77+CUB (GPU ~5-8x mais lenta; auto mantém CPU), enquanto LZVN <=64 KiB
-fica 3-4x mais rápido que o CPU. Próximo passo possível: revisar a entrega
-ou avaliar 7z/CAB (Faixa B).
+fica 3-4x mais rápido que o CPU.
+
+**Onda CUDA moderna 5 (matcher/encoder sequencial em GPU para LZ4/Snappy/
+LZF/LZFX <=64 KiB)** concluída em 2026-12-21: `k_encode_lz_chunks<ALG>`
+substitui o CUB por encoder sequencial por chunk no dispositivo (hash 8192
+buckets em shared, hash4, matches >=4, emissores LZ4/Snappy/LZF completos).
+Em 32 KiB a compressão GPU supera o CPU nos quatro codecs (lz4 326-350,
+snappy 305-331, lzf 351-390, lzfx 304-391 MiB/s); em 64 KiB LZF/LZFX e LZVN
+seguem mais rápidos e LZ4/Snappy ficam atrás; >64 KiB seguem no CUB. Streams
+~3-10% maiores. Próximo passo possível: revisar a entrega ou avaliar 7z/CAB
+(Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

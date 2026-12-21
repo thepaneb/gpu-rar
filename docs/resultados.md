@@ -2371,3 +2371,71 @@ esses codecs continuam recomendados em CPU (`--motor auto`).
   há uma cópia D2H única do buffer filtrado para montar literais no host
   (o stream é montado no host); a fusão total sem cópia D2H só no LZVN
   <=64 KiB (encoder no dispositivo).
+
+## Fase 6 - Onda CUDA moderna 5 (matcher/encoder sequencial em GPU para LZ4/Snappy/LZF/LZFX <=64 KiB)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- Novo caminho de compressão em `native/gpurar_cuda.cu` para **LZ4 (3),
+  Snappy (4), LZF (5) e LZFX (9)** em chunks `<= 64 KiB`, substituindo o
+  pipeline LZ77+CUB por chunk:
+  - `k_encode_lz_chunks<ALG>`: 1 thread por bloco (256 threads só para
+    inicializar a tabela), tabela hash de 8192 buckets `uint16_t` em shared
+    memory, candidato mais recente, hash de 4 bytes, matches >=4;
+  - emissores no dispositivo para os formatos completos:
+    - **LZ4 block**: token literais/match, extensão 255, offset 16-bit,
+      match limitado a 258 e regras de últimas 5 literais/12 bytes finais;
+    - **Snappy block**: varint do tamanho + tags de literal (extensão
+      1..4 B) + cópias tipo 2 (até 64 B por tag, offset 16-bit);
+    - **LZF/LZFX**: literais 1..32 B, match 3..264 B, offset <=8192,
+      extensão de comprimento (ctrl 7 + byte extra).
+  - uma chamada cobre todos os chunks; filtro delta/BCJ/shuffle continua
+    fundido no dispositivo (`filtro_aplicar_chunks_dev`); saída inteira no
+    dispositivo e copiada uma vez (buffer fixo `chunk + chunk/4 + 512`);
+    fallback para o pipeline CUB anterior se o limite de saída/entrada não
+    se aplicar.
+- **Resultado**: elimina sorts/scans CUB e sincronizações por chunk na
+  compressão de chunks pequenos; em 32 KiB a compressão GPU passou a
+  superar o CPU nos quatro codecs (e no LZVN), com stream LZ4 ~3% maior,
+  Snappy praticamente igual e LZF/LZFX/LZVN ~10% maiores (hash 4 bytes /
+  candidato único).
+
+### Benchmark (4 MiB com E8/E9, API C, mediana de 5, MiB/s, CPU x GPU)
+
+Chunks de 32 KiB (filtro fundido):
+| codec | delta CPU -> GPU | BCJ CPU -> GPU | shuffle CPU -> GPU |
+|---|---:|---:|---:|
+| lz4 | 244,4 -> 325,5 | 212,4 -> 349,9 | 184,2 -> 283,6 |
+| snappy | 303,7 -> 304,8 | 262,7 -> 321,1 | 255,1 -> 330,5 |
+| lzf | 218,4 -> 351,3 | 198,3 -> 389,7 | 200,0 -> 331,2 |
+| lzfx | 219,4 -> 391,1 | 195,2 -> 390,7 | 197,3 -> 304,2 |
+| lzvn | 124,2 -> 353,5 | 111,0 -> 343,6 | 107,2 -> 273,8 |
+
+Chunks de 64 KiB:
+| codec | delta CPU -> GPU | BCJ CPU -> GPU | shuffle CPU -> GPU |
+|---|---:|---:|---:|
+| lz4 | 274,1 -> 186,2 | 240,8 -> 203,5 | 215,9 -> 179,5 |
+| snappy | 296,7 -> 192,1 | 230,2 -> 169,1 | 235,5 -> 198,9 |
+| lzf | 233,8 -> 243,1 | 205,2 -> 232,8 | 201,2 -> 229,5 |
+| lzfx | 233,8 -> 245,6 | 216,4 -> 254,1 | 207,3 -> 242,5 |
+| lzvn | 133,1 -> 204,1 | 113,7 -> 200,9 | 115,9 -> 193,3 |
+
+Leitura: em 32 KiB o kernel sequencial supera o CPU em todos os filtros
+(1,0-2,0x; LZVN 2,5-3,1x), resolvendo o gargalo do matcher CUB por chunk.
+Em 64 KiB há 64 blocos (1 thread/bloco) e o custo por thread dobra; LZF/LZFX
+e LZVN seguem mais rápidos que o CPU, LZ4/Snappy ficam ~1,2-1,5x atrás.
+Chunks >64 KiB seguem no pipeline LZ77+CUB anterior.
+
+### Validação
+
+- `tests/test_codecs_lz.py`: todos os testes de GPU existentes (LZ4/Snappy/
+  LZF/LZFX + filtros fundidos delta/BCJ/shuffle) passam com o novo encoder,
+  com chunks validados pelos decoders Python de referência; **18 suítes
+  Python verdes**.
+- Build: `gpurar_cuda.dll` 3.842.048 B; `gpurar_core.dll` 2.283.008 B.
+- **Limitações**: encoder sequencial em 1 thread/bloco só para `<=64 KiB`;
+  hash de 8192 buckets/candidato único gera stream ~3-10% maior que o CPU
+  (Snappy ~igual); lotes de 64 KiB ficam atrás do CPU em LZ4/Snappy;
+  `--motor auto` segue CPU (CUDA explícito); chunks >64 KiB ainda usam CUB.

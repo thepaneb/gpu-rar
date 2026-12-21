@@ -842,6 +842,17 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   codecs ficam ~5-8x mais lentos na GPU (matcher LZ77+CUB por chunk domina;
   fusão removeu o filtro host), enquanto LZVN <=64 KiB fica 3-4x mais rápido
   (259-347 MiB/s contra 70-91). 18 suítes verdes.
+- **Onda CUDA moderna 5 — matcher/encoder sequencial em GPU para
+  LZ4/Snappy/LZF/LZFX <=64 KiB (concluída em 2026-12-21)**:
+  `k_encode_lz_chunks<ALG>` substitui o pipeline CUB por um encoder
+  sequencial por chunk no dispositivo (1 thread/bloco, hash 8192 buckets
+  `uint16_t` em shared, hash4, matches >=4) com emissores LZ4 block, Snappy
+  block e LZF/LZFX completos, mantendo filtros fundidos e cópia única de
+  saída. Em 32 KiB a compressão GPU superou o CPU nos quatro codecs (lz4
+  326-350, snappy 305-331, lzf 351-390, lzfx 304-391 vs CPU 184-304 MiB/s;
+  lzvn 274-354 vs 107-124); em 64 KiB LZF/LZFX/LZVN seguem rápidos e
+  LZ4/Snappy ficam ~1,2-1,5x atrás; chunks >64 KiB continuam no CUB.
+  Streams ~3-10% maiores que o CPU (Snappy ~igual). 18 suítes verdes.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

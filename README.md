@@ -835,6 +835,22 @@ pelo matcher LZ77+CUB por chunk (GPU ~5-8x mais lenta em 32 KiB; auto segue
 CPU) e ainda ha uma copia D2H unica do buffer filtrado para montar
 literais/stream no host nesses quatro codecs e no LZVN >64 KiB.
 
+**Onda CUDA moderna 5 - matcher/encoder sequencial em GPU para LZ4/Snappy/
+LZF/LZFX <=64 KiB (concluida em 2026-12-21)**: `k_encode_lz_chunks<ALG>`
+substitui o pipeline LZ77+CUB por chunk nesses codecs: 1 thread/bloco
+(256 threads so inicializam a tabela), hash table de 8192 buckets
+`uint16_t` em shared memory, hash de 4 bytes, candidato mais recente,
+matches >=4 e emissores no dispositivo para LZ4 block, Snappy block e
+LZF/LZFX; filtros delta/BCJ/shuffle continuam fundidos no dispositivo e a
+saida e copiada uma vez. Em 32 KiB a compressao GPU passou a superar o CPU
+(MiB/s, CPU -> GPU): lz4 244-212-184 -> 326-350-284; snappy 304-263-255 ->
+305-321-331; lzf 218-198-200 -> 351-390-331; lzfx 219-195-197 -> 391-391-304;
+lzvn 124-111-107 -> 354-344-274 (filtros delta/BCJ/shuffle). Em 64 KiB
+LZF/LZFX/LZVN seguem mais rapidos e LZ4/Snappy ficam ~1,2-1,5x atras
+(64 blocos); chunks >64 KiB seguem no CUB. Streams LZ4 ~3% e LZF/LZFX/LZVN
+~10% maiores que o CPU (Snappy ~igual). **18 suites verdes** com os testes
+de `test_codecs_lz.py` (decoders Python de referencia).
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |
