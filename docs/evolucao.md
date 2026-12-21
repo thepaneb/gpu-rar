@@ -276,7 +276,7 @@ processo (6,9–9,3× o core CPU), 2,4–2,7× na CLI com init CUDA;
 decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6), inflate
 128–255 MiB/s; ZIP +5–10 ms; testado em `tests/test_core_nativo.py`;
 `build_native_unix.sh` gera core, CLI Rust (cargo), kernels CUDA e
-`gpurar_cuda` (nvcc+CCCL); wheel Windows ~890 KB com 7 DLLs +
+`gpurar_cuda` (nvcc+CCCL); wheel Windows ~1,15 MB com 7 DLLs +
 `gpurar-native.exe` em `gpurar/native/`, e `dist/gpurar-portatil/` leva
 `gpurar-native.exe` na raiz e em `native/` (testado com CUDA e com
 `-SemDeps` ~237 MB); `cargo check` para Linux x86_64 e macOS aarch64 passa)*
@@ -421,8 +421,8 @@ em ordem recomendada:
     release compila só CPU (sem CUDA redist); `gpurar_cuda.dll` entra quando
     gerado localmente com CUDA antes do release (nota documentada).
   - **Validação local (Windows)**: `tools/gerar_release.ps1` executado de
-    ponta a ponta → `dist/release/v0.2.0/` com wheel 1,13 MB, CLI zip 0,66 MB,
-    desktop zip 1,98 MB, NSIS setup 1,59 MB, MSI 2,35 MB, Inno setup 3,40 MB,
+    ponta a ponta → `dist/release/v0.2.0/` com wheel 1,15 MB, CLI zip 0,69 MB,
+    desktop zip 2,00 MB, NSIS setup 1,60 MB, MSI 2,37 MB, Inno setup 3,42 MB,
     CHANGELOG.md e SHA256SUMS.txt; YAML de `ci.yml` e `release.yml` validado
     com PyYAML; checksums conferidos por SHA-256; instalador Inno instalado
     silenciosamente em pasta temporária (arquivos + startup ok); bundle NSIS

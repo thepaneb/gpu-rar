@@ -290,7 +290,7 @@ powershell -ExecutionPolicy Bypass -File tools/build_lz77_cpu.ps1     # só MSVC
 
 **Distribuição**: `python -m pip wheel --no-build-isolation --no-deps . -w dist`
 gera um wheel **específico da plataforma** (`gpu_rar-0.2.0-py3-none-win_amd64.whl`,
-~890 KB) já com as 7 DLLs em `gpurar/native/` (`gpurar_core`, `gpurar_cuda`,
+~1,15 MB) já com as 7 DLLs em `gpurar/native/` (`gpurar_core`, `gpurar_cuda`,
 `lz77_native`, `lz77_cpu`, `deflate_pack`, `inflate_native`, `rans_native`) e a
 CLI nativa `gpurar-native.exe` (`setup.py` copia os binários de `native/`;
 `MANIFEST.in` inclui fontes/requirements no sdist); instalado, as libs são
@@ -410,7 +410,7 @@ WebView2, acima da meta inicial de ≲300 ms; o núcleo nativo em si é de
 **Fase 4C — Releases e distribuição (concluída)**: `tools/gerar_release.ps1`
 (Windows) e `tools/gerar_release_unix.sh` (Linux/macOS) montam a pasta de
 release com wheel da plataforma, ZIP/tarball da CLI nativa (+ core/CUDA),
-ZIP do desktop, bundles Tauri **NSIS** (~1,59 MB) e **MSI** (~2,35 MB) com
+ZIP do desktop, bundles Tauri **NSIS** (~1,60 MB) e **MSI** (~2,37 MB) com
 `gpurar-native` + DLLs embutidos em `resources/` (localizados também via
 `resource_dir` do Tauri), instalador **Inno Setup** compilado
 (`tools/gpurar-desktop.iss` → `gpurar-desktop-setup-0.2.0.exe`, ~3,40 MB; o
