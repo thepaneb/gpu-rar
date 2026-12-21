@@ -60,6 +60,7 @@ tests/
   test_fuzz_nativo.py
 docs/
   algoritmos-gpu.md   # levantamento de algoritmos e estado da arte
+  codecs-livres.md    # plano da Fase 6: codecs livres/patentes expiradas (matriz legal, ondas, arquitetura)
   resultados.md       # análise dos resultados do benchmark
   evolucao.md         # análise de evolução: plataformas, binários, CLI/GUI e stacks
 tools/
@@ -486,6 +487,14 @@ release compila sem CUDA (sem toolkit redist no runner); para incluir
   `release.yml`, `cuda.yml` e `fuzz.yml`; YAML validado com PyYAML.
   `README.md`, `docs/evolucao.md` (seção Fase 5) e `docs/resultados.md`
   atualizados; 11 suítes Python + testes Rust do desktop continuam verdes.
+
+**Fase 6 - codecs livres e de patentes expiradas (planejada)**: plano completo
+em `docs/codecs-livres.md`, resumido em `docs/evolucao.md` (seção Fase 6).
+Cobre a inclusão de todos os algoritmos não proprietários ou com patentes
+expiradas em 6 ondas (fundação/registro; LZ rápidos; modernos e entropia; alto
+razão; legado/contêineres; produto/hardening), com matriz legal por faixa
+(A/B/C), IDs de `alg` no `.gpurar`, API `gpurar_codec_api.h`/módulo
+`gpurar_codecs`, CPU primeiro e GPU opcional byte-idêntica.
 
 ## Etapas implementadas
 

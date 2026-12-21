@@ -1,0 +1,361 @@
+# Codecs livres e de patentes expiradas — plano de inclusão (Fase 6)
+
+Plano para incorporar ao gpu-rar **todos os algoritmos de compressão sem perdas
+não proprietários ou com patentes expiradas**, complementando o levantamento
+técnico/de GPU em `docs/algoritmos-gpu.md`, mantendo o compromisso do projeto
+com:
+
+- núcleo nativo em C++/CUDA sem dependência de Python/torch no caminho quente;
+- `.gpurar` alg1/alg2 **byte-idênticos** ao estado atual e compatíveis com
+  arquivos já gerados;
+- saídas validadas por decodificadores de referência (zlib, bzip2, xz, zstd,
+  lz4, brotli, etc.) quando o formato for padronizado;
+- limites anti-bomba, fuzz/ASan e fallback CPU em todo decoder novo;
+- nenhuma licença GPL/AGPL copiada para o núcleo ou para os binários
+  distribuídos;
+- documentação fiel de status legal, licenças e limitações.
+
+> **Aviso**: este documento é um levantamento técnico de licenças e patentes em
+> fontes públicas (snapshot de **2026-12-20**), não é parecer jurídico. Antes de
+> uma distribuição comercial, revisar a matriz da seção 4 com assessoria legal,
+> principalmente os itens da Faixa B (seção 4.2).
+
+## 1. Escopo
+
+### 1.1 Dentro do escopo
+
+1. **Algoritmos/formatos de stream** com licença permissiva, domínio público ou
+   patentes expiradas: famílias LZ (LZ77/LZ78/LZSS/LZW/LZRW/LZP e derivados
+   modernos), transformadas (BWT, MTF, delta, shuffle), codificadores de
+   entropia (Huffman, aritmético/range, rANS/tANS/FSE), modelagem (PPM, context
+   mixing) e filtros de pré-processamento (BCJ, delta, bit-pack, transpose).
+2. **Codecs embutidos no `.gpurar`** como novos valores de `alg` (o header já
+   usa 1 byte para o algoritmo da entrada e 1 byte por chunk, com `0` = stored),
+   preservando alg1/alg2 como estão.
+3. **Formatos abertos de stream/frame**: gzip/Deflate, bzip2, xz/LZMA,
+   LZMA-alone, Zstandard, Brotli, LZ4 (block/frame/legacy), Snappy (raw/framing),
+   LZF, LZFSE/LZVN, `.Z` (compress/LZW), `.lzh` (LHA), `.zpaq`, encapsulamentos
+   `tar.<codec>`.
+4. **Contêineres de interoperabilidade** apenas na Onda 4 e de forma segura:
+   leitura de ZIP com métodos extras (bzip2/LZMA/Zstd), leitura de CAB/7z e
+   detecção por magic; escrita de contêineres só onde houver ganho claro.
+
+### 1.2 Fora do escopo
+
+- **Formatos/algoritmos proprietários com patentes ou licenças ativas**:
+  RAR/RAR5 (RARLAB; licença UnRAR restritiva), ACE, UHARC, UDA, Quantum, BOA,
+  Deflate64 (PKWARE), LZS/Stac. Não entram nem como decoder por padrão.
+- **Compressão com perda** (JPEG, MP3, H.264 etc.).
+- **Compressão de GPU específica de hardware** (nvCOMP/Blackwell etc.): pode
+  ser citada como referência de desempenho, não como dependência obrigatória.
+
+### 1.3 Distinção importante
+
+“Algoritmo livre” (ex.: LZO, cujo código de referência é GPL) não é o mesmo que
+“implementação livre”. O plano separa **status do algoritmo/patente** do
+**status da implementação de referência**; só entra no núcleo o que puder ser
+implementado em clean-room ou vendorizado sob licença permissiva.
+
+## 2. Critérios de aceitação
+
+### 2.1 Legais e de licenciamento
+
+- **Faixa A**: domínio público, patente expirada, ou licença permissiva
+  (MIT/BSD/ISC/Apache-2.0) com ou sem patent grant explícito. Pode entrar no
+  núcleo e nos instaladores.
+- **Faixa B**: permissivo sem patent grant explícito, implementação de
+  referência GPL, ou formato proprietário documentado cujas patentes estejam
+  provavelmente expiradas. Só entra após decisão explícita; no máximo como
+  módulo opcional/clean-room, nunca copiando código GPL para o núcleo.
+- **Faixa C**: proprietário ativo ou licença incompatível. **Excluído.**
+- `THIRD_PARTY_NOTICES.md` com nome, versão, licença, URL e arquivo de origem
+  para cada biblioteca vendorizada; avisos preservados nos fontes.
+- Para formatos padronizados, o teste de aceitação é **interoperabilidade**
+  (nosso decoder lê arquivos do encoder de referência e vice-versa), não
+  necessariamente bytes idênticos — exceto alg1/alg2 do `.gpurar`, que continuam
+  byte-idênticos ao Python.
+
+### 2.2 Técnicos (Definition of Done por codec)
+
+- [ ] encoder/decoder CPU no núcleo nativo, com opções de nível/qualidade e
+      limites de memória/saída;
+- [ ] decoder valida tamanhos, janela/dicionário, stream truncado e entradas
+      aleatórias sem crash; integra `native/fuzz_target.cpp` (ASan/libFuzzer);
+- [ ] `--limite-mib` efetivo (teto de saída) e limites próprios do codec
+      (ex.: janela máxima do Zstd/Brotli/LZMA, dicionário de PPMd);
+- [ ] progresso (`--progresso`, callbacks) e cancelamento cooperativo por chunk;
+- [ ] `workers>1` quando o codec for dividido em chunks independentes;
+      resultado byte-idêntico ao serial;
+- [ ] GPU opcional, byte-idêntica ao CPU, com fallback automático; sem GPU o
+      codec continua funcional em CPU;
+- [ ] CLI Rust, CLI Python, daemon e GUI Tauri expõem o codec (perfil/opção);
+- [ ] testes em suíte dedicada + teste de referência cruzada; benchmarks em
+      `docs/resultados.md` (mediana, GPU aquecida, tamanhos e comandos claros);
+- [ ] `README.md`, `docs/evolucao.md`, `docs/resultados.md` e avisos de licença
+      atualizados; wheel/pacotes/release continuam passando nos testes.
+
+## 3. Matriz legal (snapshot 2026-12-20)
+
+Legenda de esforço: **BAIXO** (centenas de linhas, dias), **MÉDIO** (milhares de
+linhas, semanas), **ALTO** (formato complexo, várias semanas). GPU: potencial
+do algoritmo, não promessa de ganho.
+
+### 3.1 Faixa A — entra no plano
+
+| Algoritmo/família | Origem / formato | Status legal/licença | Implementação | GPU | Esforço |
+|---|---|---|---|---|---|
+| LZ77, LZ78, LZSS | 1977–1982; base de Deflate/LZ4/etc. | Algoritmos acadêmicos; sem patente ativa conhecida | própria (já há primitivas LZ77) | alta | — |
+| Deflate / gzip / ZIP | RFC 1951/1952; ZIP APPNOTE | Livre; já implementado no projeto | própria (já existe) | alta (já feito) | — |
+| `.gpurar` alg1/alg2 | BWT+MTF+RLE+Huffman próprio | Formato do projeto (livre) | própria (já existe) | alta (já feito) | — |
+| LZW / LZC | Welch 1984; `.Z`, GIF, TIFF | **Patente expirada**: Unisys US 4,558,302 expirou em 20/06/2003 (EUA) e em 2004 nos demais países; patente IBM relacionada também expirada | clean-room | baixa (dicionário serial) | BAIXO |
+| LZRW1/2/3/5 | Ross Williams, 1991 | Código/descrição de domínio público; sem patente conhecida | clean-room | média | BAIXO |
+| LZP | Bloom, 1990 | Sem patente ativa conhecida | clean-room | média | BAIXO |
+| LZJB | OpenSolaris (ZFS) | Algoritmo simples livre; código de referência CDDL → clean-room | clean-room | média | BAIXO |
+| RLE, delta, zigzag, shuffle, bit-pack | clássicos | Livres | própria (já há primitivas) | alta | BAIXO |
+| Huffman | 1952 | Livre | própria (já existe) | alta | — |
+| BWT / MTF / block sorting | Burrows–Wheeler 1994; base do bzip2 | Patentes históricas de block-sorting expiradas (meados de 2010); MTF livre | própria (já existe) | alta | — |
+| Codificação aritmética / range coding | anos 1970–80 (Q-coder, range coder) | Patentes históricas expiradas no início dos anos 2000; range coder clássico livre | clean-room | baixa (serial) | MÉDIO |
+| ANS / rANS / tANS / FSE | Jarek Duda, 2009; FSE de Yann Collet | ANS publicado em domínio público pelo autor; tentativas de patente por terceiros rejeitadas (EPO 2018); FSE sob BSD-3 (zstd); ryg_rans sob licença permissiva | rANS já existe (`rans_native.cu`); FSE/tANS a fazer | média–alta em lote | MÉDIO |
+| LZ4 (+HC, frame, legacy) | Yann Collet | BSD-2-Clause (biblioteca); sem patente conhecida | própria ou vendorizar módulo | alta | MÉDIO |
+| Snappy (+framing) | Google | BSD-3-Clause; sem patente conhecida | própria ou vendorizar | alta | MÉDIO |
+| LZF | Marc Lehmann (liblzf) | Licença BSD-style; livre | clean-room | alta | BAIXO |
+| FastLZ | Ariya Hidayat | MIT; livre | clean-room | alta | BAIXO |
+| LZAV | Artem Avaneev | MIT; anunciado como patent-free | clean-room | alta | BAIXO |
+| LZFX | Andrew Collette | Licença permissiva BSD (confirmar texto antes de vendorizar) | clean-room | média | BAIXO |
+| Lizard (LZ5) | inikep/Lizard | BSD-2-Clause; livre | clean-room | alta | MÉDIO |
+| Density | Centaurean | BSD-3-Clause; livre | clean-room/vendorizar | média | MÉDIO |
+| LZFSE / LZVN | Apple, 2016 | BSD-3-Clause; sem patente ativa conhecida | própria ou vendorizar | média (FSE + LZ) | MÉDIO |
+| Zstandard (Zstd) | Facebook/Meta; RFC 8878 | BSD-3-Clause + arquivo `PATENTS` com concessão perpétua e gratuita de patentes desde a v1.0 (2016) | própria ou vendorizar (recomendado para compatibilidade) | média–alta (blocos + FSE/Huffman) | ALTO |
+| Brotli | Google; RFC 7932 | MIT; sem patent grant explícito em arquivo separado | própria ou vendorizar | baixa (contexto estático; CPU primeiro) | ALTO |
+| LZMA / LZMA2 | Igor Pavlov; `.xz`, `.lzma` | LZMA SDK em **domínio público** desde a v4.62 (2008); contêiner xz é livre (Tukaani) | própria (clean-room a partir da spec) ou vendorizar | baixa no range coder; paraleliza por blocos (LZMA2) | ALTO |
+| bzip2 | Julian Seward; BWT+MTF+RLE+Huffman | Licença BSD-like; BWT com patentes expiradas; formato livre | própria reaproveitando BWT/MTF/RLE/Huffman já existentes | alta (BWT/MTF/Huffman já acelerados) | MÉDIO |
+| PPMd var.H / var.I | Dmitry Shkarin; difundido pelo 7-Zip | **Domínio público** (Shkarin; código do 7-Zip em domínio público) | clean-room/vendorizar | baixa (serial, modelagem) | ALTO |
+| ZPAQ / PAQ (context mixing) | Matt Mahoney | **Domínio público** | clean-room/vendorizar | nenhuma (serial, alta memória) | ALTO |
+| LZHAM | Rich Geldreich | **Domínio público** (repositório atual; versões antigas MIT) | própria ou vendorizar | baixa (LZ + range) | ALTO |
+| LZH/LHA (`-lh0`…`-lh7`) | Haruyasu Yoshizaki / LHA | Formato legado livre; implementações livres (ex.: Lhasa, permissiva); sem patente ativa conhecida | clean-room | baixa | MÉDIO |
+| Filtros BCJ / delta / BCJ2 | xz/LZMA SDK | Domínio público / licença permissiva | própria | alta (banda de memória) | BAIXO |
+| 7z (contêiner) | 7-Zip | Formato documentado; codecs usados são Faixa A (LZMA/LZMA2/BCJ/Delta) | leitura opcional via clean-room | — | MÉDIO |
+
+### 3.2 Faixa B — decisão explícita antes de entrar
+
+| Algoritmo/família | Situação | Recomendação |
+|---|---|---|
+| LZO | Algoritmo livre, mas a implementação de referência (liblzo2) é **GPL-2.0+** (com licença comercial separada); sem patente conhecida | Só clean-room em módulo separado; não copiar código GPL para o núcleo. Baixa prioridade |
+| Brotli (patent grant) | MIT é permissiva, mas não há arquivo de patent grant explícito como no Zstd; histórico de uso comercial amplo | Tratar como Faixa A na prática, registrando a ausência de patent grant explícito no aviso legal |
+| LZX / MSZIP / XPRESS / LZNT1 (MS-XCA, CAB, CHM, WIM) | Formatos **proprietários da Microsoft**, documentados publicamente (CAB SDK/MS-XCA); patentes dos anos 1990 provavelmente expiradas; implementações livres existentes são LGPL/GPL (libmspack, wimlib) | Apenas **decoder opcional** para interoperabilidade (CAB/WIM), em módulo separado, após revisão legal; nunca codec padrão de saída |
+| LZX DELTA (MS-PATCH) | Extensão proprietária da Microsoft | Fora do escopo inicial; reavaliar junto com LZX |
+| lzop / lzip (contêineres) | Formatos livres/públicos, mas ferramentas de referência GPL | Suportar os streams por dentro (LZO/LZMA) primeiro; contêiner só se houver demanda |
+| Snappy/LZ4/XZ/Brotli/Zstd (atórios CLI) | Bibliotecas permissivas; binários CLI de referência podem ser GPL | Usar CLI só como **oráculo de teste** em CI; distribuir apenas as bibliotecas permissivas ou código próprio |
+
+### 3.3 Faixa C — excluído
+
+| Formato/algoritmo | Motivo |
+|---|---|
+| RAR / RAR5 | Proprietário RARLAB; licença UnRAR restringe engenharia reversa/criadores compatíveis |
+| ACE, UHARC, UDA, Quantum, BOA | Formatos/algoritmos proprietários sem licença livre |
+| Deflate64 (PKWARE) | Extensão proprietária do Deflate; sem especificação livre estável |
+| LZS / Stac | Patentes/licenças históricas da Stac; implementações restritas |
+| Qualquer codec com patente ativa identificada | Fora até a expiração ou licença compatível |
+
+## 4. Arquitetura técnica proposta
+
+### 4.1 Registro de codecs e IDs no `.gpurar`
+
+O header v2 do `.gpurar` já tem `alg` (1 byte) e cada chunk tem `alg_chunk`
+(1 byte), com `0` = bloco stored. Proposta:
+
+- **Preservar** alg1/alg2, header, CRC32 e layout atuais; qualquer arquivo antigo
+  continua lendo igual e arquivos novos com alg1/alg2 continuam byte-idênticos.
+- **Tabela de IDs** (`gpurar_codec_id`), congelada na Onda 0:
+
+| ID | Codec | ID | Codec |
+|---:|---|---:|---|
+| 0 | stored (reservado) | 16 | LZP |
+| 1 | `.gpurar` alg1 (BWT) | 17 | Zstd |
+| 2 | `.gpurar` alg2 (BWT+MTF) | 18 | Brotli |
+| 3 | LZ4 (+HC) | 19 | LZMA |
+| 4 | Snappy | 20 | LZMA2 |
+| 5 | LZF | 21 | bzip2 |
+| 6 | FastLZ | 22 | PPMd |
+| 7 | LZAV | 23 | ZPAQ |
+| 8 | LZJB | 24 | LZFSE |
+| 9 | LZFX | 25 | LZVN |
+| 10 | Lizard/LZ5 | 26 | LZHAM |
+| 11 | LZO (clean-room) | 27 | Density |
+| 12 | RLE | 28 | LZH/LHA |
+| 13 | LZSS | 29 | Huffman/range estático |
+| 14 | LZW | 30 | Deflate (RFC 1951) |
+| 15 | LZRW | 31 | reservado |
+| 32–47 | legado opcional (LZX, MSZIP, XPRESS, LZNT1, …) | 48–127 | experimentos |
+| 128–255 | privado/experimental | | |
+
+- O decoder novo deve **rejeitar com erro claro** (`algoritmo N nao suportado`)
+  IDs desconhecidos; o decoder antigo já rejeita IDs ≠ 1/2, então não há risco
+  de corrupção silenciosa.
+- O campo `alg` do header passa a ser “codec padrão” e `alg_chunk` é sempre
+  autoritativo no chunk (permite fallback stored por chunk e mistura de codecs).
+- Para codecs com opções (nível, janela, dicionário), o payload do chunk começa
+  por um **mini-header do codec** (versão + flags + parâmetros + tamanho
+  descomprimido quando não redundante), seguido do stream/frame do codec. O
+  tamanho original do chunk e o CRC32 continuam no header do chunk, então o
+  decoder valida o CRC depois de descomprimir.
+- Codecs de stream padronizados (LZ4 block/frame, Snappy raw, Zstd frame,
+  Brotli, LZMA2, bzip2, LZFSE, LZVN, etc.) guardam **um frame/bloco por chunk**
+  (chunks independentes), o que permite `workers>1` e paralelismo GPU sem
+  depender de estado entre chunks. Codecs sequenciais (LZW, LZMA, PPMd, ZPAQ,
+  range) também são segmentados por chunk (sugestão 1–4 MiB) para limitar
+  latência e memória; dicionário entre chunks fica como opção futura.
+
+### 4.2 API e módulos
+
+- Novo header C `native/gpurar_codec_api.h` com ABI estável:
+  `gpurar_codec_listar`, `gpurar_codec_info(nome|id)`,
+  `gpurar_codec_comprimir`, `gpurar_codec_descomprimir`,
+  `gpurar_codec_limite_saida`; todas com `void* user` + callback de progresso e
+  código de erro textual, no mesmo estilo de `gpurar_core`.
+- **Núcleo leve**: `gpurar_core.dll` continua com alg1/alg2 + Deflate/ZIP +
+  codecs pequenos (RLE, LZSS, LZW, LZRW, LZP, filtros). 
+- **Módulo de codecs**: `gpurar_codecs.dll` (ou plugins
+  `native/codecs/gpurar_<codec>.dll`) carregado sob demanda para codecs médios/
+  pesados (LZ4/Snappy/LZF/LZAV/Lizard, Zstd/Brotli/LZMA/bzip2/PPMd/ZPAQ/
+  LZFSE/LZHAM, legado). Mantém o startup e o tamanho do binário base; o wheel/
+  release passa a empacotar o módulo (ou um subconjunto por edição).
+- Header público Rust/CLI via `libloading` (já usado para `gpurar_core`/
+  `gpurar_cuda`), com fallback se o módulo não existir: `gpurar codecs` lista
+  só o que está disponível.
+- **Estratégia de implementação** (decisão aberta): híbrido recomendado —
+  implementar em casa os codecs simples/fast-LZ e aqueles em que a GPU agrega
+  (LZ4/Snappy/LZF/LZAV, FSE/rANS, BWT/bzip2, filtros), e **vendorizar** sob
+  licença permissiva as referências dos codecs complexos de alto razão
+  (Zstd, Brotli, LZMA, LZFSE/LZHAM, PPMd/ZPAQ) em `native/third_party/` ou no
+  módulo `gpurar_codecs`, usando-os também como oráculo de testes. Clean-room
+  total é possível, mas multiplica prazo e risco de incompatibilidade.
+
+### 4.3 CLI, Python e GUI
+
+- `gpurar-native codecs` (lista nome, ID, direção, licença, CPU/GPU, nível
+  disponível).
+- `gpurar-native compress/decompress` ganha `--algoritmo <nome|id>` (default
+  continua alg2) e `--nivel`; `--motor auto|cpu|cuda` e `--workers`,
+  `--progresso`, `--limite-mib` valem para todos.
+- Novo subcomando genérico `gpurar-native codec` (compressão/descompressão de
+  stream puro ou frame) e `--formato auto` para detectar extensão/magic
+  (gzip, bz2, xz, lzma, zst, br, lz4, snappy, lzf, lzfse, Z, lzh, zpaq).
+- `deflate/inflate/zip/unzip` continuam como atalhos; ZIP pode ganhar
+  leitura/escrita de métodos bzip2 (12), LZMA (14) e Zstd (93) numa onda
+  posterior, se houver demanda.
+- CLI Python, daemon JSON-RPC e GUI Tauri expõem o mesmo catálogo (seletor de
+  perfil/algoritmo) e passam a reportar `codec` e `nivel` no histórico.
+- `.gpurar` antigo segue com default alg2; perfis “rápido” (LZ4), “equilibrado”
+  (Zstd), “máximo” (LZMA2/PPMd) são adicionados na Onda 5.
+
+### 4.4 Política de GPU por família
+
+| Família | GPU | Estratégia |
+|---|---|---|
+| LZ rápido (LZ4, Snappy, LZF, FastLZ, LZAV, LZJB, Lizard, LZO) | **alta** | matching por hash em blocos/chunks, compressão e descompressão em lote; decodificação com prefix-sum de saídas; reutilizar a arquitetura do LZ77 CUDA atual |
+| Entropia ANS/FSE/Huffman/rANS | **média–alta** | rANS intercalado já existe; tANS/FSE e Huffman em lote por bloco; stream único sequencial fica em CPU |
+| BWT (bzip2) | **alta** | reaproveitar BWT prefix-doubling (CUB radix sort), MTF em blocos, RLE e Huffman do alg1/alg2; blocos bzip2 de 900 KiB |
+| LZMA/LZMA2, Brotli, Zstd alto nível | baixa–média | range coder/contexto é sequencial; paralelizar por chunks/blocos e, opcionalmente, match finding; CPU é o caminho principal |
+| LZW, LZH, PPMd, ZPAQ/CM | nenhuma | algoritmos sequenciais/dependentes de modelo; CPU-only, paralelismo apenas entre chunks (`workers`) |
+| Filtros (BCJ, delta, shuffle, bit-pack, zigzag) | **alta** | banda de memória; GPU muito vantajosa em blobs grandes |
+
+Regra: **CPU primeiro, GPU opcional**. Nenhuma onda é considerada bloqueada por
+falta de kernel CUDA; quando houver GPU, a saída precisa ser byte-idêntica à do
+CPU e testada em `tests/test_cuda_*.py` (pulando sem DLL/GPU).
+
+### 4.5 Segurança e hardening
+
+- Todo decoder novo entra em `native/fuzz_target.cpp` (dispatch por ID/linha de
+  entrada) e no job `asan`/libFuzzer do `.github/workflows/fuzz.yml`.
+- `tests/test_fuzz_nativo.py` ganha casos por codec: truncado, bit flips,
+  comprimento mentido, cabeçalho com janela absurda, bombas de expansão
+  declaradas/subdeclaradas, dicionário grande demais.
+- Limites: saída total (`--limite-mib`), tamanho máximo de chunk, janela máxima
+  por codec (Zstd/Brotli/LZMA/LZX), memória de dicionário/modelo (PPMd/ZPAQ) e
+  tempo/iterações de parsing (ex.: profundidade de árvore Huffman).
+- Nada de `dlopen` de caminho arbitrário: plugins só de diretório do pacote,
+  com allowlist de nomes.
+
+## 5. Ondas de implementação
+
+Estimativas de ordem de grandeza para **um desenvolvedor**; ondas podem ser
+paralelizadas entre codecs independentes. Cada onda termina com suíte verde,
+benchmarks em `docs/resultados.md` e commit próprio.
+
+| Onda | Foco | Codecs/entregas | GPU | Esforço estimado |
+|---|---|---|---|---:|
+| **0 — Fundação** | registro, contrato e oráculos | `gpurar_codec_api.h`, tabela de IDs, `gpurar codecs`, mini-header de payload, harness de referência (zlib/bz2/lzma; oráculos externos opcionais), `THIRD_PARTY_NOTICES.md`, RLE, LZSS, LZRW, LZP, LZW/LZC, Huffman/range estático, filtros delta/BCJ/shuffle | filtros em GPU (opcional) | 1–2 semanas |
+| **1 — LZ rápidos** | throughput e compatibilidade de frame | LZ4 block/frame/legacy + HC, Snappy raw/framing, LZF, FastLZ, LZAV, LZJB, LZFX, Lizard/LZ5, LZO clean-room (se aprovado), Density | LZ4/Snappy/LZF/FastLZ/LZAV em lote; demais CPU | 2–4 semanas |
+| **2 — Modernos + entropia** | FSE/tANS, frames e razão média | FSE/tANS/rANS (primitivas e `.gpurar`), Zstd (decode → encode níveis 1–3/19, dicionários opcionais, frame RFC 8878), LZFSE/LZVN, LZHAM (domínio público), Density se não entrar na 1 | FSE/rANS em lote; blocos Zstd/LZFSE | 4–8 semanas |
+| **3 — Alto razão** | formatos de referência e modelagem | LZMA/LZMA2 + contêiner `.xz`/`.lzma` + filtros BCJ/delta, bzip2 (reaproveitando BWT/MTF/RLE/Huffman), Brotli (RFC 7932, dicionário estático, CPU primeiro), PPMd var.H/I, ZPAQ/PAQ (CM) | bzip2 (BWT/MTF/Huffman existentes); resto CPU | 6–12 semanas |
+| **4 — Legado e contêineres** | interoperabilidade histórica | `.Z` (LZW), LZH/LHA, `tar` + codecs, gzip/bzip2/xz/zst/br/lz4/lzfse/lzma standalone, `--formato auto`; leitura opcional de ZIP bzip2/LZMA/Zstd, CAB (MSZIP; LZX se aprovado), MS-XCA (XPRESS/LZNT1/LZX read-only), 7z (LZMA/LZMA2/BCJ/Delta); LZX/MS-XCA só após revisão legal | filtros e descompressão em lote quando simples | 4–8 semanas |
+| **5 — Produto e hardening** | exposição e garantia de qualidade | CLI Rust/Python/daemon/GUI com seletor de codec e perfis “rápido/equilibrado/máximo”, progresso/cancelamento/limites em todos, benchmarks comparativos com referências, fuzz/ASan por decoder, avisos de licença, empacotamento wheel/portátil/release, CI (CPU + CUDA self-hosted) | política `--motor auto` por codec | 3–5 semanas (contínua) |
+
+### 5.1 Marcos de decisão (gates)
+
+- **Gate 0**: alg1/alg2 byte-idênticos e arquivos antigos lidos por todos os
+  testes; `gpurar codecs` lista o catálogo; harness de referência funcionando.
+- **Gate 1**: pelo menos LZ4, Snappy e LZF interoperáveis com decoders de
+  referência (ida e volta) e GPU opcional validada em pelo menos um deles.
+- **Gate 2**: Zstd e LZFSE/LZVN interoperáveis com referências; FSE/tANS com
+  testes de entropia/roundtrip; LZHAM opcional.
+- **Gate 3**: LZMA2/xz, bzip2 e Brotli interoperáveis; PPMd/ZPAQ apenas
+  roundtrip + fuzz (não há padrão externo obrigatório no escopo).
+- **Gate 4**: cada formato de contêiner tem teste de magic, extração segura e
+  limites; leitura de formatos legados não amplia superfície sem fuzz/ASan.
+- **Gate 5**: release local com todos os artefatos, checksums, instaladores e
+  suítes verdes (Python + Rust + fuzz).
+
+Ordem de prioridade dentro de cada onda: codecs com maior ganho de razão ou
+velocidade e maior demanda de interoperabilidade primeiro (LZ4/Snappy/Zstd/
+LZMA2/bzip2/Brotli), legado e modelagem por último.
+
+## 6. Riscos e mitigação
+
+| Risco | Impacto | Mitigação |
+|---|---|---|
+| Escopo enorme (“todos os algoritmos”) atrasar entregas | alto | ondas independentes com gates; cada codec é entregue completo (CPU+testes+docs) antes do próximo; GPU não bloqueia |
+| Status de patente mudar ou estar errado | alto | matriz com data/fonte; Faixa B só com decisão explícita; revisão jurídica antes de release comercial; excluir o que houver dúvida |
+| Copiar código GPL por engano | alto | nenhuma lib GPL vendorizada; apenas clean-room ou licença permissiva; checagem de licença no CI (SPDX/revisão de `LICENSE`) |
+| Incompatibilidade com formatos padrão | alto | oráculo de referência no harness (decodificar nossos bytes e codificar com referência para nós decodificarmos); testes de corpus fixos |
+| Bomba de descompressão/memória (janela/dicionário) | alto | limites por codec + `--limite-mib`; fuzz/ASan; validação de tamanho antes de alocar |
+| Tamanho do wheel/binário e startup | médio | módulo `gpurar_codecs` sob demanda/plugins; medir DLL e startup por onda; manter núcleo leve |
+| Regressão em alg1/alg2/Deflate/ZIP | alto | testes de bytes congelados; alg1/alg2 intocados; suítes atuais como gate obrigatório |
+| Kernel CUDA incorreto/instável | médio | CPU é referência; GPU só com saída byte-idêntica; fallback automático; testes CUDA pulam sem DLL/GPU |
+| Manutenção de libs vendorizadas (CVEs) | médio | pin de versão + `THIRD_PARTY_NOTICES.md`; rodar fuzz/ASan; atualizar apenas com suíte completa |
+
+## 7. Decisões abertas (para o usuário)
+
+1. **Início**: começar já pela Onda 0 (fundação + codecs simples) ou revisar o
+   plano antes de implementar?
+2. **Estratégia para codecs complexos**: híbrido recomendado (próprio nos
+   simples/GPU + referência permissiva vendorizada nos complexos, ex.: Zstd,
+   Brotli, LZMA, LZFSE, PPMd/ZPAQ) ou clean-room total?
+3. **Faixa B**: incluir LZO clean-room? Incluir decoder opcional de LZX/MS-XCA
+   (CAB/WIM) após revisão, ou deixar para depois?
+4. **Contêineres**: limitar a `.gpurar` + streams/frames abertos, ou incluir
+   leitura/escrita de contêineres (7z/CAB/ZIP estendido) na Onda 4?
+
+## 8. Fontes consultadas (snapshot 2026-12-20)
+
+- Unisys/LZW: patente US 4,558,302 expirada em 20/06/2003; homólogas
+  expiradas em 2004 (Wikipedia “Lempel–Ziv–Welch”; Library of Congress
+  “LZW Compression Encoding”).
+- Zstandard: `LICENSE` BSD-3 e `PATENTS` com concessão perpétua/royalty-free
+  (github.com/facebook/zstd); RFC 8878.
+- Brotli: `LICENSE` MIT (github.com/google/brotli); RFC 7932.
+- LZMA SDK: domínio público desde a v4.62 (2008), Igor Pavlov; especificação
+  xz/LZMA (tukaani.org; 7-zip.org).
+- PPMd: var.H/I de Dmitry Shkarin e código do 7-Zip em domínio público
+  (notices do `pyppmd`/7-Zip).
+- LZHAM: repositório `richgel999/lzham_codec` em domínio público (antes MIT).
+- LZFSE/LZVN: `lzfse` (Apple), BSD-3-Clause.
+- LZ4: `lz4/lz4` BSD-2-Clause; Snappy: BSD-3-Clause; LZF/liblzf: BSD-style.
+- LZAV: licença MIT e declaração “patent free” do autor.
+- ANS: Jarek Duda (publicação em domínio público, 2009); tentativas de patente
+  de terceiros rejeitadas (EFF, 2018; cobertura da imprensa especializada).
+- bzip2/BWT: licença BSD-like de Julian Seward; patentes históricas de
+  block-sorting expiradas (meados dos anos 2010).
+- Wikipedia “LZX”, “Cabinet (file format)”, “Lempel–Ziv–Welch” e “Lossless
+  compression” para histórico e status dos formatos legados/proprietários.

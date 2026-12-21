@@ -554,6 +554,38 @@ em ordem recomendada:
   `empacotar_windows.ps1` + `compilar_instalador.ps1 -Tipo portatil` (a release
   automática inclui o `-SemDeps` de 34,97 MB).
 
+**Fase 6 - codecs livres e de patentes expiradas (planejada; plano completo em
+`docs/codecs-livres.md`)**
+- **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
+  não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
+  público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
+  expirado em 2003-2004, LZRW, LZP, LZJB, LZ4, Snappy, LZF, FastLZ, LZAV,
+  LZFX, Lizard/LZ5, Density, Zstd com patent grant, Brotli MIT, LZMA/LZMA2 em
+  domínio público, bzip2/BWT, LZFSE/LZVN, PPMd, ZPAQ/PAQ, LZHAM, ANS/rANS/tANS/
+  FSE, Huffman/range/aritmético, LZH/LHA, filtros BCJ/delta, contêiner 7z),
+  **B** (decisão explícita: LZO clean-room, LZX/MSZIP/MS-XCA (XPRESS/LZNT1)
+  decoders legados, contêineres lzop/lzip) e **C** (excluídos: RAR/RAR5, ACE,
+  UHARC, Deflate64, LZS/Stac e qualquer patente ativa).
+- **Arquitetura**: preservar alg1/alg2 byte-idênticos; tabela de IDs `alg` 0–255
+  (0 stored, 1/2 atuais, 3+ codecs novos, 32–47 legado opcional, 128+ privado);
+  `native/gpurar_codec_api.h` + módulo `gpurar_codecs` sob demanda (núcleo
+  leve); mini-header de parâmetros por chunk; streams/frames independentes por
+  chunk para `workers>1`/GPU; CLI Rust/Python/daemon/GUI com `--algoritmo`,
+  `codecs` e perfis rápido/equilibrado/máximo; limites anti-bomba e fuzz/ASan
+  obrigatórios por decoder.
+- **Ondas**: 0 fundação (RLE, LZSS, LZRW, LZP, LZW/LZC, Huffman/range, filtros);
+  1 LZ rápidos (LZ4, Snappy, LZF, FastLZ, LZAV, LZJB, LZFX, Lizard, LZO);
+  2 modernos/entropia (FSE/tANS/rANS, Zstd, LZFSE/LZVN, LZHAM, Density);
+  3 alto razão (LZMA/LZMA2 + xz, bzip2, Brotli, PPMd, ZPAQ/PAQ);
+  4 legado/contêineres (`.Z`, LZH, CAB/MS-XCA opcional, 7z, tar + codecs,
+  detecção por magic); 5 produto/hardening (CLI/GUI, benchmarks, fuzz, release).
+  Esforço total estimado ~20–40 semanas de um desenvolvedor; gates por onda e
+  CPU primeiro (GPU opcional e byte-idêntica).
+- **Decisões abertas**: iniciar pela Onda 0; estratégia híbrida (próprio nos
+  simples/GPU + referência permissiva vendorizada nos complexos) vs clean-room
+  total; incluir ou não LZO clean-room e decoders LZX/MS-XCA; contêineres além
+  de `.gpurar` + streams abertos.
+
 ## 6. Arquivos relacionados
 
 - Núcleo Python/oráculo: `gpurar/arquivo.py`, `gpurar/deflate.py`,
@@ -585,6 +617,8 @@ em ordem recomendada:
   `test_daemon.py`, `test_core_nativo.py`, `test_cuda_deflate.py`,
   `test_progresso_workers.py`, `test_fuzz_nativo.py`; backend desktop:
   `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`.
+- Catálogo/plano de codecs livres e de patentes expiradas (Fase 6):
+  `docs/codecs-livres.md`.
 - Resultados que embasam os números: `docs/resultados.md`,
   `results/*.txt|csv`; artefatos de release locais em `dist/release/v0.2.0/`
   (ignorados pelo git).
