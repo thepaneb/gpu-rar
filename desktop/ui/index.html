@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="pt-BR" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>gpu-rar</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="drag-overlay" class="drag-overlay" aria-hidden="true">
+    <div class="drag-box">
+      <div class="drag-icon">⤓</div>
+      <div class="drag-title">Solte os arquivos para adicionar à fila</div>
+      <div class="drag-sub">Os arquivos não saem do seu computador — tudo roda no núcleo nativo</div>
+    </div>
+  </div>
+
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo" aria-hidden="true">
+        <svg viewBox="0 0 48 48" width="34" height="34">
+          <defs>
+            <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#0f766e"/>
+              <stop offset="1" stop-color="#3b82f6"/>
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="44" height="44" rx="12" fill="url(#lg)"/>
+          <rect x="12" y="12" width="24" height="4" rx="2" fill="#f8fafc"/>
+          <rect x="12" y="19" width="24" height="4" rx="2" fill="#f8fafc" opacity=".85"/>
+          <path d="M24 27v10m0 0l-5.5-5.5M24 37l5.5-5.5" stroke="#f8fafc" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">gpu-rar</div>
+        <div class="brand-sub">Compressão nativa acelerada por GPU · sem Python/torch</div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <div id="status-cli" class="chip chip-muted" title="Status do núcleo nativo">verificando núcleo…</div>
+      <button id="btn-tema" class="btn btn-ghost" title="Alternar tema claro/escuro" aria-label="Alternar tema">◐ Tema</button>
+    </div>
+  </header>
+
+  <div id="banner-erro" class="banner banner-erro" hidden></div>
+
+  <main class="layout">
+    <section class="col col-principal">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Fila de arquivos</h2>
+            <p class="muted">Arraste arquivos para a janela ou use os botões. Cada item vira uma tarefa na fila.</p>
+          </div>
+          <div class="row wrap">
+            <label class="field inline">
+              <span>Modo de adição</span>
+              <select id="modo-adicao" title="Como os próximos arquivos entram na fila">
+                <option value="auto">Automático (pela extensão)</option>
+                <option value="gpurar_compress">Comprimir .gpurar</option>
+                <option value="gpurar_decompress">Descomprimir .gpurar</option>
+                <option value="deflate_compress">Comprimir Deflate</option>
+                <option value="deflate_decompress">Descomprimir Deflate</option>
+                <option value="zip">Criar ZIP (agrupa os arquivos)</option>
+                <option value="unzip">Extrair ZIP</option>
+              </select>
+            </label>
+            <button id="btn-adicionar" class="btn btn-primary">＋ Adicionar arquivos</button>
+            <button id="btn-limpar" class="btn btn-ghost">Limpar fila</button>
+          </div>
+        </div>
+
+        <div id="fila-vazia" class="drop-hint">
+          <div class="drop-hint-icon">⇩</div>
+          <div class="drop-hint-title">Arraste arquivos aqui para começar</div>
+          <div class="drop-hint-sub">.gpurar, .deflate, .zip são reconhecidos automaticamente; demais arquivos entram como compressão .gpurar</div>
+        </div>
+        <div id="fila" class="fila"></div>
+
+        <div id="barra-resumo" class="summary hidden">
+          <div class="summary-info">
+            <span id="resumo-texto">0 de 0123 concluídos</span>
+            <span id="resumo-atual" class="muted"></span>
+          </div>
+          <div class="progress"><div id="resumo-barra" class="progress-fill" style="width:0%"></div></div>
+        </div>
+
+        <div class="actions">
+          <button id="btn-iniciar" class="btn btn-primary btn-lg" disabled>▶ Iniciar fila</button>
+          <button id="btn-cancelar" class="btn btn-danger" disabled>■ Cancelar</button>
+          <span id="dica-fila" class="muted small">Adicione arquivos para habilitar o processamento.</span>
+        </div>
+      </div>
+
+      <div class="card card-log">
+        <div class="card-head">
+          <div>
+            <h2>Registro</h2>
+            <p class="muted">Saída do núcleo nativo e eventos da fila.</p>
+          </div>
+          <button id="btn-limpar-log" class="btn btn-ghost btn-sm">Limpar</button>
+        </div>
+        <pre id="log" class="log" aria-live="polite"></pre>
+      </div>
+    </section>
+
+    <aside class="col col-lateral">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Perfil e opções</h2>
+            <p class="muted">Ajustes aplicados às próximas tarefas.</p>
+          </div>
+        </div>
+        <div class="opcoes">
+          <label class="field">
+            <span>Perfil</span>
+            <select id="cfg-perfil">
+              <option name="rapido" value="rapido">Rápido</option>
+              <option name="equilibrado" value="equilibrado">Equilibrado (padrão)</option>
+              <option name="maximo" value="maximo">Máxima compressão (Deflate ótimo)</option>
+              <option name="zip" value="zip">ZIP rápido</option>
+              <option name="personalizado" value="personalizado">Personalizado</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Motor</span>
+            <select id="cfg-motor" title="Motor de execução">
+              <option value="auto">Automático (recomendado)</option>
+              <option value="cpu">CPU nativo</option>
+              <option value="cuda">CUDA nativo (forçar GPU)</option>
+            </select>
+            <small class="hint">CUDA acelera .gpurar e Deflate/ZIP em arquivos grandes; inflate em stream única é sempre CPU.</small>
+          </label>
+          <div class="grid2">
+            <label class="field">
+              <span>Algoritmo .gpurar</span>
+              <select id="cfg-algoritmo">
+                <option value="2">2 · BWT+MTF+RLE+HUF</option>
+                <option value="1">1 · BWT+RLE+HUF</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Método ZIP</span>
+              <select id="cfg-metodo">
+                <option value="auto">Automático</option>
+                <option value="deflate">Deflate</option>
+                <option value="stored">Armazenar</option>
+              </select>
+            </label>
+          </div>
+          <div class="grid2">
+            <label class="field">
+              <span>Parsing Deflate</span>
+              <select id="cfg-parsing">
+                <option value="guloso">Guloso (rápido)</option>
+                <option value="otimo">Ótimo (DP)</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Chunk (MiB)</span>
+              <input id="cfg-chunk" type="number" min="0.1" max="16" step="0.5" value="1" />
+            </label>
+          </div>
+          <div class="grid3">
+            <label class="field">
+              <span>Podar</span>
+              <input id="cfg-podar" type="number" min="0" max="258" step="1" value="3" />
+            </label>
+            <label class="field">
+              <span>Iterações</span>
+              <input id="cfg-iteracoes" type="number" min="1" max="32" step="1" value="3" />
+            </label>
+            <label class="field">
+              <span>Workers</span>
+              <input id="cfg-workers" type="number" min="0" max="64" step="1" value="0" />
+            </label>
+          </div>
+          <small class="hint">Podar/Iterações valem no parsing ótimo. Workers é aceito por paridade (núcleo nativo é sequencial).</small>
+          <label class="field">
+            <span>Limite de extração (MiB)</span>
+            <input id="cfg-limite" type="number" min="1" max="65536" step="1" value="1024" />
+            <small class="hint">Proteção contra zip bombs no decompress .gpurar, inflate e unzip.</small>
+          </label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>Histórico</h2>
+            <p class="muted">Últimas tarefas executadas (salvo localmente).</p>
+          </div>
+          <button id="btn-limpar-historico" class="btn btn-ghost btn-sm">Limpar</button>
+        </div>
+        <div id="historico-vazio" class="muted small">Nenhuma tarefa executada ainda.</div>
+        <div id="historico" class="historico"></div>
+      </div>
+    </aside>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

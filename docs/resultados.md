@@ -1035,3 +1035,64 @@ rejeitada com limite 1 MiB em 39 ms).
   estendido com as opções novas/hardening do caminho CUDA.
 
 
+
+## Fase 4B — GUI de produto em Tauri v2 (desktop/)
+
+Novo app em `desktop/`: backend Rust (`desktop/src-tauri`, Tauri 2.13, tray-icon,
+rfd, serde_json) + frontend estático HTML/CSS/JS (`desktop/ui`, sem npm/bundler,
+embutido via `frontendDist: "../ui"`, `withGlobalTauri: true`). O backend fala
+direto com a CLI nativa `gpurar-native` (sem Python/torch/daemon):
+`jobs.rs` localiza o binário (`GPURAR_NATIVE_BIN`, ao lado do exe, `native/`,
+`resources/`, ancestrais do repositório, cwd), valida parâmetros e monta os
+argumentos de todas as operações, executa em processo filho com
+`CREATE_NO_WINDOW`, lê stdout/stderr em threads e devolve o JSON do resultado.
+`main.rs` expõe `executar_job`, `cancelar_execucao` (kill do filho), `estado_app`,
+`escolher_arquivos`, `escolher_pasta`, `escolher_salvar`; bandeja do sistema
+(Mostrar janela/Sair; clique esquerdo mostra; X oculta para a bandeja).
+
+### Funcionalidades da GUI
+
+- Fila com drag-and-drop nativo (`tauri://drag-drop`), botão de arquivos (`rfd`),
+  operação automática pela extensão (`.gpurar`, `.deflate`, `.zip`) ou explícita
+  (comprimir/descomprimir `.gpurar`/Deflate, criar ZIP agrupando arquivos,
+  extrair ZIP), saída editável por item + botão "Escolher…".
+- Perfis persistentes (`localStorage`): Rápido, Equilibrado (padrão), Máxima
+  compressão (Deflate ótimo), ZIP rápido, Personalizado; opções avançadas:
+  motor `auto/cpu/cuda`, algoritmo `.gpurar` 1/2, parsing `guloso/otimo`,
+  podar, iterações, workers, chunk MiB, método ZIP, limite de extração MiB.
+- Progresso da fila (concluídas/total + barra + tarefa atual), cancelamento por
+  kill do processo filho, registro com timestamps e saída resumida, histórico
+  local das últimas 40 tarefas (status, razão, tempo, motor, bytes, erro), tema
+  claro/escuro, toasts, banner de CLI ausente e chips de status do núcleo.
+- Backend valida operação, motor, parsing, podar/iterações/workers, chunk
+  (0–16 MiB), algoritmo, método e limite (≥1 MiB) antes de executar;
+  `deflate_decompress` usa CPU quando `cuda` é selecionado (inflate stream única
+  é sempre CPU).
+
+### Build, testes e medições
+
+- `tools/build_desktop.ps1` compila os nativos se faltarem, roda
+  `cargo build --release` e monta `dist/gpurar-desktop/` com
+  `gpurar-desktop.exe`, `gpurar-native.exe`, `gpurar_core.dll`,
+  `gpurar_cuda.dll` e `LEIA-ME.txt`.
+- `cargo test --release --manifest-path desktop/src-tauri/Cargo.toml`: 3 testes
+  ok (montagem de args de todas as operações; rejeição de parâmetros inválidos;
+  round-trip `.gpurar` via CLI nativa em pasta temporária).
+- `gpurar-desktop.exe`: **3,46 MB** (LTO/strip, sem torch); pacote
+  `dist/gpurar-desktop/`: **4,96 MB** (GUI + CLI + 2 DLLs do núcleo; meta
+  ≲20 MB atendida).
+- Startup medido (spawn → hook `setup`, que grava `GPURAR_STARTUP_LOG`, 5
+  execuções): 1ª série ~0,98 s (min 0,90, max 1,30); 2ª série (WebView2 em
+  cache quente, exe de `dist/`): **mediana 0,51 s** (min 0,41, max 0,56).
+  Dominado pelo WebView2/Tauri; **acima** da meta inicial de ≲300 ms (estimativa
+  para WebView). O núcleo nativo isolado abre em ~7 ms e o tkinter atual em
+  ~207 ms; Qt nativo seria a alternativa se o arranque <300 ms for requisito.
+- Checagem estática do frontend: 33 IDs no HTML, 32 referências no JS, nenhuma
+  faltando; `node --check desktop/ui/app.js` ok. Smoke de inicialização no exe
+  do repositório e no de `dist/` (processo vivo, setup concluído).
+- Limites conhecidos: progresso por tarefa/fila (não há percentual por chunk no
+  CLI nativo); sem teste E2E clicando na UI; empacotamento MSI/NSIS e recursos
+  embutidos (`gpurar-native` + DLLs) ficam para 4C; rfd/WebKit em Linux/macOS
+  não exercitados localmente (somente Windows).
+
+

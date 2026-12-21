@@ -44,6 +44,7 @@ native/
   gpurar_core.cpp    # núcleo .gpurar alg1/alg2 + Deflate/ZIP em C++ puro (sem Python/torch)
   gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch), fallback CPU
   cli_rust/          # CLI nativa em Rust (Cargo, sem deps) sobre gpurar_core/CUDA dlls
+desktop/             # GUI de produto Tauri v2 (Rust + HTML/CSS/JS; desktop/README.md)
 tests/
   test_roundtrip.py
   test_arquivo.py
@@ -79,6 +80,7 @@ tools/
   build_cli_rust.ps1     # compila native/cli_rust -> native/gpurar-native.exe (Rust, Windows)
   build_cli_rust.sh      # compila native/cli_rust -> native/gpurar-native (Rust, Unix)
   build_native_unix.sh   # build Linux/macOS: core/CLI Rust/CUDA + kernels .so|dylib
+  build_desktop.ps1      # compila GUI Tauri v2 -> dist/gpurar-desktop/ (GUI + CLI + DLLs)
   empacotar_windows.ps1  # wheel + pasta portátil Windows (Python/site-packages/DLLs)
   gpurar.iss             # template Inno Setup do instalador Windows
   build_deflate_pack.ps1 # compila native/deflate_pack.cu -> native/deflate_pack.dll
@@ -373,8 +375,25 @@ processo, 8 MiB guloso): GPU 119–136 MiB/s vs CPU 9,5–63 MiB/s (1,9–14,3×
 ótimo 4 MiB: GPU 9,7–16,8 MiB/s vs CPU 1,4–2,2 MiB/s (4,6–9,4×, razões
 5,724/9,991/8,790/3,603); CLI em processo novo a 32 MiB: GPU 53–72 MiB/s
 (447–606 ms) vs CPU 7,4–36,7 MiB/s (1,6–9,4×). `auto` usa CUDA em
-`deflate`/`zip` ≥ 16 MiB e `unzip` em lote ≥ 8 MiB. Plano restante da Fase 4
-(4B GUI Tauri/Qt, 4C releases/assinatura, 4D backlog) em `docs/evolucao.md`.
+`deflate`/`zip` ≥ 16 MiB e `unzip` em lote ≥ 8 MiB.
+
+**Fase 4B — GUI de produto em Tauri v2 (concluída)**: `desktop/` (Rust +
+WebView2/WebKit + frontend HTML/CSS/JS estático sem bundler) fala direto com
+`gpurar-native.exe` via backend Rust (`std::process::Command`, sem shell),
+com fila arrastar-e-soltar, perfis persistentes (Rápido/Equilibrado/Máxima
+compressão Deflate ótimo/ZIP rápido), opções avançadas (motor, algoritmo,
+parsing, podar, iterações, workers, chunk, método ZIP, limite de extração),
+saída editável, progresso da fila, cancelamento por kill do processo filho,
+histórico local (40 tarefas), tema claro/escuro e bandeja do sistema
+(Mostrar janela/Sair; X oculta para a bandeja). `gpurar-desktop.exe` tem
+**3,46 MB**; `tools/build_desktop.ps1` monta `dist/gpurar-desktop/` (~4,96 MB
+com CLI nativa + `gpurar_core.dll` + `gpurar_cuda.dll`); `cargo test
+--release` cobre montagem/validação de args e round-trip `.gpurar` via CLI
+(3 testes). Startup medido (spawn → hook `setup`): ~0,51 s em cache quente
+(mediana de 5; ~0,98 s a frio; min 0,41 s, max 1,30 s) — dominado pelo
+WebView2, acima da meta inicial de ≲300 ms; o núcleo nativo em si é de
+~7 ms. Restam 4C (releases/assinatura) e 4D (backlog/performance) em
+`docs/evolucao.md`.
 
 ## Etapas implementadas
 

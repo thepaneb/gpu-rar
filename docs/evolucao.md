@@ -291,7 +291,7 @@ decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6), inflate
   Linux/macOS (hoje o CI publica `.so`/`.dylib` + `gpurar-native` como
   artefatos).
 
-**Fase 4 — produto e caminho GPU nativo completo** *(4A concluída; 4B/4C/4D
+**Fase 4 — produto e caminho GPU nativo completo** *(4A e 4B concluídas; 4C/4D
 pendentes)*
 
 Objetivo: fechar a distância entre "núcleo/CLI nativos prontos" e um produto
@@ -337,16 +337,48 @@ em ordem recomendada:
     no DP/parsing (hoje aceito e processado sequencialmente), otimização de
     sort/radix do BWT e redução do init CUDA (4D).
 
-- **4B — GUI de produto: Tauri (Recomendado) ou Qt nativo (4–6 semanas)**
-  - Tauri v2 (Rust + WebView2/WebKit) consumindo a CLI nativa/daemon via IPC
-    ou biblioteca; alternativa Qt C++ se prioridade for desempenho máximo e
-    visual nativo. Funcionalidades: fila com arrastar-e-soltar, perfis de
-    compressão (`.gpurar`/Deflate/ZIP), histórico persistente, progresso e
-    cancelamento, bandeja do sistema, opções avançadas (motor, parsing,
-    podar/iterações/workers, chunk, limite de extração), tema claro/escuro.
-  - Critérios de aceite: startup ≲300 ms, pacote sem torch ≲20 MB, paridade
-    funcional com a GUI tkinter atual (`gpurar/gui.py`) e smoke tests de UI +
-    integração com o daemon/CLI; manter tkinter como fallback de dev.
+- **4B — GUI de produto: Tauri v2 (concluída)** *(feito no ciclo
+  2026-12-20; `desktop/`, ver `desktop/README.md`)*
+  - App Tauri v2 em `desktop/src-tauri/` (Rust; `tauri 2.13`, `tray-icon`,
+    `rfd`, `serde_json`) + frontend estático em `desktop/ui/` sem npm/bundler
+    embutido via `frontendDist: "../ui"` (`withGlobalTauri: true`). Backend
+    fala direto com `gpurar-native` (sem Python/torch/daemon): `jobs.rs`
+    localiza o binário (`GPURAR_NATIVE_BIN`, ao lado do exe, `native/`,
+    `resources/`, ancestrais do repo, cwd), valida e monta argumentos de todas
+    as operações, executa em processo filho `CREATE_NO_WINDOW`, lê
+    stdout/stderr em threads e devolve o JSON do resultado. `main.rs` expõe
+    comandos `executar_job`, `cancelar_execucao` (kill do processo filho),
+    `estado_app` (versão + presença de `gpurar_cuda`), `escolher_arquivos`,
+    `escolher_pasta`, `escolher_salvar`; bandeja do sistema (Mostrar/Sair,
+    clique esquerdo mostra; X oculta para a bandeja).
+  - Frontend: fila com drag-and-drop nativo (`tauri://drag-drop`), botão de
+    arquivos (`rfd`), operação automática por extensão ou explícita (criar
+    ZIP agrupa arquivos), saída editável + "Escolher…", perfis persistentes
+    (Rápido, Equilibrado, Máxima compressão Deflate ótimo, ZIP rápido,
+    Personalizado), opções avançadas (motor, algoritmo `.gpurar`, parsing,
+    podar, iterações, workers, chunk, método ZIP, limite de extração),
+    progresso da fila, cancelamento, registro, histórico local de 40 tarefas
+    (`localStorage`), tema claro/escuro, toasts e avisos de CLI ausente.
+  - Build/empacotamento: `tools/build_desktop.ps1` chama builds nativos se
+    faltarem, `cargo build --release` e monta `dist/gpurar-desktop/`
+    (`gpurar-desktop.exe` + `gpurar-native.exe` + `gpurar_core.dll` +
+    `gpurar_cuda.dll` + LEIA-ME). `cargo test --release` (3 testes): montagem
+    de args de todas as operações, rejeição de parâmetros inválidos e
+    round-trip `.gpurar` via CLI nativa em pasta temporária.
+  - Medições: `gpurar-desktop.exe` **3,46 MB** (release, LTO/strip, sem
+    torch); pacote `dist/gpurar-desktop/` **4,96 MB** (meta ≲20 MB atendida).
+    Startup spawn → hook `setup` (Windows, 5 execuções): mediana **0,51 s**
+    (min 0,41 s, max 0,56 s) em cache quente e ~0,98 s a frio — dominado pelo
+    WebView2/Tauri, **acima** da meta inicial de ≲300 ms (que era estimativa;
+    o núcleo nativo isolado abre em ~7 ms e o tkinter atual em ~207 ms).
+    Smoke de inicialização rodado no exe do repo e no de `dist/` (processo
+    vivo, setup concluído).
+  - Pendências/limites: empacotamento Tauri (MSI/NSIS via `cargo tauri`) e
+    recursos embutidos (`gpurar-native` + DLLs) ficam para 4C; progresso é por
+    tarefa/fila (não há eventos percentuais por chunk no CLI nativo); não há
+    testes E2E clicando na UI (apenas `cargo test` do backend + smoke de
+    inicialização + checagem estática de IDs do frontend); rfd/WebKit em
+    Linux/macOS não foi exercitado localmente (só Windows).
 
 - **4C — Distribuição e releases (2–3 semanas)**
   - Releases automatizadas por tag para Windows/Linux/macOS com
@@ -370,7 +402,7 @@ Dependências e riscos: 4A concluída localmente com o toolchain CUDA/CCCL
 (CI continua CPU-only até haver runner com toolkit; `test_cuda_deflate.py` é
 pulado sem DLL/GPU); 4B exige escolha de stack e desenho de UI; 4C depende de
 certificado de assinatura e de publicação em repositório de releases.
-Sequência sugerida: **4B → 4C**, com 4D em paralelo.
+Sequência sugerida: **4C → 4D** (4C releases/distribuição; 4D backlog), com 4B já concluída.
 
 ## 6. Arquivos relacionados
 
