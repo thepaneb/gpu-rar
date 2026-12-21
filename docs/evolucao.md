@@ -853,6 +853,16 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   lzvn 274-354 vs 107-124); em 64 KiB LZF/LZFX/LZVN seguem rápidos e
   LZ4/Snappy ficam ~1,2-1,5x atrás; chunks >64 KiB continuam no CUB.
   Streams ~3-10% maiores que o CPU (Snappy ~igual). 18 suítes verdes.
+- **Onda CUDA moderna 6 — otimização de 64 KiB e razão do encoder
+  sequencial (concluída em 2026-12-21)**: `k_encode_lz_chunks_split`
+  (2 threads/bloco, 8192 buckets por metade) para Snappy/LZF/LZFX >32 KiB;
+  metades concatenadas no host (Snappy com varint único) por os tags serem
+  auto-delimitados; LZ4 em 64 KiB segue 1 thread com tabela de 16384
+  buckets; LZF/LZFX com hash3/matches >=3. Em 64 KiB: snappy 246-262 MiB/s
+  (CPU 232-288), lzf 236-277 (CPU 171-199), lzfx 252-295 (CPU 174-207),
+  lzvn 182-198 (CPU 86-111), lz4 184-188 (CPU 186-235). Em 32 KiB GPU
+  segue 1,1-3,8x à frente. Testes de `test_codecs_lz.py` cobrem 32 e
+  64 KiB x 4 codecs x 4 filtros (32 casos); 18 suítes verdes.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW

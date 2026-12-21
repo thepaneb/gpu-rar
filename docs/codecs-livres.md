@@ -489,6 +489,15 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   seguem no CUB. Streams ~3-10% maiores (Snappy ~igual). Testes de
   `test_codecs_lz.py` validam contra decoders Python; 18 suítes verdes.
 
+- **Onda CUDA moderna 6 - otimização de 64 KiB/razão (concluída em
+  2026-12-21)**: split em 2 threads/bloco (8192 buckets por metade) para
+  Snappy/LZF/LZFX >32 KiB, com metades concatenadas no host (Snappy com
+  varint único); LZ4 64 KiB em 1 thread com 16384 buckets; LZF/LZFX hash3.
+  Em 64 KiB: snappy 246-262 MiB/s (CPU 232-288), lzf 236-277 (CPU 171-199),
+  lzfx 252-295 (CPU 174-207), lzvn 182-198 (CPU 86-111), lz4 184-188 (CPU
+  186-235). Testes 32/64 KiB x 4 codecs x 4 filtros em `test_codecs_lz.py`
+  (32 casos); 18 suítes verdes.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
 `docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
 itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
@@ -860,8 +869,17 @@ buckets em shared, hash4, matches >=4, emissores LZ4/Snappy/LZF completos).
 Em 32 KiB a compressão GPU supera o CPU nos quatro codecs (lz4 326-350,
 snappy 305-331, lzf 351-390, lzfx 304-391 MiB/s); em 64 KiB LZF/LZFX e LZVN
 seguem mais rápidos e LZ4/Snappy ficam atrás; >64 KiB seguem no CUB. Streams
-~3-10% maiores. Próximo passo possível: revisar a entrega ou avaliar 7z/CAB
-(Faixa B).
+~3-10% maiores.
+
+**Onda CUDA moderna 6 (otimização de 64 KiB/razão)** concluída em
+2026-12-21: split em 2 threads/bloco para Snappy/LZF/LZFX >32 KiB
+(metades concatenadas no host, Snappy com varint único), LZ4 64 KiB com
+16384 buckets em 1 thread e LZF/LZFX hash3. Em 64 KiB Snappy ficou em
+246-262 MiB/s (CPU 232-288), LZF 236-277 (CPU 171-199), LZFX 252-295 (CPU
+174-207), LZVN 182-198 (CPU 86-111) e LZ4 184-188 (CPU 186-235); em 32 KiB
+a GPU segue 1,1-3,8x à frente. Testes de 32/64 KiB x 4 codecs x 4 filtros
+(32 casos) em `test_codecs_lz.py`. Próximo passo possível: revisar a
+entrega ou avaliar 7z/CAB (Faixa B).
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

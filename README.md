@@ -851,6 +851,21 @@ LZF/LZFX/LZVN seguem mais rapidos e LZ4/Snappy ficam ~1,2-1,5x atras
 ~10% maiores que o CPU (Snappy ~igual). **18 suites verdes** com os testes
 de `test_codecs_lz.py` (decoders Python de referencia).
 
+**Onda CUDA moderna 6 - otimizacao de 64 KiB e razao do encoder
+sequencial (concluida em 2026-12-21)**: para chunks >32 KiB, Snappy/LZF/
+LZFX usam `k_encode_lz_chunks_split<ALG>` (2 threads/bloco, tabela
+8192 buckets por metade, 32 KiB shared) e concatenam as metades no host
+(LZF/LZFX diretamente; Snappy com varint unico no inicio), o que e valido
+porque os tags sao auto-delimitados. LZ4 nao permite concatenar blocos
+independentes, entao em 64 KiB segue em 1 thread com tabela de 16384
+buckets (`<3,14>`). LZF/LZFX passaram a usar hash de 3 bytes (matches >=3).
+Benchmark 64 KiB (CPU -> GPU, MiB/s, delta/BCJ/shuffle): lz4 235->184 /
+187->188 / 186->184; snappy 288->262 / 246->247 / 232->248; lzf 199->277 /
+171->236 / 175->263; lzfx 207->295 / 178->268 / 174->252; lzvn 111->198 /
+86->192 / 87->182. Em 32 KiB a GPU segue 1,1-3,8x a frente. Testes agora
+cobrem 32 e 64 KiB x 4 codecs x 4 filtros em `test_codecs_lz.py` (32
+casos, decoders Python de referencia). **18 suites verdes**.
+
 ## Etapas implementadas
 
 | Etapa | O que faz | Estratégia paralela |
