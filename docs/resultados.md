@@ -2039,3 +2039,79 @@ Data: **2026-12-21**.
 - **Fuzz/ASan**: `tools/build_fuzz_asan.ps1 -Seed 42 -Iteracoes 400`
   recompilado com as sementes de contêineres: `fuzz standalone ok` /
   `fuzz ASan ok`.
+
+## Fase 6 - Onda CUDA moderna 1 (LZVN, ID 25, em lote)
+
+Data: **2026-12-21**.
+
+### O que foi entregue
+
+- **Descompressão LZVN na GPU** (`native/gpurar_cuda.cu`):
+  `dev_parse_lzvn_tokens` (1 thread/chunk) interpreta o stream LZVN com a
+  mesma semântica do decoder vendor: literais (`sml_l` 0xE1..0xEF, `lrg_l`
+  0xE0), matches combinados (`sml_d`, `med_d` 0xA0..0xBF, `lrg_d`, `pre_d`
+  com distância anterior), matches só com distância anterior (`sml_m`
+  0xF1..0xFF, `lrg_m` 0xF0), `nop` (0x0E/0x16), EOS de 8 bytes (0x06 + 7
+  zeros) exigido no fim exato do corpo, validação de distância/limites e
+  emissão de tokens literal/match no formato já usado pelo pipeline
+  `k_fill_lz_parents` + `k_jump_lz` (pointer jumping) + `k_gather_lz`.
+  Saída descomprimida é byte-idêntica à original; falhas/truncamentos/
+  corrupções retornam `false` e caem no caminho CPU do core (que rejeita o
+  erro com mensagem clara).
+- **Compressão LZVN na GPU**: `compress_batch_lz_gpu` usa o pipeline LZ77
+  CUDA existente (`gpurar_lz77_greedy`: `min_len=4`, `max_len=258`,
+  `janela=65535`, `cadeia=64`) e monta o stream LZVN no host com
+  `codec_lzvn_body_from_matches`: literais `lrg_l`/`sml_l`, match combinado
+  `sml_d` (D<1536) ou `lrg_d` (D até 65535) carregando até 3 literais
+  embutidos (respeitando `M <= 10 - 2*L` do formato), `pre_d`/`sml_m`/
+  `lrg_m` para distância repetida e continuação do match, EOS de 8 bytes.
+  O stream gerado é LZVN válido (aceito pelo vendor CPU e pelo decoder GPU),
+  mas não é byte-idêntico ao encoder vendor (matching/hash/pending próprios,
+  como na GPU em lote da Onda 1).
+- **Integração**: hooks do lote CUDA em `gpurar_compress_cpp`/
+  `gpurar_decompress_cpp` agora incluem alg 25; CLI Rust (`suporta_gpu_lz`)
+  aceita 25 em `compress`/`decompress --motor cuda`; registro
+  `gpurar_codecs_impl.h` marca `gpu=1` no LZVN (descrição atualizada).
+- **Correção no wrapper Python** (`gpurar/codecs.py`): `_configurar` agora
+  aceita a DLL CUDA aliasando os símbolos `gpurar_cuda_*` para
+  `gpurar_core_*`, corrigindo `usar_cuda=True`/`--motor cuda` no wrapper e na
+  CLI Python.
+
+### Benchmark in-process (API C, 4 MiB misto, mediana de 7)
+
+Dataset determinístico (1.853.552 B de texto repetitivo + 1.853.552 B de
+bytes 0..255 repetidos + 300 KiB pseudoaleatórios, seed 20261221). Valores em
+MiB/s (mediana de 7, aquecimento 1) e tamanho do `.gpurar` gerado:
+
+| chunk | CPU comp | GPU comp | CPU desc | GPU desc (GPU→GPU) | GPU desc (CPU→GPU) | bytes CPU | bytes GPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 32 KiB | 140,0 | 42,6 | 315,4 | 190,4 | 190,5 | 364.011 | 365.248 |
+| 64 KiB | 145,9 | 75,1 | 326,5 | 210,4 | 208,7 | 350.575 | 351.859 |
+| 1 MiB | 146,0 | 148,2 | 322,4 | 183,3 | 185,4 | 340.175 | 340.805 |
+
+Leitura: a compressão GPU empata com a CPU em chunks de 1 MiB e é mais lenta
+em chunks pequenos (custo por chunk do pipeline LZ77/CUB); a descompressão
+GPU fica em ~183–210 MiB/s contra ~315–327 MiB/s do CPU (a ~1,6–1,7×), mas
+executa o parser + pointer jumping na GPU e valida a saída byte-idêntica. A
+razão do stream GPU fica a ~0,2–0,3% da do vendor (340.805 vs 340.175 B em
+1 MiB) graças a `pre_d`/`sml_m`/`lrg_m` e literais embutidos.
+
+### Validação e testes
+
+- `tests/test_codecs_modern.py` ganhou a seção `[GPU em lote LZVN (25):
+  CUDA]`: compressão direta pela DLL CUDA (chunk 32 KiB, `motor="gpu"`),
+  cada chunk não-stored validado pelo decoder vendor CPU (`core`), roundtrip
+  GPU→GPU, CPU→GPU de stream vendor com `motor="gpu"`, filtro delta em lote,
+  rejeição de 4 streams truncados/corrompidos e CLI Rust `--motor cuda`
+  (GPU→GPU, GPU→CPU, CPU→GPU e delta) — **tudo certo**.
+- `tests/test_produto.py`: adicionado roundtrip do wrapper Python
+  `usar_cuda=True` (LZVN em lote) com validação CPU/CUDA.
+- Builds: `gpurar_core.dll` 2.283.008 B (inalterado no tamanho),
+  `gpurar_cuda.dll` 3.621.888 B, `gpurar-native.exe` 311.296 B.
+- **Limitações**: o lote CUDA de LZVN só vale para `.gpurar`/alg 25 no build
+  CUDA; o comando genérico `codec` (payload único) e os demais codecs
+  modernos seguem CPU-only; `--motor auto` mantém CPU (GPU só com
+  `--motor cuda` explícito). O stream comprimido GPU não é byte-idêntico ao
+  vendor. Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density não foram levados à GPU
+  nesta onda por serem sequenciais em range/entropia/modelo/estado no nível
+  de bloco/fluxo (paralelizam apenas entre chunks via `workers`/threads).

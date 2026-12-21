@@ -20,6 +20,7 @@ Uso: .venv\\Scripts\\python.exe tests\\test_produto.py
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import io
 import json
 import sys
@@ -152,6 +153,31 @@ def main() -> int:
           codecs.descomprimir_gpurar(codecs.comprimir_gpurar(b"abc" * 1000, 100_000,
                                                              algoritmo=3)) == b"abc" * 1000,
           "operação nativa funciona após cancelamento (flag limpa)")
+    # wrapper com a DLL CUDA (usar_cuda=True): alias de simbolos gpurar_cuda_*
+    suf = ".dll" if sys.platform == "win32" else (".dylib" if sys.platform == "darwin" else ".so")
+    cuda_path = RAIZ / "native" / f"gpurar_cuda{suf}"
+    disp_cuda = False
+    if cuda_path.exists():
+        try:
+            probe = ctypes.CDLL(str(cuda_path))
+            probe.gpurar_cuda_disponivel.restype = ctypes.c_int
+            disp_cuda = probe.gpurar_cuda_disponivel() == 1
+        except Exception:  # noqa: BLE001
+            disp_cuda = False
+    if disp_cuda:
+        dados_cu = (b"gpu-rar wrapper CUDA LZVN em lote " * 7000 +
+                    bytes(range(256)) * 100)
+        try:
+            b_cu = codecs.comprimir_gpurar(dados_cu, 32 * 1024, algoritmo=25,
+                                           usar_cuda=True)
+            ok_cu = (codecs.descomprimir_gpurar(b_cu, usar_cuda=True) == dados_cu and
+                     codecs.descomprimir_gpurar(b_cu) == dados_cu)
+        except Exception as e:  # noqa: BLE001
+            ok_cu = False
+            print(f"    wrapper usar_cuda=True: {e}")
+        checa(ok_cu, "wrapper codecs usar_cuda=True (LZVN em lote) CPU/CUDA roundtrip")
+    else:
+        print("  OK  wrapper usar_cuda=True pulado (gpurar_cuda/device ausente)")
 
     print("[CLI Python: codecs, perfis, codec/container, progresso e limites]")
 

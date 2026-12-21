@@ -65,6 +65,22 @@ _CARREGADO_CUDA = False
 
 
 def _configurar(lib) -> None:
+    # gpurar_core.* exporta os simbolos com prefixo gpurar_core_;
+    # gpurar_cuda.* usa gpurar_cuda_* (mesmas assinaturas). Aliasa para que o
+    # wrapper Python funcione com qualquer uma das DLLs (usar_cuda=True).
+    if not hasattr(lib, "gpurar_core_free"):
+        nomes = ("free", "ultimo_erro", "versao", "codec_total",
+                 "codec_info_por_indice", "codec_info_por_id", "codec_id_por_nome",
+                 "codec_comprimir", "codec_descomprimir",
+                 "codec_frame_comprimir", "codec_frame_descomprimir",
+                 "gpurar_compress_ex_progresso",
+                 "gpurar_decompress_limit_progresso", "container_total",
+                 "container_nome", "container_id_por_nome", "container_detectar",
+                 "container_comprimir", "container_descomprimir", "cancelar", "crc32")
+        for nome in nomes:
+            origem = "gpurar_cuda_" + nome
+            if hasattr(lib, origem):
+                setattr(lib, "gpurar_core_" + nome, getattr(lib, origem))
     lib.gpurar_core_free.argtypes = [ctypes.c_void_p]
     lib.gpurar_core_ultimo_erro.restype = ctypes.c_char_p
     lib.gpurar_core_versao.restype = ctypes.c_char_p

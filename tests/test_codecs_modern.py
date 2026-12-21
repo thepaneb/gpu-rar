@@ -140,15 +140,16 @@ def main() -> int:
             return rc, {"_raw": out, "_erro": err}, err
 
     print("[registro Onda 2]")
-    infos = {17: ("zstd", 1, 19, 1), 24: ("lzfse", 0, 0, 1),
-             25: ("lzvn", 0, 0, 1), 26: ("lzham", 1, 5, 1), 27: ("density", 1, 3, 1)}
-    for cid, (nome, nmin, nmax, impl) in infos.items():
+    infos = {17: ("zstd", 1, 19, 1, 0), 24: ("lzfse", 0, 0, 1, 0),
+             25: ("lzvn", 0, 0, 1, 1), 26: ("lzham", 1, 5, 1, 0), 27: ("density", 1, 3, 1, 0)}
+    for cid, (nome, nmin, nmax, impl, gpu_esp) in infos.items():
         inf = CodecInfo()
         rc = lib.gpurar_core_codec_info_por_id(cid, ctypes.byref(inf))
         checa(rc == 0 and inf.implementado == impl and campo(inf.nome) == nome and
+              inf.gpu == gpu_esp and
               inf.nivel_min == nmin and inf.nivel_max == nmax and
               lib.gpurar_core_codec_id_por_nome(nome.encode()) == cid,
-              f"codec {cid} {nome}: implementado, niveis {nmin}..{nmax}, filtros 0x{inf.filtros:x}")
+              f"codec {cid} {nome}: implementado, gpu={gpu_esp}, niveis {nmin}..{nmax}, filtros 0x{inf.filtros:x}")
     inf_liz = CodecInfo()
     lib.gpurar_core_codec_info_por_id(10, ctypes.byref(inf_liz))
     checa(inf_liz.implementado == 1 and campo(inf_liz.nome) == "lizard" and
@@ -449,6 +450,208 @@ def main() -> int:
             erro = j.get("erro", "").lower()
             checa(rc != 0 and j.get("ok") is False and trecho in erro,
                   f"CLI erro esperado ({trecho}): {j.get('erro', '')[:60]}")
+
+    print("[GPU em lote LZVN (25): CUDA]")
+    cuda_path = RAIZ / "native" / f"gpurar_cuda{suf}"
+    if not cuda_path.exists():
+        print("PULADO GPU LZVN: gpurar_cuda ausente")
+    else:
+        cudalib = ctypes.CDLL(str(cuda_path))
+        cudalib.gpurar_cuda_disponivel.restype = ctypes.c_int
+        if cudalib.gpurar_cuda_disponivel() == 0:
+            print("PULADO GPU LZVN: sem device CUDA")
+        else:
+            cudalib.gpurar_cuda_ultimo_motor.restype = ctypes.c_char_p
+            cudalib.gpurar_cuda_ultimo_erro.restype = ctypes.c_char_p
+            cudalib.gpurar_cuda_free.argtypes = [ctypes.c_void_p]
+            cudalib.gpurar_cuda_gpurar_compress_ex_progresso.argtypes = [
+                ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_int32,
+                ctypes.c_int32, ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64),
+            ]
+            cudalib.gpurar_cuda_gpurar_compress_ex_progresso.restype = ctypes.c_int
+            cudalib.gpurar_cuda_gpurar_decompress_limit_progresso.argtypes = [
+                ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_void_p,
+                ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(ctypes.c_uint64),
+            ]
+            cudalib.gpurar_cuda_gpurar_decompress_limit_progresso.restype = ctypes.c_int
+            lib.gpurar_core_gpurar_compress_ex_progresso.argtypes = [
+                ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_int32,
+                ctypes.c_int32, ctypes.c_int32, ctypes.c_void_p, ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64),
+            ]
+            lib.gpurar_core_gpurar_compress_ex_progresso.restype = ctypes.c_int
+
+            def cuda_motor() -> str:
+                p = cudalib.gpurar_cuda_ultimo_motor()
+                return p.decode("utf-8", "replace") if p else ""
+
+            def cuda_erro() -> str:
+                p = cudalib.gpurar_cuda_ultimo_erro()
+                return p.decode("utf-8", "replace") if p else ""
+
+            def cuda_comp(dados: bytes, chunk: int, filtro: int = 0) -> bytes:
+                p = ctypes.c_void_p()
+                n = ctypes.c_uint64(0)
+                rc = cudalib.gpurar_cuda_gpurar_compress_ex_progresso(
+                    dados if dados else b"\x00", len(dados), chunk, 25, 0, filtro,
+                    None, None, ctypes.byref(p), ctypes.byref(n))
+                if rc != 0:
+                    raise RuntimeError(f"cuda_comp lzvn: {cuda_erro()}")
+                out = ctypes.string_at(p, n.value)
+                cudalib.gpurar_cuda_free(p)
+                return out
+
+            def cuda_dec(blob: bytes, max_out: int) -> bytes:
+                p = ctypes.c_void_p()
+                n = ctypes.c_uint64(0)
+                rc = cudalib.gpurar_cuda_gpurar_decompress_limit_progresso(
+                    blob if blob else b"\x00", len(blob), max_out, None, None,
+                    ctypes.byref(p), ctypes.byref(n))
+                if rc != 0:
+                    raise RuntimeError(f"cuda_dec lzvn: {cuda_erro()}")
+                out = ctypes.string_at(p, n.value)
+                cudalib.gpurar_cuda_free(p)
+                return out
+
+            def cpu_gpurar(dados: bytes, chunk: int) -> bytes:
+                p = ctypes.c_void_p()
+                n = ctypes.c_uint64(0)
+                rc = lib.gpurar_core_gpurar_compress_ex_progresso(
+                    dados if dados else b"\x00", len(dados), chunk, 25, 0, 0,
+                    None, None, ctypes.byref(p), ctypes.byref(n))
+                if rc != 0:
+                    raise RuntimeError(f"cpu_gpurar lzvn: {erro_core()}")
+                out = ctypes.string_at(p, n.value)
+                lib.gpurar_core_free(p)
+                return out
+
+            def chunks_lzvn(blob: bytes):
+                if len(blob) < 24 or blob[:6] != b"GPURAR" or blob[6] != 2 or blob[7] != 25:
+                    raise ValueError("cabecalho .gpurar lzvn invalido")
+                nch = struct.unpack_from("<Q", blob, 16)[0]
+                ip = 24
+                saida = []
+                for _ in range(nch):
+                    clen, _crc, comp = struct.unpack_from("<QIQ", blob, ip)
+                    ip += 20
+                    algc = blob[ip]
+                    ip += 1
+                    payload = blob[ip:ip + comp]
+                    ip += comp
+                    saida.append((algc, payload, clen))
+                if ip != len(blob):
+                    raise ValueError("dados extras no .gpurar")
+                return saida
+
+            dados_gpu = (texto * 5 + estruturado * 3 +
+                         bytes((i * 37 + (i >> 3)) & 255 for i in range(12000)))
+            chunk_gpu = 32 * 1024
+            blob_gpu = b""
+            motor_c = ""
+            try:
+                blob_gpu = cuda_comp(dados_gpu, chunk_gpu)
+                motor_c = cuda_motor()
+                ok_ref = motor_c == "gpu"
+                pos = 0
+                if ok_ref:
+                    for algc, payload, clen in chunks_lzvn(blob_gpu):
+                        esperado = dados_gpu[pos:pos + clen]
+                        pos += clen
+                        if algc == 0:
+                            ok_ref = ok_ref and payload == esperado
+                        else:
+                            hdr = struct.unpack("<8BQ", payload[:16])
+                            body = payload[16:]
+                            ok_ref = (ok_ref and algc == 25 and hdr[0] == 1 and
+                                      hdr[1] == 25 and hdr[8] == clen and
+                                      len(body) >= 8 and body[-8:] == b"\x06" + b"\x00" * 7)
+                            if ok_ref:
+                                # decodifica o corpo pelo vendor CPU (core)
+                                pp = ctypes.c_void_p()
+                                nn = ctypes.c_uint64(0)
+                                rc_d = lib.gpurar_core_codec_descomprimir(
+                                    25, payload, len(payload), clen, None, None,
+                                    ctypes.byref(pp), ctypes.byref(nn))
+                                if rc_d != 0:
+                                    ok_ref = False
+                                else:
+                                    dec = ctypes.string_at(pp, nn.value)
+                                    lib.gpurar_core_free(pp)
+                                    ok_ref = ok_ref and dec == esperado
+                    ok_ref = ok_ref and pos == len(dados_gpu)
+            except Exception as e:  # noqa: BLE001
+                ok_ref = False
+                print(f"    GPU lzvn compress: {e!r}")
+            checa(ok_ref, f"CUDA LZVN: lote chunk={chunk_gpu}, motor={motor_c}, "
+                          f"chunks validados pelo vendor CPU ({len(blob_gpu)} B)")
+            if not blob_gpu:
+                checa(False, "CUDA LZVN: compressao GPU falhou; testes seguintes pulados")
+            else:
+                checa(cuda_dec(blob_gpu, len(dados_gpu)) == dados_gpu and cuda_motor() == "gpu",
+                      "CUDA LZVN: GPU->GPU roundtrip byte-identico")
+                blob_cpu = cpu_gpurar(dados_gpu, chunk_gpu)
+                checa(cuda_dec(blob_cpu, len(dados_gpu)) == dados_gpu and cuda_motor() == "gpu",
+                      "CUDA LZVN: CPU->GPU decodifica stream do vendor byte-identico")
+                # filtro no lote CUDA
+                blob_f = cuda_comp(dados_gpu, chunk_gpu, 1)
+                checa(cuda_motor() == "gpu" and
+                      cuda_dec(blob_f, len(dados_gpu)) == dados_gpu and cuda_motor() == "gpu",
+                      "CUDA LZVN: filtro delta no lote GPU (compress+decompress)")
+                # stream corrompido/truncado e lixo: erro limpo, sem crash
+                ruins_ok = True
+                for ruins in (blob_gpu[:-3], blob_gpu[: max(24, len(blob_gpu) - 40)],
+                              b"GPURAR" + bytes([2, 25]) + blob_gpu[8:40],
+                              blob_gpu + b"\x00"):
+                    try:
+                        cuda_dec(ruins, len(dados_gpu) + (1 << 20))
+                        ruins_ok = False
+                    except RuntimeError as e:
+                        if not str(e):
+                            ruins_ok = False
+                checa(ruins_ok, "CUDA LZVN: 4 streams truncados/corrompidos rejeitados")
+
+            with tempfile.TemporaryDirectory(prefix="gpurar_lzvn_gpu_") as td:
+                d = Path(td)
+                entrada = d / "entrada.bin"
+                entrada.write_bytes(dados_gpu)
+                g = d / "lzvn_cuda.gpurar"
+                o = d / "lzvn_cuda.out"
+                rc1, j1, _ = rodar_json([
+                    "compress", str(entrada), "-o", str(g), "--algoritmo", "lzvn",
+                    "--motor", "cuda", "--chunk-mib", "0.03125", "--json"])
+                rc2, j2, _ = rodar_json([
+                    "decompress", str(g), "-o", str(o), "--motor", "cuda", "--json"])
+                o_cpu = d / "lzvn_cuda_cpu.out"
+                rc3, j3, _ = rodar_json([
+                    "decompress", str(g), "-o", str(o_cpu), "--motor", "cpu", "--json"])
+                gc = d / "lzvn_cpu.gpurar"
+                oc = d / "lzvn_cpu_gpudec.out"
+                rc4, j4, _ = rodar_json([
+                    "compress", str(entrada), "-o", str(gc), "--algoritmo", "lzvn",
+                    "--motor", "cpu", "--json"])
+                rc5, j5, _ = rodar_json([
+                    "decompress", str(gc), "-o", str(oc), "--motor", "cuda", "--json"])
+                gd = d / "lzvn_delta.gpurar"
+                od = d / "lzvn_delta.out"
+                rc6, j6, _ = rodar_json([
+                    "compress", str(entrada), "-o", str(gd), "--algoritmo", "lzvn",
+                    "--motor", "cuda", "--filtro", "delta", "--chunk-mib", "0.03125",
+                    "--json"])
+                rc7, j7, _ = rodar_json([
+                    "decompress", str(gd), "-o", str(od), "--motor", "cuda", "--json"])
+                checa(rc1 == 0 and rc2 == 0 and rc3 == 0 and rc4 == 0 and rc5 == 0 and
+                      rc6 == 0 and rc7 == 0 and
+                      j1.get("motor", "").startswith("nativo_cuda") and
+                      j2.get("motor", "").startswith("nativo_cuda") and
+                      j3.get("motor", "").startswith("nativo_cpu") and
+                      j5.get("motor", "").startswith("nativo_cuda") and
+                      j6.get("motor", "").startswith("nativo_cuda") and
+                      j7.get("motor", "").startswith("nativo_cuda") and
+                      o.read_bytes() == dados_gpu and o_cpu.read_bytes() == dados_gpu and
+                      oc.read_bytes() == dados_gpu and od.read_bytes() == dados_gpu,
+                      "CLI CUDA LZVN: GPU->GPU, GPU->CPU, CPU->GPU e filtro delta em lote")
 
     print("tudo certo" if falhas == 0 else f"{falhas} falha(s)")
     return 0 if falhas == 0 else 1

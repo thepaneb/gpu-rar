@@ -764,6 +764,24 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   11 contêineres standalone e mutações/truncamentos delas no ASan/libFuzzer.
   CI (`ci.yml`/`cuda.yml`) passou a rodar `test_hardening.py`; **18 suítes
   Python verdes**.
+- **Onda CUDA moderna 1 — LZVN (25) em lote (concluída em 2026-12-21)**:
+  `native/gpurar_cuda.cu` ganhou `dev_parse_lzvn_tokens` (parser LZVN com
+  semântica do vendor: `sml_l`/`lrg_l`, `sml_d`/`med_d`/`lrg_d`/`pre_d`,
+  `sml_m`/`lrg_m`, `nop`, EOS de 8 bytes exato, distância anterior e
+  validação de limites) reutilizando `k_fill_lz_parents`/`k_jump_lz`/
+  `k_gather_lz` (saída byte-idêntica); compressão em lote usa o matcher LZ77
+  CUDA (`min_len=4`, `max_len=258`, janela 65535, cadeia 64) e o emissor
+  `codec_lzvn_body_from_matches` (literais embutidos, `sml_d`/`lrg_d`,
+  `pre_d`/`sml_m`/`lrg_m`, EOS). Hooks em `gpurar_core.cpp`, CLI Rust
+  `suporta_gpu_lz` e registro `gpu=1` no ID 25; `gpurar/codecs.py` passou a
+  aliasar símbolos `gpurar_cuda_*` para `gpurar_core_*` corrigindo
+  `usar_cuda=True`. Benchmark in-process (4 MiB misto, mediana de 7, API C):
+  compressão GPU 42,6/75,1/148,2 MiB/s e CPU 140,0/145,9/146,0 (chunks
+  32 KiB/64 KiB/1 MiB); descompressão GPU 183–210 MiB/s e CPU 315–327;
+  stream GPU ~0,2–0,34% maior que o vendor. Testes CUDA em
+  `test_codecs_modern.py`, wrapper em `test_produto.py`; demais codecs
+  modernos (Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density) seguem CPU-only por
+  serem sequenciais em range/entropia/modelo/estado.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
@@ -836,7 +854,8 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   `--formato`, `--perfil`, leitura ZIP 12/14/93); `gpurar/codecs.py`,
   `gpurar/ops.py`, `gpurar/cli.py`, `gpurar/daemon.py`, `gpurar/gui.py` e
   `desktop/ui|src-tauri/src/jobs.rs` atualizados na Onda 5; `gpurar/tarmod.py`
-  e `tar`/`untar` Python/daemon/GUI adicionados no backlog de hardening.
+  e `tar`/`untar` Python/daemon/GUI adicionados no backlog de hardening;
+  `native/gpurar_cuda.cu` ganhou LZVN em lote (Onda CUDA moderna 1).
 - Desktop Tauri v2: `desktop/` (`desktop/README.md`, `desktop/ui/`,
   `desktop/src-tauri/src/main.rs`, `jobs.rs`, `tauri.conf.json`, `icons/`).
 - Build e distribuição: `tools/build_gpurar_core.ps1`,

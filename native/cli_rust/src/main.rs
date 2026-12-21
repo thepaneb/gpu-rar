@@ -1413,7 +1413,7 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                     return Err(format!("codec {nome} não suporta o filtro selecionado"));
                 }
             }
-            let suporta_gpu_lz = |id: i32| matches!(id, 3 | 4 | 5 | 9);
+            let suporta_gpu_lz = |id: i32| matches!(id, 3 | 4 | 5 | 9 | 25);
             let cuda = if args.comando == "inflate" {
                 None
             } else if args.comando == "compress" {

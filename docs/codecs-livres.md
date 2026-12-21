@@ -136,7 +136,8 @@ LZHAM e Lizard 20..49)** (`tests/test_codecs_modern.py`, 14ª suíte):
   e `table_update_rate=0` fixos) e **10 lizard** ampliado para níveis 10..49
   (10..19 próprios/LZ4; 20..49 LIZv1/Huffman vendorizados; 0=17). Mini-header
   de 16 B, filtros delta/bcj/shuffle e API C existentes valem para todos;
-  CPU-only nesta onda (`gpu=0`, para IDs 17/24/25/26/27 e 10).
+  CPU-only nesta onda (`gpu=0`, para IDs 17/24/25/26/27 e 10; o LZVN 25
+  recebeu GPU em lote na Onda CUDA moderna 1, 2026-12-21).
 - Correções/robustez no wrapper Density: validação do cabeçalho do corpo
   (a versão 0.14.2 faz `free(context)` nulo com header curto/algoritmo
   inválido), margem de 4 KiB na saída (o caminho lento do decoder não
@@ -415,9 +416,24 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   a gerar sementes válidas dos 11 contêineres standalone e mutações/
   truncamentos delas no ASan/libFuzzer; CI passou a rodar `test_hardening.py`.
 
+- **Onda CUDA moderna 1 - LZVN (ID 25) em lote (concluída em 2026-12-21)**:
+  `dev_parse_lzvn_tokens` + pointer jumping para descompressão paralela
+  byte-idêntica (semântica vendor completa: literais, matches combinados,
+  `pre_d`, match-only, `nop`, EOS de 8 bytes exatos) e compressão via matcher
+  LZ77 CUDA + emissor próprio `codec_lzvn_body_from_matches` (literais
+  embutidos, `pre_d`/`sml_m`/`lrg_m`, stream válido não byte-idêntico ao
+  vendor). Registro `gpu=1` no ID 25; CLI Rust `--motor cuda`; wrapper
+  Python `usar_cuda=True` corrigido (alias `gpurar_cuda_*`); testes CUDA em
+  `test_codecs_modern.py` e `test_produto.py`; benchmark em
+  `docs/resultados.md` (GPU ainda mais lenta que CPU nesta máquina, stream
+  ~0,2-0,34% maior). Demais codecs modernos (Zstd/Brotli/LZMA/LZHAM/PPMd/
+  ZPAQ/Density) permanecem CPU-only por serem sequenciais em range/entropia/
+  modelo/estado; aceleram apenas por chunks/workers em CPU.
+
 Resultados medidos (4 MiB misto, CLI, mediana de 7, chunk 1 MiB, CPU) em
-`docs/resultados.md`. Ondas 0–5 concluídas; itens adiados (CAB/7z e kernels
-CUDA para codecs modernos) ficam para decisão futura.
+`docs/resultados.md`. Ondas 0–5 e Onda CUDA moderna 1 (LZVN) concluídas;
+itens adiados (CAB/7z e kernels CUDA dos demais codecs modernos, sequenciais)
+ficam para decisão futura.
 
 ## 1. Escopo
 
@@ -741,6 +757,16 @@ sementes/mutações dos 11 contêineres no fuzz/ASan (`fuzz_target.cpp`) e nova
 suíte `tests/test_hardening.py` (18ª). Itens ainda adiados: kernels CUDA para
 codecs modernos, assinatura Authenticode/instaladores NSIS/MSI/Inno e
 CAB/7z (Faixa B).
+
+**Onda CUDA moderna 1 (LZVN 25 em lote)** concluída em 2026-12-21: GPU em
+lote no `.gpurar` com decodificação paralela byte-idêntica e compressão
+própria válida (matcher LZ77 CUDA + emissor LZVN), `gpu=1` no ID 25, CLI
+Rust/Python e testes CUDA/benchmark. Escolha guiada por viabilidade: LZVN é
+LZ simples e paralelizável; Zstd/Brotli/LZMA/LZHAM/PPMd/ZPAQ/Density têm
+estágios sequenciais dominantes (FSE/range/modelo) e permanecem CPU-only,
+sem promessa de aceleração GPU. Próximo passo possível: otimizar o lote
+LZVN (fila/launch fusion, menos cópias) ou investir em kernels de filtros/
+CRC antes de tentar entropia GPU em formato padronizado.
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 

@@ -1002,7 +1002,7 @@ const CodecDef kCodecs[] = {
     {22, "ppmd", "PPMd var.I/Ppmd8 (7-Zip SDK vendorizado; niveis 1..5, 0=3) - Onda 3", "dominio publico (vendorizado)", 'A', 1, 0, 1, 5, CODEC_FILTROS_TODOS},
     {23, "zpaq", "ZPAQ nivel 2 / libzpaq 7.15 (context mixing, vendorizado; niveis 1..5, 0=3) - Onda 3", "Unlicense/dominio publico (vendorizado)", 'A', 1, 0, 1, 5, CODEC_FILTROS_TODOS},
     {24, "lzfse", "LZFSE (Apple, vendorizado; formato padrao) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
-    {25, "lzvn", "LZVN (Apple, vendorizado; stream raw padrao) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
+    {25, "lzvn", "LZVN (Apple, vendorizado; stream raw padrao; GPU em lote no .gpurar) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 1, 0, 0, CODEC_FILTROS_TODOS},
     {26, "lzham", "LZHAM v1.0.1 (dominio publico, vendorizado; niveis 1..5, 0=3) - Onda 2", "dominio publico (vendorizado)", 'A', 1, 0, 1, 5, CODEC_FILTROS_TODOS},
     {27, "density", "Density 0.14.2 (Chameleon/Cheetah/Lion; niveis 1..3, 0=Cheetah) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 1, 3, CODEC_FILTROS_TODOS},
     {28, "lzh", "LZH/LHA (lhasa ISC: lh0..lh7/lhx/lk7/lz5/lzs/pm1/pm2; encoder LH5/LH0) - Onda 4", "formato livre (lhasa ISC)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},

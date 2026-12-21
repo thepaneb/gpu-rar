@@ -799,10 +799,10 @@ std::vector<uint8_t> gpurar_compress_cpp(const uint8_t* in, size_t n, size_t chu
     if ((uint64_t)chunk_size > GPURAR_MAX_CHUNK)
         throw std::runtime_error("chunk_size invalido (maximo 16 MiB no nucleo nativo)");
 #ifdef GPURAR_CUDA_BUILD
-    // Onda 1 GPU em lote: LZ4 (3), Snappy (4), LZF (5) e LZFX (9). O matching
-    // roda no pipeline LZ77 CUDA e a montagem do stream e linear no host; em
-    // qualquer falha/ausencia de device cai no loop CPU abaixo.
-    if (n > 0 && (alg == 3 || alg == 4 || alg == 5 || alg == 9)) {
+    // Onda 1/6 GPU em lote: LZ4 (3), Snappy (4), LZF (5), LZFX (9) e LZVN (25).
+    // O matching roda no pipeline LZ77 CUDA e a montagem do stream e linear no
+    // host; em qualquer falha/ausencia de device cai no loop CPU abaixo.
+    if (n > 0 && (alg == 3 || alg == 4 || alg == 5 || alg == 9 || alg == 25)) {
         uint64_t nch = (uint64_t)((n + chunk_size - 1) / chunk_size);
         std::vector<uint8_t> filt_buf;
         const uint8_t* src = in;
@@ -902,8 +902,9 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
     Vec out;
     if (max_out > GPURAR_MAX_SAIDA_ABS) max_out = GPURAR_MAX_SAIDA_ABS;
 #ifdef GPURAR_CUDA_BUILD
-    // Onda 1 GPU em lote na descompressao: LZ4/Snappy/LZF/LZFX.
-    if (nchunks > 0 && (alg_hdr == 3 || alg_hdr == 4 || alg_hdr == 5 || alg_hdr == 9)) {
+    // Onda 1/6 GPU em lote na descompressao: LZ4/Snappy/LZF/LZFX/LZVN.
+    if (nchunks > 0 &&
+        (alg_hdr == 3 || alg_hdr == 4 || alg_hdr == 5 || alg_hdr == 9 || alg_hdr == 25)) {
         struct MetaLzGpu {
             uint64_t clen;
             uint32_t crc;
@@ -952,7 +953,7 @@ std::vector<uint8_t> gpurar_decompress_cpp(const uint8_t* in, size_t n, uint64_t
                     continue;
                 }
                 if (!(m.alg_chunk == 3 || m.alg_chunk == 4 || m.alg_chunk == 5 ||
-                      m.alg_chunk == 9)) {
+                      m.alg_chunk == 9 || m.alg_chunk == 25)) {
                     suportado = false;
                     break;
                 }

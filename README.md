@@ -605,7 +605,8 @@ niveis 1=Chameleon, 2=Cheetah, 3=Lion, 0=Cheetah), **Lizard 2.2.0**
 proprios preservados) e **LZHAM 1.0.1** (`lzham/`, dominio publico; niveis
 1..5 = FASTEST..UBER, 0=3; dicionario 1 MiB; build ANSI single-thread).
 Registro IDs 17/24/25/26/27 implementados e Lizard 10..49 (`gpu=0`,
-CPU-only), mini-header/filtros delta/bcj/shuffle e API C preservados. Robustez Density: validacao de header antes do vendor,
+CPU-only na Onda 2; o LZVN 25 recebeu GPU em lote na Onda CUDA moderna 1),
+mini-header/filtros delta/bcj/shuffle e API C preservados. Robustez Density: validacao de header antes do vendor,
 slack de 4 KiB na saida (ASan pegou overflow de 4 B na cauda do decoder
 0.14.2) e verificacao de roundtrip na compressao com fallback
 Lion->Cheetah->Chameleon (Lion do vendor nao reconstruia o proprio stream
@@ -736,6 +737,28 @@ sementes validas dos 11 conteineres standalone e mutacoes/truncamentos
 delas no ASan/libFuzzer. `tests/test_hardening.py` (18a suite) cobre
 tar/untar Python/GUI/daemon, casos maliciosos, interop `tarfile` e smoke de
 packaging; **18 suites Python verdes** e fuzz/ASan ok.
+
+**Onda CUDA moderna 1 - LZVN (25) em lote (concluida em 2026-12-21)**: GPU
+em lote de **LZVN (ID 25)** em `native/gpurar_cuda.cu`. Descompressao:
+`dev_parse_lzvn_tokens` interpreta o stream LZVN do vendor (`sml_l`/`lrg_l`,
+`sml_d`/`med_d`/`lrg_d`/`pre_d`, `sml_m`/`lrg_m`, `nop` e EOS de 8 bytes
+exato) e reaproveita o pipeline paralelo de tokens/pointer jumping
+(`k_fill_lz_parents`/`k_jump_lz`/`k_gather_lz`), com saida byte-identica;
+erros/truncamentos caem no fallback CPU. Compressao: matcher LZ77 CUDA
+(`min_len=4`, `max_len=258`, janela 65535, cadeia 64) + emissor
+`codec_lzvn_body_from_matches` (literais embutidos, `sml_d`/`lrg_d`,
+`pre_d`/`sml_m`/`lrg_m`, EOS), gerando stream LZVN valido (nao
+byte-identico ao vendor, como LZ4/Snappy na Onda 1; ~0,2-0,34% maior).
+Hooks em `gpurar_compress_cpp`/`gpurar_decompress_cpp`, CLI Rust
+`compress`/`decompress --motor cuda --algoritmo lzvn` e registro `gpu=1`
+no ID 25. `gpurar/codecs.py` passou a aliasar os simbolos `gpurar_cuda_*`
+para `gpurar_core_*`, corrigindo `usar_cuda=True`. Benchmark in-process
+(4 MiB misto, mediana de 7, API C, chunk 32 KiB/64 KiB/1 MiB): GPU
+comprime 42,6/75,1/148,2 MiB/s e descomprime 183-210 MiB/s; CPU comprime
+140,0/145,9/146,0 e descomprime 315-327 MiB/s. Testes novos em
+`tests/test_codecs_modern.py` (GPU LZVN) e `test_produto.py` (wrapper
+`usar_cuda=True`). Demais codecs modernos (Zstd/Brotli/LZMA/LZHAM/PPMd/
+ZPAQ/Density) seguem CPU-only (sequenciais em range/entropia/modelo/estado).
 
 ## Etapas implementadas
 

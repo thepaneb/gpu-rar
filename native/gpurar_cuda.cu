@@ -1574,6 +1574,111 @@ __device__ int dev_parse_lzf_tokens(const uint8_t* src, uint32_t len, uint32_t c
     return op == cap ? 0 : -1;
 }
 
+__device__ int dev_parse_lzvn_tokens(const uint8_t* src, uint32_t len, uint32_t cap,
+                                     uint32_t base, uint32_t* desc, uint32_t* tval,
+                                     uint32_t* tstart, int32_t* ntok) {
+    uint32_t ip = 0, op = 0, prev_d = 0;
+    while (ip < len) {
+        uint8_t o = src[ip];
+        if (o == 0x06u) {  // end-of-stream: 0x06 + 7 bytes de padding
+            return (ip + 8 == len && op == cap) ? 0 : -1;
+        }
+        if (o == 0x0Eu || o == 0x16u) {  // nop
+            ++ip;
+            continue;
+        }
+        if (o >= 0xE1u && o <= 0xEFu) {  // literal curto 1..15
+            uint32_t L = (uint32_t)(o & 0x0Fu);
+            ++ip;
+            if (L > len - ip || L > cap - op) return -1;
+            if (dev_lz_emit(base, op, L, false, ip, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            ip += L;
+            op += L;
+            continue;
+        }
+        if (o == 0xE0u) {  // literal longo 16..271
+            if (len - ip < 2) return -1;
+            uint32_t L = (uint32_t)src[ip + 1] + 16;
+            ip += 2;
+            if (L > len - ip || L > cap - op) return -1;
+            if (dev_lz_emit(base, op, L, false, ip, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            ip += L;
+            op += L;
+            continue;
+        }
+        if (o == 0xF0u) {  // match longo usando distancia anterior (16..271)
+            if (len - ip < 2) return -1;
+            uint32_t M = (uint32_t)src[ip + 1] + 16;
+            ip += 2;
+            if (prev_d == 0 || prev_d > op || M > cap - op) return -1;
+            if (dev_lz_emit(base, op, M, true, prev_d, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            op += M;
+            continue;
+        }
+        if (o >= 0xF1u) {  // match curto usando distancia anterior (1..15)
+            uint32_t M = (uint32_t)(o & 0x0Fu);
+            ++ip;
+            if (prev_d == 0 || prev_d > op || M > cap - op) return -1;
+            if (dev_lz_emit(base, op, M, true, prev_d, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            op += M;
+            continue;
+        }
+        bool is_med = (o >= 0xA0u && o <= 0xBFu);
+        bool is_lrg = ((o & 0x07u) == 0x07u) &&
+                      (o <= 0x6Fu || (o >= 0x87u && o <= 0x9Fu) || o == 0xC7u || o == 0xCFu);
+        bool is_pre = ((o & 0x07u) == 0x06u) &&
+                      ((o >= 0x46u && o <= 0x6Eu) || (o >= 0x86u && o <= 0x9Eu) ||
+                       o == 0xC6u || o == 0xCEu);
+        bool is_udef = (o == 0x1Eu || o == 0x26u || o == 0x2Eu || o == 0x36u || o == 0x3Eu ||
+                        (o >= 0x70u && o <= 0x7Fu) || (o >= 0xD0u && o <= 0xDFu));
+        if (is_udef) return -1;
+        uint32_t L = 0, M = 0, D = 0, opc_len = 0;
+        if (is_med) {
+            if (len - ip < 3) return -1;
+            L = (uint32_t)((o >> 3) & 0x03u);
+            M = (uint32_t)(((o & 0x07u) << 2) | (src[ip + 1] & 0x03u)) + 3;
+            D = (uint32_t)(src[ip + 1] >> 2) | ((uint32_t)src[ip + 2] << 6);
+            opc_len = 3;
+        } else if (is_lrg) {
+            if (len - ip < 3) return -1;
+            L = (uint32_t)((o >> 6) & 0x03u);
+            M = (uint32_t)((o >> 3) & 0x07u) + 3;
+            D = (uint32_t)src[ip + 1] | ((uint32_t)src[ip + 2] << 8);
+            opc_len = 3;
+        } else if (is_pre) {
+            L = (uint32_t)((o >> 6) & 0x03u);
+            M = (uint32_t)((o >> 3) & 0x07u) + 3;
+            D = prev_d;
+            opc_len = 1;
+        } else {  // sml_d
+            if (len - ip < 2) return -1;
+            L = (uint32_t)((o >> 6) & 0x03u);
+            M = (uint32_t)((o >> 3) & 0x07u) + 3;
+            D = (uint32_t)((o & 0x07u) << 8) | (uint32_t)src[ip + 1];
+            opc_len = 2;
+        }
+        if (len - ip <= opc_len + L) return -1;
+        ip += opc_len;
+        if (L > cap - op) return -1;
+        if (L > 0) {
+            if (dev_lz_emit(base, op, L, false, ip, cap, desc, tval, tstart, ntok) != 0)
+                return -1;
+            ip += L;
+            op += L;
+        }
+        if (D == 0 || D > op || M > cap - op) return -1;
+        if (dev_lz_emit(base, op, M, true, D, cap, desc, tval, tstart, ntok) != 0)
+            return -1;
+        op += M;
+        if (!is_pre) prev_d = D;
+    }
+    return -1;
+}
+
 __global__ void k_parse_lz_jobs(const uint8_t* __restrict__ comp_all,
                                 const uint32_t* __restrict__ comp_off,
                                 const uint32_t* __restrict__ comp_len,
@@ -1594,6 +1699,7 @@ __global__ void k_parse_lz_jobs(const uint8_t* __restrict__ comp_all,
     if (alg == 3) r = dev_parse_lz4_tokens(src, len, cap, base, tok_desc, tok_val, tok_start, &ntok);
     else if (alg == 4) r = dev_parse_snappy_tokens(src, len, cap, base, tok_desc, tok_val, tok_start, &ntok);
     else if (alg == 5 || alg == 9) r = dev_parse_lzf_tokens(src, len, cap, base, tok_desc, tok_val, tok_start, &ntok);
+    else if (alg == 25) r = dev_parse_lzvn_tokens(src, len, cap, base, tok_desc, tok_val, tok_start, &ntok);
     tok_n[j] = (r == 0 && ntok >= 0 && (uint32_t)ntok <= cap) ? ntok : -1;
 }
 
@@ -1659,17 +1765,106 @@ __global__ void k_gather_lz(const uint32_t* __restrict__ root,
     out[p] = init[root[p]];
 }
 
+inline std::vector<uint8_t> codec_lzvn_body_from_matches(const uint8_t* in, size_t n,
+                                                        const int32_t* starts,
+                                                        const int32_t* lens,
+                                                        const int32_t* dists, int64_t nm) {
+    std::vector<uint8_t> out;
+    out.reserve(n + (n >> 3) + 64);
+    auto emit_lit = [&](size_t from, size_t count) {
+        const uint8_t* p = in + from;
+        size_t L = count;
+        while (L > 15) {
+            size_t x = L < 271 ? L : 271;
+            out.push_back(0xE0);
+            out.push_back((uint8_t)(x - 16));
+            out.insert(out.end(), p, p + x);
+            p += x;
+            L -= x;
+        }
+        if (L > 0) {
+            out.push_back((uint8_t)(0xE0 + L));
+            out.insert(out.end(), p, p + L);
+        }
+    };
+    size_t cursor = 0;
+    uint32_t prev_d = 0;
+    auto emit_match_rest = [&](int64_t M) {
+        while (M > 15) {
+            int64_t x = M < 271 ? M : 271;
+            out.push_back(0xF0);
+            out.push_back((uint8_t)(x - 16));
+            M -= x;
+        }
+        if (M > 0) out.push_back((uint8_t)(0xF0 + M));
+    };
+    for (int64_t i = 0; i < nm; ++i) {
+        int64_t s = starts ? starts[i] : -1;
+        int64_t L = lens ? lens[i] : 0;
+        int64_t D = dists ? dists[i] : 0;
+        if (s < (int64_t)cursor || s >= (int64_t)n || L < 3 || L > (int64_t)n - s ||
+            D < 1 || D > 65535 || D > s) {
+            throw std::runtime_error("LZVN: matches LZ77 invalidos para o stream");
+        }
+        size_t run = (size_t)(s - (int64_t)cursor);
+        size_t k = run < 3 ? run : 3;  // literais embutidos no opcode de match
+        emit_lit(cursor, run - k);
+        int64_t M = L;
+        if ((uint32_t)D == prev_d) {
+            if (k > 0) {
+                // pre_d: LLMMM110, usando a distancia anterior (sem bytes de D).
+                // A restricao de bits do formato limita M <= 10 - 2*L no opcode.
+                int64_t max0 = 10 - 2 * (int64_t)k;
+                int64_t m0 = M < max0 ? M : max0;
+                out.push_back((uint8_t)((k << 6) | ((m0 - 3) << 3) | 6));
+                out.insert(out.end(), in + (s - (int64_t)k), in + s);
+                M -= m0;
+            }
+            emit_match_rest(M);
+        } else {
+            // sml_d (D<1536) ou lrg_d (D 16 bits) com L literais embutidos;
+            // idem M <= 10 - 2*L no opcode combinado.
+            int64_t max0 = 10 - 2 * (int64_t)k;
+            int64_t m0 = M < max0 ? M : max0;
+            if (D < 1536) {
+                out.push_back((uint8_t)((k << 6) | ((m0 - 3) << 3) | ((D >> 8) & 0x07)));
+                out.push_back((uint8_t)(D & 0xFF));
+            } else {
+                out.push_back((uint8_t)((k << 6) | ((m0 - 3) << 3) | 0x07));
+                out.push_back((uint8_t)(D & 0xFF));
+                out.push_back((uint8_t)((D >> 8) & 0xFF));
+            }
+            out.insert(out.end(), in + (s - (int64_t)k), in + s);
+            M -= m0;
+            emit_match_rest(M);
+            prev_d = (uint32_t)D;
+        }
+        cursor = (size_t)(s + L);
+    }
+    emit_lit(cursor, n - cursor);
+    out.push_back(0x06);  // EOS de 8 bytes
+    for (int i = 0; i < 7; ++i) out.push_back(0);
+    return out;
+}
+
 bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_size, int nivel,
                            std::vector<std::vector<uint8_t>>& bodies) {
     (void)nivel;  // GPU usa matching LZ77 proprio (nivel/HC nao alteram o stream GPU)
     g_ultimo_gpu = false;
-    if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9)) return false;
+    if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9 || alg == 25)) return false;
     if (!in || n == 0 || chunk_size == 0) return false;
     if (n > 0xFFFFFFFFull) return false;
     int min_len, max_len, janela, cadeia;
     if (alg == 3 || alg == 4) {
         // max_len moderado (como o Deflate CUDA): o custo do k_cands cresce
         // com max_len*C; matches longos sao retomados nas posicoes seguintes.
+        min_len = 4;
+        max_len = 258;
+        janela = 65535;
+        cadeia = 64;
+    } else if (alg == 25) {
+        // LZVN: distancia ate 65535; matches menores usam opcodes nossos
+        // (lrg_d + match-only), entao min_len 4 evita expandir o stream.
         min_len = 4;
         max_len = 258;
         janela = 65535;
@@ -1709,6 +1904,9 @@ bool compress_batch_lz_gpu(int alg, const uint8_t* in, size_t n, size_t chunk_si
         else if (alg == 4)
             bodies[ci] = codec_snappy_body_from_matches(in + off, len, starts.data(),
                                                         lens.data(), dists.data(), nm);
+        else if (alg == 25)
+            bodies[ci] = codec_lzvn_body_from_matches(in + off, len, starts.data(), lens.data(),
+                                                      dists.data(), nm);
         else
             bodies[ci] = codec_lzf_body_from_matches(in + off, len, starts.data(), lens.data(),
                                                      dists.data(), nm);
@@ -1722,7 +1920,7 @@ bool decompress_batch_lz_gpu(int alg, const std::vector<const uint8_t*>& bodies,
                              const std::vector<uint64_t>& expected,
                              std::vector<std::vector<uint8_t>>& outs) {
     g_ultimo_gpu = false;
-    if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9)) return false;
+    if (!(alg == 3 || alg == 4 || alg == 5 || alg == 9 || alg == 25)) return false;
     if (bodies.size() != lens.size() || bodies.size() != expected.size()) return false;
     outs.clear();
     outs.resize(bodies.size());
