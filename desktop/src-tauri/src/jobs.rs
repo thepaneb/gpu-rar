@@ -3,6 +3,14 @@
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+
+static RESOURCE_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Diretório de recursos do bundle Tauri (definido no setup do app).
+pub fn definir_resource_dir(dir: PathBuf) {
+    let _ = RESOURCE_DIR.set(dir);
+}
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -96,6 +104,12 @@ pub fn localizar_bin() -> Result<PathBuf, String> {
             }
         }
     }
+    if let Some(res) = RESOURCE_DIR.get() {
+        candidatos.push(res.join(nome));
+        candidatos.push(res.join("resources").join(nome));
+        candidatos.push(res.join("native").join(nome));
+        candidatos.push(res.join("resources").join("native").join(nome));
+    }
     if let Ok(cwd) = std::env::current_dir() {
         candidatos.push(cwd.join("native").join(nome));
         candidatos.push(cwd.join(nome));
@@ -120,9 +134,19 @@ pub fn cuda_dll_presente(bin: &Path) -> bool {
         "gpurar_cuda.so"
     };
     let dir = bin.parent().unwrap_or_else(|| Path::new("."));
-    [dir.join(arq), dir.join("native").join(arq), dir.join("..").join("native").join(arq)]
-        .iter()
-        .any(|p| p.is_file())
+    let mut cands = vec![
+        dir.join(arq),
+        dir.join("native").join(arq),
+        dir.join("resources").join(arq),
+        dir.join("resources").join("native").join(arq),
+        dir.join("..").join("native").join(arq),
+    ];
+    if let Some(res) = RESOURCE_DIR.get() {
+        cands.push(res.join(arq));
+        cands.push(res.join("resources").join(arq));
+        cands.push(res.join("native").join(arq));
+    }
+    cands.iter().any(|p| p.is_file())
 }
 
 fn texto_motor(m: &str) -> Result<&str, String> {

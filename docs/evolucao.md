@@ -291,8 +291,8 @@ decomp; Deflate 9,4–47,2 MiB/s comp (0,2–5,5% abaixo do zlib6), inflate
   Linux/macOS (hoje o CI publica `.so`/`.dylib` + `gpurar-native` como
   artefatos).
 
-**Fase 4 — produto e caminho GPU nativo completo** *(4A e 4B concluídas; 4C/4D
-pendentes)*
+**Fase 4 — produto e caminho GPU nativo completo** *(4A, 4B e 4C concluídas;
+4D pendente)*
 
 Objetivo: fechar a distância entre "núcleo/CLI nativos prontos" e um produto
 utilizável por usuário final — GPU também no Deflate/ZIP sem Python/torch,
@@ -380,15 +380,58 @@ em ordem recomendada:
     inicialização + checagem estática de IDs do frontend); rfd/WebKit em
     Linux/macOS não foi exercitado localmente (só Windows).
 
-- **4C — Distribuição e releases (2–3 semanas)**
-  - Releases automatizadas por tag para Windows/Linux/macOS com
-    `gpurar-native` + `.dll`/`.so`/`.dylib` (incluindo `gpurar_cuda`), wheel
-    multiplataforma, pacote portátil Windows, instalador Inno Setup compilado
-    no CI, assinatura de código (quando houver certificado), changelog e
-    versionamento; empacotamento Unix automatizado (wheel/portátil) a partir
-    dos artefatos do CI; publicar `gpurar-setup-<versao>.exe` e tarballs.
-  - Critérios de aceite: artefatos reproduzíveis gerados por tag e smoke
-    install/execução em cada SO; verificação de checksums/assinatura.
+- **4C — Distribuição e releases (concluída)** *(feito no ciclo 2026-12-20)*
+  - **Recursos Tauri embutidos**: `desktop/src-tauri/tauri.conf.json` inclui
+    `resources/*`; `tools/build_desktop.ps1` copia `gpurar-native` +
+    `gpurar_core` + `gpurar_cuda` para `desktop/src-tauri/resources/` antes do
+    build (binários ignorados no git; placeholder `LEIA-ME.txt` versionado);
+    `desktop/src-tauri/src/jobs.rs`/`main.rs` registram `resource_dir()` do
+    Tauri e procuram a CLI/DLLs também em `resources/` (bundle NSIS/MSI
+    instalado funciona com `resources/gpurar-native.exe`).
+  - **Scripts de release**: `tools/gerar_release.ps1` (Windows) gera em
+    `dist/release/v<versao>/`: wheel da plataforma, `gpurar-native-*-win-x64.zip`
+    (CLI + DLLs), `gpurar-desktop-*-win-x64.zip`, bundles Tauri **NSIS** e
+    **MSI** via `npx @tauri-apps/cli@2.13.1 build --bundles nsis,msi`,
+    instalador Inno Setup, `CHANGELOG.md` e `SHA256SUMS.txt`; aceita
+    `-SemMeta` (CI agrega depois), `-PularTauri`, `-PularInno`, `-BaixarInno`.
+    `tools/gerar_release_unix.sh` (Linux/macOS) gera wheel da plataforma,
+    tarball `gpurar-native-<versao>-<os>-<arch>.tar.gz` (CLI + `.so`/`.dylib` +
+    `gpurar_cuda` se existir), changelog e checksums (POSIX `sha256sum`/
+    `shasum`, sem `find -printf`).
+  - **Inno Setup**: `tools/gpurar-desktop.iss` (instalador do desktop nativo
+    com português do Brasil + inglês, atalhos GUI/CLI, tarefa de atalho na
+    área de trabalho) compilado por `tools/compilar_instalador.ps1` (procura
+    ISCC em `ISCC_EXE`, PATH, Program Files, `tools/_inno`, temp; com
+    `-BaixarInno` baixa o Inno Setup 7.1.1 do GitHub e instala
+    `/CURRENTUSER` em pasta temporária sem admin). `tools/gpurar.iss` continua
+    como template do portátil Python (não compilado localmente).
+  - **Assinatura (template)**: `tools/assinar_windows.ps1` assina PE
+    (`sign /sha1 ... /fd SHA256 /tr ... /td SHA256`) quando
+    `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD` estão definidos; o
+    `gerar_release.ps1` chama antes dos checksums. Sem certificado, a release
+    sai não assinada sem falhar.
+  - **Workflow** `.github/workflows/release.yml`: dispara em push de tags `v*`
+    ou `workflow_dispatch` (input `tag`). Jobs `windows` (MSVC + core/CLI +
+    Inno Setup via choco + `gerar_release.ps1` + verificação de artefatos),
+    `linux` e `macos` (Rust + `build_native_unix.sh` +
+    `gerar_release_unix.sh` com `SEM_META=1`); job `publish` baixa todos os
+    artifacts, gera `CHANGELOG.md` (git log desde a tag anterior) e
+    `SHA256SUMS.txt` global e cria o GitHub Release com
+    `softprops/action-gh-release@v2` (`tag_name`, `target_commitish`). O CI de
+    release compila só CPU (sem CUDA redist); `gpurar_cuda.dll` entra quando
+    gerado localmente com CUDA antes do release (nota documentada).
+  - **Validação local (Windows)**: `tools/gerar_release.ps1` executado de
+    ponta a ponta → `dist/release/v0.2.0/` com wheel 1,13 MB, CLI zip 0,66 MB,
+    desktop zip 1,98 MB, NSIS setup 1,59 MB, MSI 2,35 MB, Inno setup 3,40 MB,
+    CHANGELOG.md e SHA256SUMS.txt; YAML de `ci.yml` e `release.yml` validado
+    com PyYAML; checksums conferidos por SHA-256; instalador Inno instalado
+    silenciosamente em pasta temporária (arquivos + startup ok); bundle NSIS
+    Tauri instalado silenciosamente (`resources/gpurar-native.exe` +
+    `gpurar_core.dll` + `gpurar_cuda.dll` presentes, exe inicia com setup ok);
+    `cargo test --release` do desktop continua passando.
+  - Não validado localmente: execução real do workflow no GitHub Actions
+    (Linux/macOS jobs), assinatura com certificado real, instalador do
+    portátil Python (`tools/gpurar.iss`, ~3,3 GB com deps).
 
 - **4D — Backlog contínuo / performance (paralelo, conforme demanda)**
   - CI com runner CUDA (compilar e testar kernels GPU quando toolkit/driver
@@ -402,7 +445,7 @@ Dependências e riscos: 4A concluída localmente com o toolchain CUDA/CCCL
 (CI continua CPU-only até haver runner com toolkit; `test_cuda_deflate.py` é
 pulado sem DLL/GPU); 4B exige escolha de stack e desenho de UI; 4C depende de
 certificado de assinatura e de publicação em repositório de releases.
-Sequência sugerida: **4C → 4D** (4C releases/distribuição; 4D backlog), com 4B já concluída.
+Sequência sugerida: **4D** (backlog/performance) como próxima trilha opcional; 4A/4B/4C concluídas.
 
 ## 6. Arquivos relacionados
 

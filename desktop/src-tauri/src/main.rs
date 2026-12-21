@@ -245,6 +245,9 @@ fn main() {
             escolher_salvar,
         ])
         .setup(move |app| {
+            if let Ok(res) = app.path().resource_dir() {
+                jobs::definir_resource_dir(res);
+            }
             if let Ok(destino) = std::env::var("GPURAR_STARTUP_LOG") {
                 let _ = std::fs::write(&destino, format!("{}", t0.elapsed().as_millis()));
             }

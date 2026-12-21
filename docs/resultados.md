@@ -1096,3 +1096,56 @@ argumentos de todas as operações, executa em processo filho com
   não exercitados localmente (somente Windows).
 
 
+
+## Fase 4C — Releases e distribuição
+
+- **Recursos embutidos no bundle Tauri**: `tauri.conf.json` inclui
+  `resources/*`; `tools/build_desktop.ps1` copia `gpurar-native.exe`,
+  `gpurar_core.dll` e `gpurar_cuda.dll` para `desktop/src-tauri/resources/`
+  antes do build; `jobs.rs`/`main.rs` registram `resource_dir()` do Tauri e
+  procuram a CLI/DLLs em `resources/` (e subpastas), mantendo o fallback por
+  ancestrais/`GPURAR_NATIVE_BIN`.
+- **Geração local Windows** (`tools/gerar_release.ps1`, `dist/release/v0.2.0/`):
+
+| artefato | tamanho | observação |
+|---|---|---|
+| `gpu_rar-0.2.0-py3-none-win_amd64.whl` | 1,13 MB | wheel da plataforma com DLLs + `gpurar-native.exe` |
+| `gpurar-native-0.2.0-win-x64.zip` | 0,66 MB | CLI nativa + core/cuda DLLs + LEIA-ME |
+| `gpurar-desktop-0.2.0-win-x64.zip` | 1,98 MB | GUI Tauri + CLI + DLLs + LEIA-ME |
+| `gpu-rar_0.2.0_x64-setup.exe` | 1,59 MB | bundle Tauri NSIS com `resources/` embutidos |
+| `gpu-rar_0.2.0_x64_en-US.msi` | 2,35 MB | bundle Tauri MSI (WiX) |
+| `gpurar-desktop-setup-0.2.0.exe` | 3,40 MB | instalador Inno Setup compilado (`gpurar-desktop.iss`) |
+| `CHANGELOG.md` | — | git log desde a tag anterior (ou últimas 60 mudanças) |
+| `SHA256SUMS.txt` | — | SHA-256 de todos os arquivos da release |
+
+- **Ferramentas**: `tools/gerar_release.ps1` (Windows; `-PularTauri`,
+  `-PularInno`, `-BaixarInno`, `-SemMeta`), `tools/gerar_release_unix.sh`
+  (Linux/macOS; wheel + `gpurar-native-<versao>-<os>-<arch>.tar.gz`, POSIX),
+  `tools/compilar_instalador.ps1` (`-Tipo desktop|portatil`, procura ISCC em
+  `ISCC_EXE`/PATH/Program Files/temp; `-BaixarInno` baixa o Inno Setup 7.1.1
+  do GitHub e instala `/CURRENTUSER` em pasta temporária sem admin),
+  `tools/gpurar-desktop.iss` (pt-BR + inglês, atalhos GUI/CLI/desktop),
+  `tools/assinar_windows.ps1` (template Authenticode; só assina com
+  `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD`), `tools/gpurar.iss`
+  (template do portátil Python, mantido).
+- **Workflow** `.github/workflows/release.yml`: `push` de tags `v*` ou
+  `workflow_dispatch` com input `tag`; jobs `windows` (MSVC + core/CLI +
+  Inno Setup via choco + `gerar_release.ps1` + checagem de artefatos),
+  `linux` e `macos` (Rust + `build_native_unix.sh` + `gerar_release_unix.sh`
+  com `SEM_META=1`), e `publish` (baixa artifacts, gera `CHANGELOG.md` e
+  `SHA256SUMS.txt` global, cria GitHub Release com
+  `softprops/action-gh-release@v2`). Segredos de assinatura documentados no
+  topo do workflow. CI de release compila apenas CPU (sem CUDA redist);
+  `gpurar_cuda.dll` é incluído quando a release é gerada localmente com CUDA.
+- **Validação local**: `gerar_release.ps1` completo executado; PyYAML
+  validou `ci.yml` e `release.yml`; SHA-256 conferido; instalador Inno
+  instalado silenciosamente em pasta temporária (arquivos presentes,
+  `gpurar-desktop.exe` inicia com setup ok); bundle NSIS Tauri instalado
+  silenciosamente em pasta temporária (`resources/gpurar-native.exe`,
+  `resources/gpurar_core.dll`, `resources/gpurar_cuda.dll` presentes; exe
+  inicia com setup ok); `cargo test --release` do desktop ok. Não validado
+  localmente: execução real no GitHub Actions (Linux/macOS), assinatura com
+  certificado real e compilação do instalador do portátil Python
+  (`tools/gpurar.iss`).
+
+

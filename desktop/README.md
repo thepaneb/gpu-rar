@@ -65,6 +65,25 @@ A CLI nativa é procurada em `$GPURAR_NATIVE_BIN`, ao lado do executável (e em
 atual. O status do núcleo (versão e presença de `gpurar_cuda.dll`) aparece no
 topo da janela.
 
+## Instaladores e recursos embutidos
+
+`tools/build_desktop.ps1` copia `gpurar-native.exe`, `gpurar_core.dll` e
+`gpurar_cuda.dll` para `desktop/src-tauri/resources/` antes do build; o
+`tauri.conf.json` embute `resources/*` no bundle e o backend procura a CLI/DLLs
+em `resource_dir()`/`resources/` (além de `GPURAR_NATIVE_BIN`, ao lado do exe e
+ancestrais).
+
+- Bundle Tauri NSIS: `npx --yes @tauri-apps/cli@2.13.1 build --bundles nsis`
+  (executar em `desktop/`) → `target/release/bundle/nsis/gpu-rar_0.2.0_x64-setup.exe`
+  (~1,59 MB, instalado testado em pasta temporária com `resources/`).
+- Bundle Tauri MSI (WiX): `--bundles msi` → `.../bundle/msi/*.msi` (~2,35 MB).
+- Instalador Inno Setup do pacote nativo `dist/gpurar-desktop/`:
+  `powershell -ExecutionPolicy Bypass -File tools/compilar_instalador.ps1 -Tipo desktop`
+  (opcional `-BaixarInno`) → `dist/gpurar-desktop-setup-0.2.0.exe` (~3,40 MB).
+- Release completa: `powershell -ExecutionPolicy Bypass -File tools/gerar_release.ps1`
+  → `dist/release/v0.2.0/` com wheel, zips, bundles, instaladores, changelog
+  e SHA256SUMS; o workflow `.github/workflows/release.yml` publica em tags `v*`.
+
 ## Medições locais (Windows, Ryzen 7 5700X, RTX 3060)
 
 - Binário `gpurar-desktop.exe`: **3,46 MB** (release, LTO/strip), sem torch.

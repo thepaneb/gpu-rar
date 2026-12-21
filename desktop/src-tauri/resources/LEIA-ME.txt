@@ -1,0 +1,5 @@
+Recursos nativos do gpu-rar desktop.
+
+Os binários da plataforma (gpurar-native + gpurar_core + gpurar_cuda) são
+copiados para esta pasta por tools/build_desktop.ps1 / scripts de release
+antes do build do Tauri, e embutidos no bundle/instalador em resources/.

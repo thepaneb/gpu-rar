@@ -1,0 +1,181 @@
+name: release
+
+# Dispara com tag v* (ex.: git tag v0.2.0 && git push origin v0.2.0) ou manual.
+# Gera e publica no GitHub Release:
+#   - Windows: wheel, zip da CLI nativa, zip do desktop, Tauri NSIS/MSI,
+#     instalador Inno Setup (gpurar-desktop-setup-*.exe), CHANGELOG, SHA256SUMS
+#   - Linux/macOS: wheel da plataforma e tarball CLI nativa + bibliotecas
+# Assinatura Authenticode (opcional): configure os secrets do repositório
+#   WINDOWS_CERT_PFX_BASE64  (.pfx em base64)
+#   WINDOWS_CERT_PASSWORD
+# Sem os secrets, a release é gerada sem assinatura (template em
+# tools/assinar_windows.ps1). O CUDA nativo (gpurar_cuda) não é compilado no
+# CI (sem toolkit CUDA redist); os jobs geram os binários CPU + .gpurar/Deflate.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release (ex.: v0.2.0)"
+        required: true
+        default: "v0.2.0"
+
+permissions:
+  contents: write
+
+env:
+  TAG_NAME: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    env:
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Preparar pip/setuptools
+        shell: pwsh
+        run: python -m pip install --upgrade pip setuptools wheel
+      - name: Compilar núcleos nativos (Windows, MSVC)
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $inst = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $inst "VC\Auxiliary\Build\vcvars64.bat"
+          powershell -ExecutionPolicy Bypass -File tools/build_gpurar_core.ps1 -Vcvars $vcvars
+          powershell -ExecutionPolicy Bypass -File tools/build_cli_rust.ps1 -Vcvars $vcvars
+      - name: Instalar Inno Setup
+        shell: pwsh
+        run: choco install innosetup -y --no-progress
+      - name: Gerar artefatos Windows
+        shell: pwsh
+        run: |
+          $tag = "$env:TAG_NAME"
+          $versao = $tag.TrimStart("v")
+          powershell -ExecutionPolicy Bypass -File tools/gerar_release.ps1 -Versao $versao -Tag $tag -Saida "dist\release" -SemMeta
+          $faltando = @()
+          foreach ($pat in @("gpu_rar-*.whl", "gpurar-native-*.zip", "gpurar-desktop-*.zip", "gpurar-desktop-setup-*.exe")) {
+            if (-not (Get-ChildItem "dist\release" -Filter $pat -ErrorAction SilentlyContinue)) { $faltando += $pat }
+          }
+          if ($faltando.Count -gt 0) { throw "artefatos ausentes na release: $($faltando -join ', ')" }
+      - name: Publicar artefatos (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/release/*
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Preparar pip/setuptools
+        run: python -m pip install --upgrade pip setuptools wheel
+      - name: Compilar e empacotar (Linux)
+        shell: bash
+        run: |
+          bash tools/build_native_unix.sh
+          versao="${TAG_NAME#v}"
+          SEM_META=1 bash tools/gerar_release_unix.sh "$versao" "dist/release"
+      - name: Publicar artefatos (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: dist/release/*
+          if-no-files-found: error
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Preparar pip/setuptools
+        run: python -m pip install --upgrade pip setuptools wheel
+      - name: Compilar e empacotar (macOS)
+        shell: bash
+        run: |
+          bash tools/build_native_unix.sh
+          versao="${TAG_NAME#v}"
+          SEM_META=1 bash tools/gerar_release_unix.sh "$versao" "dist/release"
+      - name: Publicar artefatos (artifact)
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/release/*
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, linux, macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - name: Baixar artefatos
+        uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+      - name: Gerar CHANGELOG e SHA256SUMS
+        shell: bash
+        run: |
+          tag="$TAG_NAME"
+          prev="$(git describe --tags --abbrev=0 "${tag}^" 2>/dev/null || true)"
+          {
+            echo "# gpu-rar ${tag}"
+            echo
+            echo "Data: $(date -u +%Y-%m-%d)"
+            echo
+            echo "## Mudanças"
+            if [ -n "$prev" ]; then
+              git log --pretty=format:'- %s (%h)' "$prev..HEAD"
+            else
+              git log --pretty=format:'- %s (%h)' -n 60
+            fi
+            echo
+            echo
+            echo "## Artefatos"
+            (cd release && for f in *; do
+              [ -f "$f" ] || continue
+              echo "- $f ($(du -h "$f" | cut -f1))"
+            done)
+          } > release/CHANGELOG.md
+          (cd release && for f in *; do
+            [ -f "$f" ] || continue
+            [ "$f" = "SHA256SUMS.txt" ] && continue
+            sha256sum "$f"
+          done | sort -k2 > SHA256SUMS.txt)
+          cat release/SHA256SUMS.txt
+      - name: Criar GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG_NAME }}
+          target_commitish: ${{ github.sha }}
+          name: gpu-rar ${{ env.TAG_NAME }}
+          body_path: release/CHANGELOG.md
+          files: release/*
+          fail_on_unmatched_files: true

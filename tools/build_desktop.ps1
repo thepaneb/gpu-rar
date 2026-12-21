@@ -27,6 +27,17 @@ if (-not (Test-Path (Join-Path $nat "gpurar_cuda.dll"))) {
     }
 }
 
+# Recursos embutidos no bundle Tauri (resources/*): CLI nativa + DLLs do núcleo
+$resDir = Join-Path $raiz "desktop\src-tauri\resources"
+New-Item -ItemType Directory -Force $resDir | Out-Null
+Get-ChildItem $resDir -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^gpurar-' -or $_.Extension -in '.dll', '.so', '.dylib' } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
+foreach ($arq in @("gpurar-native.exe", "gpurar_core.dll", "gpurar_cuda.dll")) {
+    $orig = Join-Path $nat $arq
+    if (Test-Path $orig) { Copy-Item $orig (Join-Path $resDir $arq) -Force }
+}
+
 Write-Host "[desktop] cargo build --release ..."
 cargo build --release --manifest-path (Join-Path $raiz "desktop\src-tauri\Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "cargo build falhou ($LASTEXITCODE)" }

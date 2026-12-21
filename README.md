@@ -81,6 +81,11 @@ tools/
   build_cli_rust.sh      # compila native/cli_rust -> native/gpurar-native (Rust, Unix)
   build_native_unix.sh   # build Linux/macOS: core/CLI Rust/CUDA + kernels .so|dylib
   build_desktop.ps1      # compila GUI Tauri v2 -> dist/gpurar-desktop/ (GUI + CLI + DLLs)
+  gerar_release.ps1      # release Windows: wheel, zips, Tauri NSIS/MSI, Inno Setup, checksums
+  gerar_release_unix.sh  # release Linux/macOS: wheel + tar.gz CLI nativa + checksums
+  compilar_instalador.ps1 # compila gpurar-desktop.iss / gpurar.iss (ISCC; -BaixarInno)
+  gpurar-desktop.iss     # instalador Inno Setup do desktop nativo
+  assinar_windows.ps1    # template Authenticode (secrets WINDOWS_CERT_PFX_BASE64/SENHA)
   empacotar_windows.ps1  # wheel + pasta portátil Windows (Python/site-packages/DLLs)
   gpurar.iss             # template Inno Setup do instalador Windows
   build_deflate_pack.ps1 # compila native/deflate_pack.cu -> native/deflate_pack.dll
@@ -170,6 +175,11 @@ python -m pip wheel --no-build-isolation --no-deps . -w dist
 powershell -ExecutionPolicy Bypass -File tools/empacotar_windows.ps1          # ~3.3 GB com deps
 powershell -ExecutionPolicy Bypass -File tools/empacotar_windows.ps1 -Zip     # gera .zip
 powershell -ExecutionPolicy Bypass -File tools/empacotar_windows.ps1 -SemDeps # leve, sem deps
+
+# releases: local (Windows) e publicação por tag no GitHub (release.yml)
+powershell -ExecutionPolicy Bypass -File tools\gerar_release.ps1 -Versao 0.2.0 -Tag v0.2.0
+#   -> dist\release\v0.2.0\ (wheel, CLI zip, desktop zip, NSIS/MSI, Inno Setup, CHANGELOG, SHA256SUMS)
+git tag v0.2.0; git push origin v0.2.0   # dispara .github/workflows/release.yml (Windows/Linux/macOS)
 
 python -m gpurar gui                          # GUI tkinter (fila .gpurar/Deflate/ZIP via daemon; --check)
 python -m gpurar daemon                       # daemon local JSON-RPC (TCP 127.0.0.1; reusa CUDA/torch)
@@ -392,8 +402,28 @@ com CLI nativa + `gpurar_core.dll` + `gpurar_cuda.dll`); `cargo test
 (3 testes). Startup medido (spawn → hook `setup`): ~0,51 s em cache quente
 (mediana de 5; ~0,98 s a frio; min 0,41 s, max 1,30 s) — dominado pelo
 WebView2, acima da meta inicial de ≲300 ms; o núcleo nativo em si é de
-~7 ms. Restam 4C (releases/assinatura) e 4D (backlog/performance) em
-`docs/evolucao.md`.
+~7 ms.
+
+**Fase 4C — Releases e distribuição (concluída)**: `tools/gerar_release.ps1`
+(Windows) e `tools/gerar_release_unix.sh` (Linux/macOS) montam a pasta de
+release com wheel da plataforma, ZIP/tarball da CLI nativa (+ core/CUDA),
+ZIP do desktop, bundles Tauri **NSIS** (~1,59 MB) e **MSI** (~2,35 MB) com
+`gpurar-native` + DLLs embutidos em `resources/` (localizados também via
+`resource_dir` do Tauri), instalador **Inno Setup** compilado
+(`tools/gpurar-desktop.iss` → `gpurar-desktop-setup-0.2.0.exe`, ~3,40 MB; o
+script `tools/compilar_instalador.ps1 -BaixarInno` baixa/instala o Inno Setup
+7 em pasta temporária sem admin), `CHANGELOG.md` e `SHA256SUMS.txt`. O
+workflow `.github/workflows/release.yml` dispara em tags `v*` (ou manual),
+compila Windows/Linux/macOS, agrega os artefatos, gera changelog/checksums
+globais e publica no GitHub Release; assinatura Authenticode é opcional via
+secrets `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD`
+(`tools/assinar_windows.ps1`, template). Validação local (Windows): release
+completa em `dist/release/v0.2.0/` (8 arquivos), checksums conferidos,
+instaladores Inno e NSIS instalados silenciosamente em pasta temporária com
+startup ok (incluindo bundle NSIS com `resources/gpurar-native.exe`). O CI de
+release compila sem CUDA (sem toolkit redist no runner); para incluir
+`gpurar_cuda.dll` use o build local com CUDA antes de gerar a release. Resta
+apenas 4D (backlog/performance) em `docs/evolucao.md`.
 
 ## Etapas implementadas
 
