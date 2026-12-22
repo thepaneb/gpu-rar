@@ -1001,8 +1001,11 @@ rodar `tools/gerar_release.ps1` assina os `.exe`/`.msi`. **CAB (MS-CAB) leitura 
 comando `uncab` (Python + Rust CLI/desktop) extrai `tcompTYPE_NONE` e
 `tcompTYPE_MSZIP` (CK + Deflate raw por bloco CFDATA), rejeita Quantum/LZX e
 multi-volume, valida offsets/nomes/limite; `tests/test_cab.py` cobre roundtrip,
-reserve, erros e CLIs. 7z segue pendente. Próximo passo possível: implementar
-leitor 7z faseado ou revisar a entrega.
+reserve, erros e CLIs. 7z fase 1/2 entregue (2026-12-22): leitor/extrator via
+LZMA SDK 24.09 (domínio público) com `native/un7z.c`, wrapper Python, CLI/ops
+`un7z`, GUI/desktop e teste; codecs suportados Copy/LZMA/LZMA2/BCJ/Delta/PPMd7;
+criptografado/codec não suportado rejeitado. Próximo passo possível: ampliar 7z
+(mais coders/BCJ2/solid/cripto, se decidido) ou revisar a entrega.
 
 ## 8. Fontes consultadas (snapshot 2026-12-20)
 
