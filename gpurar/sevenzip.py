@@ -1,13 +1,14 @@
 """Leitor/extrator 7z faseado (fase 1).
 
-Usa o binário nativo `un7z.exe` (LZMA SDK, domínio público) para listar e
-extrair arquivos .7z com verificação de caminhos e limite de tamanho.
+Prefere a API do core nativo (`gpurar_core_7z_extrair`) quando disponível;
+faz fallback para o binário `un7z.exe` (LZMA SDK, domínio público).
 
 Fase 1 (codecs suportados pelo LZMA SDK): Copy, LZMA, LZMA2, BCJ, Delta, PPMd7.
 Arquivos criptografados ou com codecs não suportados falham com erro claro.
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import subprocess
 from dataclasses import dataclass
@@ -27,6 +28,21 @@ def _exe_un7z() -> Path:
     if not exe.exists():
         raise FileNotFoundError(f"binário un7z não encontrado: {exe}")
     return exe
+
+
+def _core_lib():
+    raiz = Path(__file__).resolve().parents[1]
+    dll = raiz / "native" / ("gpurar_core.dll" if os.name == "nt" else "libgpurar_core.so")
+    if not dll.exists():
+        return None
+    try:
+        lib = ctypes.CDLL(str(dll))
+        lib.gpurar_core_ultimo_erro.restype = ctypes.c_char_p
+        lib.gpurar_core_7z_extrair.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64]
+        lib.gpurar_core_7z_extrair.restype = ctypes.c_int
+        return lib
+    except Exception:
+        return None
 
 
 def listar_7z(arquivo: str | os.PathLike) -> list[Entrada7z]:
@@ -49,9 +65,24 @@ def listar_7z(arquivo: str | os.PathLike) -> list[Entrada7z]:
 
 
 def extrair_7z(arquivo: str | os.PathLike, saida: str | os.PathLike, *, limite_mib: int = 2048) -> list[str]:
-    exe = _exe_un7z()
     saida = Path(saida)
     saida.mkdir(parents=True, exist_ok=True)
+    # prefere core DLL
+    lib = _core_lib()
+    if lib is not None:
+        rc = lib.gpurar_core_7z_extrair(str(arquivo).encode("utf-8"), str(saida).encode("utf-8"), int(limite_mib))
+        if rc == 0:
+            nomes: list[str] = []
+            for p in sorted(saida.rglob("*")):
+                if p.is_file():
+                    nomes.append(p.relative_to(saida).as_posix())
+            return nomes
+        err = lib.gpurar_core_ultimo_erro()
+        msg = err.decode("utf-8", "replace") if err else "erro desconhecido"
+        raise RuntimeError(f"falha ao extrair 7z (core): {msg}")
+
+    # fallback exe
+    exe = _exe_un7z()
     cmd = [str(exe), "extract", str(arquivo), str(saida), "--limite-mib", str(int(limite_mib))]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:

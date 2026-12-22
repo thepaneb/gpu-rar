@@ -2233,6 +2233,137 @@ GPURAR_EXPORT int GPURAR_API(container_descomprimir)(
     }
 }
 
+// --- 7z (LZMA SDK, fase 1) -----------------------------------------------
+#include "third_party/lzma/7z.h"
+#include "third_party/lzma/7zAlloc.h"
+#include "third_party/lzma/7zFile.h"
+#ifdef _WIN32
+#include <direct.h>
+#endif
+
+static void *SzAlloc_Impl7z(ISzAllocPtr, size_t size) { return malloc(size); }
+static void SzFree_Impl7z(ISzAllocPtr, void *address) { free(address); }
+static const ISzAlloc g_Alloc7z = { SzAlloc_Impl7z, SzFree_Impl7z };
+
+static bool _7z_is_sep(char c) { return c == '/' || c == '\\'; }
+static bool _7z_unsafe(const char *p) {
+    if (!p || !p[0]) return true;
+    if (_7z_is_sep(p[0])) return true;
+    if (p[0] && p[1] == ':') return true;
+    for (size_t i = 0; p[i]; i++) { unsigned char c = (unsigned char)p[i]; if (c < 0x20 || c == ':') return true; }
+    const char *s = p;
+    while (*s) {
+        const char *e = s; while (*e && !_7z_is_sep(*e)) e++;
+        size_t n = (size_t)(e - s);
+        if (n == 0) return true;
+        if (n == 1 && s[0] == '.') return true;
+        if (n == 2 && s[0] == '.' && s[1] == '.') return true;
+        if (s[n-1] == ' ' || s[n-1] == '.') return true;
+        if (!*e) break; s = e + 1; if (!*s) return true;
+    }
+    return false;
+}
+static void _7z_mkparents(const std::string &path) {
+    for (size_t i = 0; i < path.size(); i++) {
+        if (path[i] == '/') {
+            std::string dir = path.substr(0, i);
+            if (!dir.empty()) {
+#ifdef _WIN32
+                _mkdir(dir.c_str());
+#else
+                mkdir(dir.c_str(), 0755);
+#endif
+            }
+        }
+    }
+}
+static std::string _7z_name_utf8(const CSzArEx *db, UInt32 i) {
+    size_t len = SzArEx_GetFileNameUtf16(db, i, NULL);
+    if (len == 0) return std::string();
+    std::vector<UInt16> tmp(len);
+    SzArEx_GetFileNameUtf16(db, i, tmp.data());
+    std::string out;
+    for (size_t j = 0; j + 1 < len; j++) {
+        unsigned int c = tmp[j];
+        if (c >= 0xD800 && c <= 0xDBFF && j + 1 < len - 1) {
+            unsigned int c2 = tmp[j + 1];
+            if (c2 >= 0xDC00 && c2 <= 0xDFFF) { c = 0x10000 + (((c - 0xD800) << 10) | (c2 - 0xDC00)); j++; }
+        }
+        if (c < 0x80) out.push_back((char)c);
+        else if (c < 0x800) { out.push_back((char)(0xC0 | (c >> 6))); out.push_back((char)(0x80 | (c & 0x3F))); }
+        else if (c < 0x10000) { out.push_back((char)(0xE0 | (c >> 12))); out.push_back((char)(0x80 | ((c >> 6) & 0x3F))); out.push_back((char)(0x80 | (c & 0x3F))); }
+        else { out.push_back((char)(0xF0 | (c >> 18))); out.push_back((char)(0x80 | ((c >> 12) & 0x3F))); out.push_back((char)(0x80 | ((c >> 6) & 0x3F))); out.push_back((char)(0x80 | (c & 0x3F))); }
+    }
+    return out;
+}
+
+GPURAR_EXPORT int GPURAR_API(7z_extrair)(const char* arquivo, const char* saida_dir, uint64_t limite_mib) {
+    try {
+        if (!arquivo || !*arquivo) throw std::runtime_error("arquivo vazio");
+        std::string outdir = (saida_dir && *saida_dir) ? saida_dir : ".";
+        while (!outdir.empty() && (outdir.back() == '/' || outdir.back() == '\\')) outdir.pop_back();
+        CFileInStream archiveStream;
+        CLookToRead2 lookStream;
+        CSzArEx db;
+        ISzAllocPtr alloc = &g_Alloc7z;
+        if (InFile_Open(&archiveStream.file, arquivo)) throw std::runtime_error("nao abriu arquivo 7z");
+        FileInStream_CreateVTable(&archiveStream);
+        LookToRead2_CreateVTable(&lookStream, False);
+        lookStream.buf = (Byte *)ISzAlloc_Alloc(alloc, (1 << 18));
+        if (!lookStream.buf) { File_Close(&archiveStream.file); throw std::runtime_error("OOM"); }
+        lookStream.bufSize = (1 << 18);
+        lookStream.realStream = &archiveStream.vt;
+        LookToRead2_INIT(&lookStream);
+        CrcGenerateTable();
+        SzArEx_Init(&db);
+        SRes res = SzArEx_Open(&db, &lookStream.vt, alloc, alloc);
+        if (res != SZ_OK) {
+            SzArEx_Free(&db, alloc); ISzAlloc_Free(alloc, lookStream.buf); File_Close(&archiveStream.file);
+            throw std::runtime_error("nao abriu 7z (invalido/criptografado/nao suportado)");
+        }
+        UInt32 blockIndex = 0xFFFFFFFF;
+        Byte *outBuffer = NULL; size_t outBufferSize = 0; size_t offset = 0; size_t outSizeProcessed = 0;
+        uint64_t total = 0; uint64_t limite = limite_mib * 1024ULL * 1024ULL;
+        for (UInt32 i = 0; i < db.NumFiles; i++) {
+            std::string name = _7z_name_utf8(&db, i);
+            bool isDir = SzArEx_IsDir(&db, i) != 0;
+            UInt64 fsize = SzArEx_GetFileSize(&db, i);
+            if (name.empty()) { ISzAlloc_Free(alloc, outBuffer); SzArEx_Free(&db, alloc); ISzAlloc_Free(alloc, lookStream.buf); File_Close(&archiveStream.file); throw std::runtime_error("nome invalido no 7z"); }
+            for (auto &c : name) if (c == '\\') c = '/';
+            if (_7z_unsafe(name.c_str())) { ISzAlloc_Free(alloc, outBuffer); SzArEx_Free(&db, alloc); ISzAlloc_Free(alloc, lookStream.buf); File_Close(&archiveStream.file); throw std::runtime_error(std::string("caminho inseguro no 7z: ") + name); }
+            if (limite > 0 && (total + fsize) > limite) { ISzAlloc_Free(alloc, outBuffer); SzArEx_Free(&db, alloc); ISzAlloc_Free(alloc, lookStream.buf); File_Close(&archiveStream.file); throw std::runtime_error("limite de extracao excedido"); }
+            std::string full = outdir + "/" + name;
+            if (isDir) { _7z_mkparents(full + "/");
+#ifdef _WIN32
+                _mkdir(full.c_str());
+#else
+                mkdir(full.c_str(), 0755);
+#endif
+                continue;
+            }
+            _7z_mkparents(full);
+            res = SzArEx_Extract(&db, &lookStream.vt, i, &blockIndex, &outBuffer, &outBufferSize, &offset, &outSizeProcessed, alloc, alloc);
+            if (res != SZ_OK) { ISzAlloc_Free(alloc, outBuffer); SzArEx_Free(&db, alloc); ISzAlloc_Free(alloc, lookStream.buf); File_Close(&archiveStream.file); throw std::runtime_error("falha ao extrair entrada do 7z (codec nao suportado/cripto?)"); }
+            FILE *f = fopen(full.c_str(), "wb");
+            if (!f) { ISzAlloc_Free(alloc, outBuffer); SzArEx_Free(&db, alloc); ISzAlloc_Free(alloc, lookStream.buf); File_Close(&archiveStream.file); throw std::runtime_error("nao criou arquivo de saida"); }
+            if (outSizeProcessed > 0 && fwrite(outBuffer + offset, 1, outSizeProcessed, f) != outSizeProcessed) { fclose(f); ISzAlloc_Free(alloc, outBuffer); SzArEx_Free(&db, alloc); ISzAlloc_Free(alloc, lookStream.buf); File_Close(&archiveStream.file); throw std::runtime_error("falha ao escrever arquivo"); }
+            fclose(f);
+            total += (uint64_t)outSizeProcessed;
+        }
+        ISzAlloc_Free(alloc, outBuffer);
+        SzArEx_Free(&db, alloc);
+        ISzAlloc_Free(alloc, lookStream.buf);
+        File_Close(&archiveStream.file);
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
 GPURAR_EXPORT void GPURAR_API(free)(void* p) { std::free(p); }
 GPURAR_EXPORT const char* GPURAR_API(ultimo_erro)() { return g_erro.c_str(); }
 GPURAR_EXPORT const char* GPURAR_API(versao)() { return "0.2.0"; }
