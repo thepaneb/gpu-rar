@@ -1020,6 +1020,26 @@ def main() -> int:
         checa(decomp_codec(cid, payload, len(grande)) == grande,
               f"{nomes[cid]}: roundtrip {len(grande)} B -> {len(payload)} B ({len(grande)/len(payload):.2f}x)")
 
+    # Golden vector NEU1C (codec 31): decode de blob fixo via core.
+    golden_neu1c = bytes.fromhex(
+        "4E4555314300010110402A000000D0020000000000007B82246ED0FB6A0F"
+        "E455CC705880BB74D9B9A36670D40CE0331DEA6A4CE253C2780161E3DB22"
+        "24485FD65F5D448B3C4C4A33AAE718EB2D6F66B648B310EE76FA2FEBC14B"
+        "9B440788D0C923FE2CF0EC88BD8BA2419941930679A74417EE3F9FAD7B41"
+        "3FCE0FF1B963A4930F528BC9918F34AD00389A3EB81E0C1B5DCEAFBFE6D0"
+        "3C22EC25C3CE1D44DA1A59E3AD63DBF4E176C867EA903C904DCA610BA31E"
+        "7E701B3117175FAF3C3EDEC637EAF11771C7E816025ED775506A8F0C84DF"
+        "31F116860252F148F22AED00C584173C633C66D7D4CF02FF539C82419299"
+        "4BD37CF34BCED77CC621346736AEDEA44A527B0043EC512B493732274382"
+        "E5BBBC73153C0229B5F99315705896A90D08E1F84B0AFFEA61DB72AACE87"
+        "661CAEC2A8457A01C7FB85202CA44A2C94BD98884A0AFC5FF9369165F98B"
+        "35426DFDB893BF3F0C18A83CA468FDEBF970BCB782EA076941603F167CD7"
+        "087CE8B53F3A3F52BB0EC0"
+    )
+    golden_in = b'O rato roeu a roupa do rei de Roma. ' * 20
+    dec_golden = decomp_codec(31, mini(31, len(golden_in)) + golden_neu1c, len(golden_in))
+    checa(dec_golden == golden_in, f"neural1c/codec31: golden vector decode via core ({len(golden_neu1c)} B)")
+
     print("[CLI Rust: codecs, --algoritmo nome|id, filtros, JSON e progresso]")
     rc, out, err = rodar(["codecs", "--json"])
     checa(rc == 0, "codecs --json rc=0")

@@ -85,29 +85,47 @@ def main() -> int:
         # Golden vector fixo (NEU1C VER1, adaptive, ctx=16, hidden=64, seed=42).
         # Garante paridade/determinismo do encoder C e compatibilidade do decoder.
         golden_hex = (
-            "4E4555314300010110402A000000D0020000000000004F1E73901DC6D24C"
-            "F40B493BE98C90CF2198F28E4A7A56BA09BDE4A2BB4C5F50ABAFF6707C5D8"
-            "6058B6E32B9456D59C32E58F034BE5B04452DA877C6C5EE187934D3ED5A51"
-            "1C396D739AFCB1794934427E99FDCE7D9F2019F5E3257F59685062AE2E14D"
-            "F815BA8124464414F9D59181862F91320B0095B5497BBC111DBFA4135CDCE"
-            "9846288E10D901B407094719C20ED05838CF293FAF90754D693040D3D33305"
-            "CBD01F6D3FCEF4D783537F882E283B1D8B62D6093C19A622449A396DDCCF7"
-            "E18E9D1AEEB8B3594C8CF89CC4EF92BE03D458979B7BF64360ED84531BA5E"
-            "82F3CD014D0DD29F1E6E85199E2E273D4FC4811ABAAD576A1CCBC6ABBE15A"
-            "46F743B2E0CFD7763B6A208DA44E4157E1A5B8153C93D90F012C4BAD785A9"
-            "987688B186E44F8EA17C2DEBD1977957E263235AF0C5619F3B9D1A4015456"
-            "BCD82EDD406C24E185BB39FED95D2867D82ADCF8D2F43AA3ACA682B6E00FB"
-            "20FE637C2602B6C77FB7D7C4FE4A85B1EBF9088F5A99CEA570C2E80D6BF19"
-            "2C44746AAF56B6E7D601AF6A2CE17F055C3825DD8D2A08EFC5FF83FF80ED9"
-            "BC747D95F13A2D584F4483DC0AF9274F779CAF360BC5D30ADF9DB311B1492"
-            "2B6772C1E2EC8D693F01C5160A46AB368568490B122659AADC9D8A9E17F4F"
-            "DB32F641C14E71AF330B394FE247FFA8AD2D2D03A89993F2E2E0356545F55"
-            "65DDA8839AE57B60E1E00874300"
+            "4E4555314300010110402A000000D0020000000000007B82246ED0FB6A0F"
+            "E455CC705880BB74D9B9A36670D40CE0331DEA6A4CE253C2780161E3DB22"
+            "24485FD65F5D448B3C4C4A33AAE718EB2D6F66B648B310EE76FA2FEBC14B"
+            "9B440788D0C923FE2CF0EC88BD8BA2419941930679A74417EE3F9FAD7B41"
+            "3FCE0FF1B963A4930F528BC9918F34AD00389A3EB81E0C1B5DCEAFBFE6D0"
+            "3C22EC25C3CE1D44DA1A59E3AD63DBF4E176C867EA903C904DCA610BA31E"
+            "7E701B3117175FAF3C3EDEC637EAF11771C7E816025ED775506A8F0C84DF"
+            "31F116860252F148F22AED00C584173C633C66D7D4CF02FF539C82419299"
+            "4BD37CF34BCED77CC621346736AEDEA44A527B0043EC512B493732274382"
+            "E5BBBC73153C0229B5F99315705896A90D08E1F84B0AFFEA61DB72AACE87"
+            "661CAEC2A8457A01C7FB85202CA44A2C94BD98884A0AFC5FF9369165F98B"
+            "35426DFDB893BF3F0C18A83CA468FDEBF970BCB782EA076941603F167CD7"
+            "087CE8B53F3A3F52BB0EC0"
         )
         golden = bytes.fromhex(golden_hex)
         checa(is_neural_c_blob(golden), "NEU1C golden: magic")
         checa(decompress_neural_c(golden) == data_c, "NEU1C golden: decode C ok")
         checa(blob_c == golden, f"NEU1C golden: encoder C determinístico (len={len(blob_c)})")
+
+        # Paridade core codec 31: o blob do exe deve decodificar via DLL do core.
+        dll = RAIZ / 'native' / 'gpurar_core.dll'
+        if dll.exists():
+            import ctypes, struct
+            lib = ctypes.CDLL(str(dll))
+            lib.gpurar_core_ultimo_erro.restype = ctypes.c_char_p
+            lib.gpurar_core_codec_descomprimir.restype = ctypes.c_int
+            lib.gpurar_core_free.restype = None
+            lib.gpurar_core_free.argtypes = [ctypes.c_void_p]
+            def _mini(codec, orig, filtro=0, nivel=0):
+                return struct.pack("<8BQ", 1, codec, nivel, filtro, 0, 0, 0, 0, orig)
+            def _decomp31(payload, max_out):
+                pp = ctypes.c_void_p(); nn = ctypes.c_uint64(0)
+                rc = lib.gpurar_core_codec_descomprimir(31, payload, len(payload), max_out, None, None, ctypes.byref(pp), ctypes.byref(nn))
+                if rc != 0:
+                    err = lib.gpurar_core_ultimo_erro(); err = err.decode('utf-8','replace') if err else '?'
+                    raise RuntimeError(err)
+                out = ctypes.string_at(pp, nn.value); lib.gpurar_core_free(pp); return out
+            dec_core = _decomp31(_mini(31, len(data_c)) + golden, len(data_c))
+            checa(dec_core == data_c, "NEU1C golden: decode via core codec 31 (DLL) ok")
+        else:
+            print('  PULADO paridade core codec 31 (DLL ausente)')
     else:
         print('  PULADO interop C NEU1C (binario ausente)')
 
