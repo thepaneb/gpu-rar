@@ -372,7 +372,7 @@ def _train_step(model: _ByteMLP, opt: _AdamManual, logits: torch.Tensor, cache, 
 
 def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
                     hidden: int = 64, seed: int = 1337,
-                    lr: float = 0.01, mix: bool = False, progresso=None) -> bytes:
+                    lr: float = 0.01, mix: bool = True, progresso=None) -> bytes:
     mode = str(mode).lower()
     mode_id = _mode_id(mode)
     if not (1 <= ctx <= 64):

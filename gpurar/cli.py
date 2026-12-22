@@ -405,7 +405,7 @@ def main(argv: list[str] | None = None) -> int:
     pneu.add_argument("--hidden", type=int, default=64, help="neurônios ocultos (default 64)")
     pneu.add_argument("--seed", type=int, default=1337, help="seed dos pesos (default 1337)")
     pneu.add_argument("--lr", type=float, default=0.01, help="taxa de aprendizado (adaptive)")
-    pneu.add_argument("--mix", action="store_true", help="mistura ordem-0/1/2 (pode ajudar em dados estruturados)")
+    pneu.add_argument("--no-mix", action="store_false", dest="mix", default=True, help="desativa mistura de especialistas (padrão: ativada)")
     pneu.add_argument("--limite-mib", type=float, default=64.0, help="limite de expansão (decompress)")
     _add_json(pneu)
     _add_progresso(pneu)
