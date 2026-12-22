@@ -95,11 +95,14 @@ static int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi) {
 
 /* tanh aproximado em Q15. entrada e saida em Q15. */
 static int16_t tanh_q15(int32_t x) {
-    /* aproximação: x / (1 + |x|) escalada; boa o suficiente para experimento */
-    int32_t ax = x < 0 ? -x : x;
-    /* Q15: 1.0 = 32768 */
-    int32_t denom = 32768 + ax;
-    int32_t y = (int32_t)(((int64_t)x * 32768) / denom);
+    /* clamp para evitar overflow */
+    if (x > 2 * 32768) return 32767;
+    if (x < -2 * 32768) return -32767;
+    /* aproximação racional: tanh(x) ~= x*(27+x^2)/(27+9*x^2), x em [-3,3] */
+    int64_t x2 = ((int64_t)x * x) >> 15; /* Q15 */
+    int64_t num = ((int64_t)x * (27 * 32768 + x2)) >> 15;
+    int64_t den = 27 * 32768 + 9 * x2;
+    int32_t y = (int32_t)((num * 32768) / den);
     return (int16_t)clamp_i32(y, -32767, 32767);
 }
 
@@ -329,8 +332,8 @@ static void train_step(Model *m, const uint8_t *ctx_buf, int target, const int32
         int32_t p = (int32_t)(((uint64_t)freq[i] * 32768) / SCALE_FREQ);
         g[i] = (int16_t)(p - (i == target ? 32768 : 0));
     }
-    /* lr fixo em Q15 (pequeno) */
-    const int32_t lr = 32; /* ~0.001 em Q15 */
+    /* lr fixo em Q15 */
+    const int32_t lr = 64; /* ~0.002 em Q15 */
     int in_dim = m->ctx * EMB_DIM;
     /* grad w3/b3 e h2 */
     int32_t gh2[512];
