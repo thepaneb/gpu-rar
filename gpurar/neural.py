@@ -150,7 +150,8 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_t
         experts = [p_nn, p0, p1, p2, p3, p4]
         ctx_id = ((prev1 * 131) ^ (prev2 * 137) ^ (h3 & 255)) & 63
         mw = mw_table[ctx_id].clone()
-        mw[0] = mw[0] + 1.5
+        conf = float(p_nn.max().item())
+        mw[0] = mw[0] + 1.5 + 3.0 * conf
         if not match_hit:
             mw[5] = -20.0
         w = torch.softmax(mw, dim=0)
@@ -174,12 +175,13 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_t
 def _update_mixer(mw_table: torch.Tensor, ctx_id: int, experts: list[torch.Tensor], sym: int, match_hit: bool, lr: float = 0.02) -> None:
     # gradiente de -log(sum w_i p_i(sym)) usando os mesmos pesos mascarados.
     with torch.no_grad():
+        ps = torch.tensor([float(e[sym].item()) for e in experts], dtype=torch.float32)
         mw = mw_table[ctx_id].clone()
-        mw[0] = mw[0] + 1.5
+        conf = float(ps[0].item())
+        mw[0] = mw[0] + 1.5 + 3.0 * conf
         if not match_hit:
             mw[5] = -20.0
         w = torch.softmax(mw, dim=0)
-        ps = torch.tensor([float(e[sym].item()) for e in experts], dtype=torch.float32)
         mixv = float((w * ps).sum().item())
         grad = w - (w * ps) / max(mixv, 1e-12)
         if not match_hit:
