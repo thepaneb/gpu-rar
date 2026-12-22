@@ -159,7 +159,7 @@ static int do_list(const char *arq) {
     SzArEx_Init(&db);
     res = SzArEx_Open(&db, &lookStream.vt, alloc, alloc);
     if (res != SZ_OK) {
-        fprintf(stderr, "erro: não abriu 7z (res=%d)\n", (int)res);
+        fprintf(stderr, "erro: não abriu 7z (res=%d). Arquivo inválido, criptografado ou não suportado.\n", (int)res);
         SzArEx_Free(&db, alloc);
         ISzAlloc_Free(alloc, lookStream.buf);
         File_Close(&archiveStream.file);
@@ -216,7 +216,7 @@ static int do_extract(const char *arq, const char *outdir, unsigned long long li
     SzArEx_Init(&db);
     res = SzArEx_Open(&db, &lookStream.vt, alloc, alloc);
     if (res != SZ_OK) {
-        fprintf(stderr, "erro: não abriu 7z (res=%d)\n", (int)res);
+        fprintf(stderr, "erro: não abriu 7z (res=%d). Arquivo inválido, criptografado ou não suportado.\n", (int)res);
         SzArEx_Free(&db, alloc);
         ISzAlloc_Free(alloc, lookStream.buf);
         File_Close(&archiveStream.file);

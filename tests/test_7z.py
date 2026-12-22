@@ -25,6 +25,15 @@ FIXTURE_B64 = (
     "rz4+dCQAAAAXBiIBCXoABwsBAAEjAwEBBV0AEAAADICaCgGvMWmIAAA="
 )
 
+# 7z criptografado (AES) - deve ser rejeitado
+ENCRYPTED_B64 = (
+    "N3q8ryccAASPEGqSkAAAAAAAAAAvAAAAAAAAAIrt1WJlgvMrS/f7JVDoLhbX"
+    "nrwiw62lndcalwhMiz0NlLfPDh5U5BK+ppGwFU8/iXMmk63o0DHjvjbxOzt6"
+    "AoQe4TQ/xe84rhQ1wbhw6WsICuYnb9N0vljx/IIenWkRCWb/I/m91zow+KBh"
+    "tlbwEVH/pcIEpRU1frmZAv3mjwAPopVyJ7i3Lrtj84Rj0gdtHn2dHmAXBhAB"
+    "CYCAAAcLAQABJAbxBwESUw+LAUHqwhMqHmwcP07eq3xADHIKAZx154IAAA=="
+)
+
 
 def checa(cond: bool, msg: str) -> None:
     if not cond:
@@ -62,6 +71,15 @@ def main() -> int:
             checa(False, "deveria ter falhado por limite")
         except Exception:
             checa(True, "rejeita limite invalido")
+
+        # criptografado/nao suportado
+        enc = td / "enc.7z"
+        enc.write_bytes(base64.b64decode(ENCRYPTED_B64))
+        try:
+            listar_7z(enc)
+            checa(False, "deveria ter rejeitado 7z criptografado")
+        except Exception as e:
+            checa(True, f"rejeita 7z criptografado ({str(e)[:60]})")
 
         # CLI
         out3 = td / "out3"

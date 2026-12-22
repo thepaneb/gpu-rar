@@ -20,6 +20,7 @@
     tar: "Criar TAR",
     untar: "Extrair TAR",
     uncab: "Extrair CAB",
+    un7z: "Extrair 7z",
     codec_compress: "Comprimir codec",
     codec_decompress: "Descomprimir codec",
     container_compress: "Comprimir contêiner",
@@ -144,6 +145,7 @@
       }
       case "untar": return juntar(dir, semSufixoTar(base));
       case "uncab": return juntar(dir, semExt(base));
+      case "un7z": return juntar(dir, semExt(base));
       case "codec_compress": return `${arq}${cfg && cfg.frame ? ".frame" : ".codec"}`;
       case "codec_decompress": {
         const e = extDe(base);
@@ -162,6 +164,7 @@
     const lower = base.toLowerCase();
     if (lower === ".gpurar" || lower.endsWith(".gpurar")) return "gpurar_decompress";
     if (lower.endsWith(".cab")) return "uncab";
+    if (lower.endsWith(".7z")) return "un7z";
     if (TAR_SUFIXOS.slice(0, -1).some((s) => lower.endsWith(s)) || lower.endsWith(".tar")) return "untar";
     if (base.endsWith(".Z")) return "container_decompress";
     const e = extDe(base);

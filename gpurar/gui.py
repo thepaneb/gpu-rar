@@ -30,6 +30,7 @@ _OPERACOES = [
     ("zip", "Criar ZIP"),
     ("unzip", "Extrair ZIP"),
     ("uncab", "Extrair CAB"),
+    ("un7z", "Extrair 7z"),
     ("tar", "Criar TAR"),
     ("untar", "Extrair TAR"),
     ("codec_compress", "Comprimir (codec)"),
@@ -78,6 +79,8 @@ def _saida_sugerida(comando: str, entrada: str, formato: str = "auto",
     if comando == "unzip":
         return str(p.with_name(p.stem or (p.name + "_extraido")))
     if comando == "uncab":
+        return str(p.with_name(p.stem or (p.name + "_extraido")))
+    if comando == "un7z":
         return str(p.with_name(p.stem or (p.name + "_extraido")))
     if comando == "tar":
         fmt = str(formato or "auto").lower()
@@ -320,6 +323,8 @@ class App:
             ft = [("ZIP", "*.zip"), ("Todos", "*.*")]
         elif comando == "uncab":
             ft = [("CAB", "*.cab"), ("Todos", "*.*")]
+        elif comando == "un7z":
+            ft = [("7z", "*.7z"), ("Todos", "*.*")]
         elif comando == "untar":
             ft = [("TAR", "*.tar *.tar.gz *.tgz *.tar.bz2 *.tar.xz *.tar.zst *.tar.br *.tar.lz4 *.tar.lzfse *.tar.lzma"),
                   ("Todos", "*.*")]
@@ -415,7 +420,7 @@ class App:
         if job is None:
             return
         atual = Path(job["saida"])
-        if job["comando"] in ("unzip", "uncab", "untar"):
+        if job["comando"] in ("unzip", "uncab", "un7z", "untar"):
             nova = self.filedialog.askdirectory(title="Pasta de saída",
                                                 initialdir=str(atual.parent) if atual.parent.exists() else None)
         else:
@@ -503,7 +508,7 @@ class App:
             p["formato"] = fmt
             p["limite_mib"] = opcoes["limite_mib"]
             p["device"] = dev
-        if c in ("decompress", "unzip", "uncab", "untar", "inflate"):
+        if c in ("decompress", "unzip", "uncab", "un7z", "untar", "inflate"):
             p["limite_mib"] = opcoes["limite_mib"]
         if c == "tar":
             p["nivel"] = opcoes["nivel"]
@@ -619,6 +624,10 @@ class App:
             return (f"{res.get('entrada')} -> {res.get('saida')}/: {res.get('n_arquivos')} arquivo(s), "
                     f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "
                     f"({res.get('tempo_ms', 0):.0f} ms, cab NONE/MSZIP)")
+        if comando == "un7z":
+            return (f"{res.get('entrada')} -> {res.get('saida')}/: {res.get('n_arquivos')} arquivo(s), "
+                    f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "
+                    f"({res.get('tempo_ms', 0):.0f} ms, 7z fase 1)")
         if comando == "codec":
             return (f"{res.get('entrada')} -> {res.get('saida')}: codec {res.get('codec')} "
                     f"({res.get('formato')}, nível {res.get('nivel', 0)}, filtro {res.get('filtro', 'none')}), "

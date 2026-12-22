@@ -362,6 +362,15 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
             push_saida(&mut a, "-o");
             a.extend(["--limite-mib".into(), limite.to_string()]);
         }
+        "un7z" => {
+            if job.entradas.len() != 1 {
+                return Err("un7z aceita apenas um arquivo .7z".into());
+            }
+            a.push("un7z".into());
+            a.push(job.entradas[0].clone());
+            push_saida(&mut a, "-o");
+            a.extend(["--limite-mib".into(), limite.to_string()]);
+        }
         outra => return Err(format!("operação desconhecida: {outra}")),
     }
     // o backend lê os eventos JSON de progresso no stderr e repassa por evento
