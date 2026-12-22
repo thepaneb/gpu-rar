@@ -1,6 +1,6 @@
 """Testes do experimento de compressão neural sem perda (preditor + range coding)."""
 from __future__ import annotations
-import random, subprocess, sys, tempfile
+import os, random, subprocess, sys, tempfile
 from pathlib import Path
 
 RAIZ = Path(__file__).resolve().parents[1]
@@ -71,6 +71,18 @@ def main() -> int:
         p = subprocess.run(cmd, capture_output=True, text=True)
         checa(p.returncode == 0 and (td / "out.bin").read_bytes() == inp.read_bytes(),
               f"CLI smoke via python (rc={p.returncode} err={p.stderr.strip()[:120]})")
+
+    # interop C (NEU1C) via binario nativo
+    from gpurar.neural import compress_neural_c, decompress_neural_c, is_neural_c_blob
+    exe = RAIZ / 'native' / ('neural1c.exe' if os.name == 'nt' else 'neural1c')
+    if exe.exists():
+        data_c = b'O rato roeu a roupa do rei de Roma. ' * 20
+        blob_c = compress_neural_c(data_c, mode='adaptive', ctx=16, hidden=64, seed=42)
+        dec_c = decompress_neural_c(blob_c)
+        checa(is_neural_c_blob(blob_c) and dec_c == data_c,
+              f'interop C NEU1C roundtrip (in={len(data_c)} out={len(blob_c)})')
+    else:
+        print('  PULADO interop C NEU1C (binário ausente)')
 
     return 1 if falhas else 0
 

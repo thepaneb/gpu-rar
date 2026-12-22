@@ -18,7 +18,9 @@ Formato do stream (NEUR1):
 from __future__ import annotations
 
 import math
+import os
 import struct
+from pathlib import Path
 from dataclasses import dataclass
 
 import torch
@@ -27,6 +29,8 @@ import torch.nn.functional as F
 
 MAGIC = b"NEUR1"
 VER = 4
+MAGIC_C = b"NEU1C\0"
+VER_C = 1
 MODE_STATIC = 0
 MODE_ADAPTIVE = 1
 
@@ -463,3 +467,47 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
             progresso(i + 1, nbytes)
     return NeuralResult(data=bytes(out), mode=mode, nbytes=nbytes,
                         payload_bytes=len(blob) - hdr_size, ctx=ctx, hidden=hidden, seed=seed, mix=mix)
+
+
+def _neural1c_exe() -> Path:
+    raiz = Path(__file__).resolve().parents[1]
+    exe = raiz / 'native' / ('neural1c.exe' if os.name == 'nt' else 'neural1c')
+    if not exe.exists():
+        raise FileNotFoundError(f'binário NEU1C não encontrado: {exe}')
+    return exe
+
+
+def compress_neural_c(data: bytes, mode: str = 'adaptive', ctx: int = 16, hidden: int = 64,
+                      seed: int = 1337) -> bytes:
+    import subprocess, tempfile
+    exe = _neural1c_exe()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        inp = td / 'in.bin'
+        outp = td / 'out.neu1c'
+        inp.write_bytes(data)
+        r = subprocess.run([str(exe), 'compress', str(inp), str(outp), mode, str(ctx), str(hidden), str(seed)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f'neural1c compress falhou: {r.stderr.strip() or r.stdout.strip()}')
+        return outp.read_bytes()
+
+
+def decompress_neural_c(blob: bytes) -> bytes:
+    import subprocess, tempfile
+    exe = _neural1c_exe()
+    with tempfile.TemporaryDirectory() as td:
+        td = Path(td)
+        inp = td / 'in.neu1c'
+        outp = td / 'out.bin'
+        inp.write_bytes(blob)
+        r = subprocess.run([str(exe), 'decompress', str(inp), str(outp)],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise RuntimeError(f'neural1c decompress falhou: {r.stderr.strip() or r.stdout.strip()}')
+        return outp.read_bytes()
+
+
+def is_neural_c_blob(blob: bytes) -> bool:
+    return len(blob) >= len(MAGIC_C) and blob[:len(MAGIC_C)] == MAGIC_C
+
