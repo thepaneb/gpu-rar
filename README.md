@@ -701,9 +701,11 @@ para 27 codecs + 11 conteineres. Limitacoes: CPU-only; `.Z` sem checksum;
 encoder LZH so LH5/LH0 de arquivo unico; xz standalone um stream (multi-bloco;
 encode 1 bloco LZMA2/chunk CRC64); LZFSE/Zstd sem checksum externo podem nao
 detectar alteracoes que permanecam streams validos; tar nao preserva
-uid/gid/permissoes/mtime na extracao; CAB/7z nao entregues (LZX/MS-XCA Faixa B
-fora; 7z adiado); Python CLI/daemon/GUI ainda nao expoem os codecs/conteineres
-novos (Onda 5); release local nao regenerada.
+uid/gid/permissoes/mtime na extracao; CAB entregue (leitura NONE/MSZIP; Quantum/LZX
+rejeitados) e 7z fase 1 entregue (list/extract Copy/LZMA/LZMA2/BCJ/Delta/PPMd7;
+criptografado rejeitado; binario `un7z` + CLI Python `un7z` + GUI/desktop).
+Python CLI/daemon/GUI ainda nao expoem os codecs/conteineres novos (Onda 5);
+release local nao regenerada.
 **Onda 5 - produto e hardening (concluida em 2026-12-21)**: `gpurar/codecs.py`
 (wrapper ctypes do catalogo/API C para codecs, frames, conteineres e `.gpurar`
 nativo), perfis **rapido**=LZ4 (nivel 0), **equilibrado**=Zstd (nivel 3) e
@@ -722,8 +724,9 @@ perfis, progresso, limites, cancelamento nativo e ZIP 12/14/93; **17 suites
 Python verdes**, `cargo test --release` 3 ok, fuzz/ASan ok. Benchmark
 comparativo in-process com referencias Python em `docs/resultados.md`.
 Limitacoes: codecs novos seguem CPU-only no wrapper/container; perfis sao
-presets fixos; CAB/7z adiados (Faixa B/avaliacao futura); kernels CUDA para
-codecs modernos ficam para decisao futura.
+presets fixos; CAB/7z fase 1 entregues (CAB NONE/MSZIP; 7z leitura faseada) -
+criptografia/Quantum/LZX/BCJ2 complexos seguem fora; kernels CUDA para codecs
+modernos ficam para decisao futura.
 
 **Backlog de hardening (pos-Onda 5, 2026-12-21)**: paridade Python do
 `tar`/`untar` ustar da CLI Rust via `gpurar/tarmod.py` e subcomandos
