@@ -15,7 +15,7 @@ from pathlib import Path
 __all__ = [
     "executar", "op_compress", "op_decompress", "op_deflate", "op_inflate",
     "op_zip", "op_unzip", "op_codecs", "op_codec", "op_container",
-    "op_tar", "op_untar", "op_uncab",
+    "op_tar", "op_untar", "op_uncab", "op_neural",
 ]
 
 _EXT_FORMATO = {
@@ -645,6 +645,41 @@ def op_uncab(entrada, saida=None, limite_mib: float = 1024.0, progresso=None) ->
         "compressao_suportada": "none,mszip",
     }
 
+def op_neural(acao: str, entrada, saida=None, mode: str = "adaptive", ctx: int = 16,
+              hidden: int = 64, seed: int = 1337, lr: float = 0.01, mix: bool = False,
+              limite_mib: float = 64.0, progresso=None) -> dict:
+    from . import neural
+    entrada = Path(entrada)
+    dados = entrada.read_bytes()
+    saida = Path(saida) if saida else Path(str(entrada) + (".neur1" if acao == "compress" else ".out"))
+    t0 = time.perf_counter()
+    if acao == "compress":
+        out = neural.compress_neural(dados, mode=mode, ctx=int(ctx), hidden=int(hidden),
+                                     seed=int(seed), lr=float(lr), mix=bool(mix), progresso=progresso)
+        saida.write_bytes(out)
+        razao = (len(dados) / len(out)) if out else 0.0
+    elif acao == "decompress":
+        limite = int(float(limite_mib) * 1024 * 1024)
+        res = neural.decompress_neural(dados, limite=limite, lr=float(lr), progresso=progresso)
+        saida.write_bytes(res.data)
+        out = res.data
+        razao = (len(out) / len(dados)) if dados else 0.0
+        mode, ctx, hidden, seed = res.mode, res.ctx, res.hidden, res.seed
+    else:
+        raise ValueError("acao deve ser compress ou decompress")
+    dt = time.perf_counter() - t0
+    tam_in = len(dados)
+    tam_out = len(out)
+    mib_s = (max(tam_in, tam_out) / (1024 * 1024)) / dt if dt > 0 else 0.0
+    return {
+        "ok": True, "comando": "neural", "acao": acao, "modo": mode,
+        "entrada": str(entrada), "saida": str(saida),
+        "entrada_bytes": tam_in, "saida_bytes": tam_out,
+        "razao": round(razao, 4), "tempo_ms": round(dt * 1000, 2), "mib_s": round(mib_s, 3),
+        "ctx": int(ctx), "hidden": int(hidden), "seed": int(seed), "lr": float(lr),
+        "codec": "neural", "mix": bool(mix),
+    }
+
 
 _FUNCOES = {
     "codecs": op_codecs,
@@ -655,6 +690,7 @@ _FUNCOES = {
     "zip": op_zip,
     "unzip": op_unzip,
     "uncab": op_uncab,
+    "neural": op_neural,
     "codec": op_codec,
     "container": op_container,
     "tar": op_tar,
@@ -662,7 +698,7 @@ _FUNCOES = {
 }
 
 _COM_PROGRESSO = {"compress", "decompress", "deflate", "zip", "unzip", "uncab", "codec",
-                  "container", "tar", "untar"}
+                  "container", "tar", "untar", "neural"}
 
 
 def executar(comando: str, params: dict | None = None, progresso=None) -> dict:

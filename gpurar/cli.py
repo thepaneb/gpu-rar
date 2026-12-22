@@ -16,7 +16,7 @@ from pathlib import Path
 from . import __version__
 
 _COMANDOS = ("bench", "compress", "decompress", "deflate", "inflate", "zip",
-             "unzip", "uncab", "tar", "untar", "codecs", "codec", "container", "gui", "daemon")
+             "unzip", "uncab", "tar", "untar", "codecs", "codec", "container", "neural", "gui", "daemon")
 
 
 def _emitir(args: argparse.Namespace, texto: str, obj: dict) -> None:
@@ -220,6 +220,18 @@ def _rodar_uncab(args: argparse.Namespace) -> int:
     return 0
 
 
+def _rodar_neural(args: argparse.Namespace) -> int:
+    from . import ops
+    r = ops.op_neural(args.acao, args.entrada, saida=args.saida, mode=args.modo,
+                      ctx=args.ctx, hidden=args.hidden, seed=args.seed, lr=args.lr,
+                      mix=args.mix, limite_mib=args.limite_mib, progresso=_progresso(args, "neural"))
+    txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"(razão {r['razao']:.3f}x, {r['mib_s']:.3f} MiB/s, {r['tempo_ms']:.0f} ms, "
+           f"neural/{r['modo']}, ctx={r['ctx']}, hidden={r['hidden']})")
+    _emitir(args, txt, r)
+    return 0
+
+
 def _rodar_codecs(args: argparse.Namespace) -> int:
     from . import ops
     r = ops.op_codecs()
@@ -383,6 +395,21 @@ def main(argv: list[str] | None = None) -> int:
     _add_json(pcab)
     _add_progresso(pcab)
 
+    pneu = sub.add_parser("neural", help="EXPERIMENTO: compressão sem perda com preditor neural + range coding")
+    pneu.add_argument("acao", choices=("compress", "decompress"))
+    pneu.add_argument("entrada", help="arquivo de entrada")
+    pneu.add_argument("-o", "--saida", default=None, help="arquivo de saída")
+    pneu.add_argument("--modo", default="adaptive", choices=("adaptive", "static"),
+                      help="adaptive aprende por byte (lento, melhor) ou static (pesos fixos)")
+    pneu.add_argument("--ctx", type=int, default=16, help="contexto em bytes (default 16)")
+    pneu.add_argument("--hidden", type=int, default=64, help="neurônios ocultos (default 64)")
+    pneu.add_argument("--seed", type=int, default=1337, help="seed dos pesos (default 1337)")
+    pneu.add_argument("--lr", type=float, default=0.01, help="taxa de aprendizado (adaptive)")
+    pneu.add_argument("--mix", action="store_true", help="mistura ordem-0/1/2 (pode ajudar em dados estruturados)")
+    pneu.add_argument("--limite-mib", type=float, default=64.0, help="limite de expansão (decompress)")
+    _add_json(pneu)
+    _add_progresso(pneu)
+
     pcs = sub.add_parser("codecs", help="lista o catálogo de codecs, contêineres e perfis")
     _add_json(pcs)
 
@@ -468,6 +495,8 @@ def main(argv: list[str] | None = None) -> int:
             return _rodar_unzip(args)
         if args.cmd == "uncab":
             return _rodar_uncab(args)
+        if args.cmd == "neural":
+            return _rodar_neural(args)
         if args.cmd == "tar":
             return _rodar_tar(args)
         if args.cmd == "untar":
