@@ -384,7 +384,7 @@ static void train_step(Model *m, const uint8_t *ctx_buf, int target, const int32
         int16_t *row = m->w3 + o * m->hidden;
         uint32_t *arow = m->a_w3 + o * m->hidden;
         for (int i = 0; i < m->hidden; i++) {
-            gh2[i] += (int32_t)go * (int32_t)row[i];
+            gh2[i] += ((int32_t)go * (int32_t)row[i]) >> 15;
             int32_t gradw = ((int32_t)go * (int32_t)h2[i]) >> 15;
             adagrad_apply(&row[i], &arow[i], gradw);
         }
@@ -404,7 +404,7 @@ static void train_step(Model *m, const uint8_t *ctx_buf, int target, const int32
         int16_t *row = m->w2 + j * m->hidden;
         uint32_t *arow = m->a_w2 + j * m->hidden;
         for (int i = 0; i < m->hidden; i++) {
-            gh1[i] += (int32_t)gj * (int32_t)row[i];
+            gh1[i] += ((int32_t)gj * (int32_t)row[i]) >> 15;
             int32_t gradw = ((int32_t)gj * (int32_t)h1[i]) >> 15;
             adagrad_apply(&row[i], &arow[i], gradw);
         }
