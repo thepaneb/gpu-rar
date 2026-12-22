@@ -941,7 +941,15 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   Quantum/LZX/multi-volume com erro claro, valida assinatura/versão/offsets/
   tamanhos/nomes seguros e aplica `--limite-mib`. GUI Tk + desktop Tauri
   mapeiam "Extrair CAB". `tests/test_cab.py` cobre roundtrip, reserve, erros,
-  `ops.op_uncab` e CLIs Python/Rust. 7z segue pendente.
+  `ops.op_uncab` e CLIs Python/Rust.
+- **Leitor 7z faseado (2026-12-22, fase 1/2)**: `native/un7z.c` + arquivos LZMA SDK
+  24.09 (domínio público) vendorizados (`7zDec/7zArcIn/7zAlloc/7zBuf/7zStream/7zFile/Bcj2/Ppmd7*`)
+  para listagem/extração segura (`--limite-mib`, rejeita traversal). Wrapper
+  `gpurar/sevenzip.py`, `ops.op_un7z`, CLI Python `un7z`, GUI Tk e desktop
+  (Tauri/JS/HTML) com opção "Extrair 7z". Suporte fase 1: Copy/LZMA/LZMA2/BCJ/
+  Delta/PPMd7; 7z criptografado/codec não suportado rejeitado com erro claro.
+  `tools/build_un7z.ps1`; teste `tests/test_7z.py` (fixture embutida + rejeição
+  de criptografado). Sem integração no core DLL nesta fase.
 - **Experimento neural sem perda (NEUR1, 2026-12-21, brincadeira de pesquisa)**:
   `gpurar/neural.py` + CLI `neural` + `tests/test_neural.py` (commit `7f6a59e`).
   Preditor MLP 2 camadas (emb 24, hidden 64, ctx 16, residual+LayerNorm) +
