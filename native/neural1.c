@@ -103,28 +103,22 @@ static int16_t tanh_q15(int32_t x) {
     return (int16_t)clamp_i32(y, -32767, 32767);
 }
 
-/* exp aproximado para logits em Q15 -> valor positivo em Q12 (maior=mais provavel).
- * Trabalha com diferenças relativas para estabilidade. */
+/* exp aproximado para diferença de logits (Q15). Entrada <= 0 recomendada.
+ * Retorna peso em Q16 (>=1). */
 static uint32_t exp_q15_approx(int32_t x_q15) {
-    /* converte Q15 para real aproximado em passos; retorna peso >= 1 */
-    /* x em [-8,8] aprox: usa aproximação 2^(x/ln2) por base 2 */
-    /* mais simples: e^x ~ (1 + x/8)^8 para |x| pequeno; clamp */
-    if (x_q15 < -8 * 32768) return 1;
-    if (x_q15 > 8 * 32768) x_q15 = 8 * 32768;
-    /* escala para Q12 interno */
-    int32_t x = x_q15 / 8; /* Q12-ish */
-    /* (1 + x/8) iterado */
-    int32_t base = 4096 + (x / 8); /* Q12, ~1 + x/8 */
-    if (base < 1) base = 1;
-    uint64_t v = (uint64_t)base;
-    for (int i = 0; i < 3; i++) { /* ^8 via 3 quadrados */
-        v = (v * v) >> 12;
-        if (v > 0xFFFFFFu) v = 0xFFFFFFu;
-        if (v == 0) v = 1;
-    }
-    if (v == 0) v = 1;
-    if (v > 0xFFFFFFFFu) v = 0xFFFFFFFFu;
-    return (uint32_t)v;
+    /* clamp: diferenças muito negativas viram peso mínimo */
+    if (x_q15 <= -10 * 32768) return 1;
+    if (x_q15 > 0) x_q15 = 0;
+    /* aproxima exp(x) por taylor limitado em ponto fixo Q15 */
+    /* x_q15 é Q15 (1.0 = 32768) */
+    int32_t x = x_q15;
+    /* q = 32768 + x + x^2/2 + x^3/6 + x^4/24 em Q15 */
+    int64_t x2 = ((int64_t)x * x) >> 15;
+    int64_t x3 = (x2 * x) >> 15;
+    int64_t x4 = (x2 * x2) >> 15;
+    int64_t q = 32768 + x + (x2 / 2) + (x3 / 6) + (x4 / 24);
+    if (q < 1) q = 1;
+    return (uint32_t)q; /* Q15 */
 }
 
 static void enc_put_bit(RangeEnc *e, int bit) {
@@ -293,7 +287,7 @@ static void forward_logits(const Model *m, const uint8_t *ctx_buf, int32_t *logi
     }
 }
 
-static void logits_to_freq(const int32_t *logits, uint32_t *freq) {
+static void logits_to_freq(const int32_t *logits, uint32_t *freq, const uint32_t *aux_counts) {
     int32_t maxl = logits[0];
     for (int i = 1; i < VOCAB; i++) if (logits[i] > maxl) maxl = logits[i];
     uint64_t sum = 0;
@@ -303,14 +297,20 @@ static void logits_to_freq(const int32_t *logits, uint32_t *freq) {
         sum += w[i];
     }
     if (sum == 0) sum = 1;
+    uint64_t aux_sum = 0;
+    if (aux_counts) for (int i = 0; i < VOCAB; i++) aux_sum += aux_counts[i];
+    if (aux_sum == 0) aux_sum = 1;
     uint32_t total = 0;
     for (int i = 0; i < VOCAB; i++) {
-        uint32_t f = (uint32_t)(((uint64_t)w[i] * (SCALE_FREQ - VOCAB)) / sum) + 1;
+        /* mistura: 70% neural + 30% ordem-0 */
+        uint64_t pn = ((uint64_t)w[i] * 1000) / sum;
+        uint64_t pa = aux_counts ? (((uint64_t)aux_counts[i] * 1000) / aux_sum) : pn;
+        uint64_t pm = (pn * 70 + pa * 30) / 100;
+        uint32_t f = (uint32_t)((pm * (SCALE_FREQ - VOCAB)) / 1000) + 1;
         freq[i] = f;
         total += f;
     }
     int32_t diff = (int32_t)SCALE_FREQ - (int32_t)total;
-    /* ajusta no maior */
     int best = 0;
     for (int i = 1; i < VOCAB; i++) if (freq[i] > freq[best]) best = i;
     int32_t nv = (int32_t)freq[best] + diff;
@@ -322,7 +322,7 @@ static void train_step(Model *m, const uint8_t *ctx_buf, int target, const int32
                        const int16_t *x0, const int16_t *h1, const int16_t *h2) {
     /* gradiente de cross-entropy no logits (softmax approx), em Q15 */
     uint32_t freq[VOCAB];
-    logits_to_freq(logits, freq);
+    logits_to_freq(logits, freq, NULL);
     int16_t g[VOCAB];
     for (int i = 0; i < VOCAB; i++) {
         /* grad = p_i - y_i  em Q15 */
@@ -417,15 +417,18 @@ static int compress_buf(const uint8_t *in, size_t n, int ctx, int hidden, uint32
     RangeEnc enc; memset(&enc, 0, sizeof(enc)); enc.low = 0; enc.high = 0xFFFFFFFFu;
     uint8_t *ctx_buf = (uint8_t *)xmalloc((size_t)ctx);
     memset(ctx_buf, 0, (size_t)ctx);
+    uint32_t aux_counts[VOCAB];
+    for (int i = 0; i < VOCAB; i++) aux_counts[i] = 1;
     int32_t logits[VOCAB];
     int16_t x0[64 * 16]; /* max ctx 64 */
     int16_t h1buf[512], h2buf[512];
     uint32_t freq[VOCAB];
     for (size_t i = 0; i < n; i++) {
         forward_logits(&m, ctx_buf, logits, x0, h1buf, h2buf);
-        logits_to_freq(logits, freq);
+        logits_to_freq(logits, freq, aux_counts);
         enc_symbol(&enc, freq, in[i]);
         if (mode == 1) train_step(&m, ctx_buf, in[i], logits, x0, h1buf, h2buf);
+        aux_counts[in[i]]++;
         memmove(ctx_buf, ctx_buf + 1, (size_t)ctx - 1);
         ctx_buf[ctx - 1] = in[i];
     }
@@ -459,16 +462,19 @@ static int decompress_buf(const uint8_t *in, size_t in_len, uint8_t **out, size_
     *out_len = (size_t)n;
     uint8_t *ctx_buf = (uint8_t *)xmalloc((size_t)ctx);
     memset(ctx_buf, 0, (size_t)ctx);
+    uint32_t aux_counts[VOCAB];
+    for (int i = 0; i < VOCAB; i++) aux_counts[i] = 1;
     int32_t logits[VOCAB];
     int16_t x0[64 * 16];
     int16_t h1buf[512], h2buf[512];
     uint32_t freq[VOCAB];
     for (uint64_t i = 0; i < n; i++) {
         forward_logits(&m, ctx_buf, logits, x0, h1buf, h2buf);
-        logits_to_freq(logits, freq);
+        logits_to_freq(logits, freq, aux_counts);
         int sym = dec_symbol(&dec, freq);
         (*out)[i] = (uint8_t)sym;
         if (mode == 1) train_step(&m, ctx_buf, sym, logits, x0, h1buf, h2buf);
+        aux_counts[sym]++;
         memmove(ctx_buf, ctx_buf + 1, (size_t)ctx - 1);
         ctx_buf[ctx - 1] = (uint8_t)sym;
     }
