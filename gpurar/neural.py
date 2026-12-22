@@ -126,8 +126,8 @@ def _probs_from_logits(logits: torch.Tensor) -> list[int]:
         return [int(x) for x in freq.tolist()]
 
 
-def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_table: torch.Tensor) -> tuple[list[int], list[torch.Tensor], int]:
-    # mistura adaptativa por contexto (bucket) com pesos aprendidos online.
+def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_table: torch.Tensor) -> tuple[list[int], list[torch.Tensor], int, bool]:
+    # Mixer contextual seguro: neural base; match só entra quando há hit.
     SCALE = 1 << 12
     with torch.no_grad():
         p_nn = _norm_probs(F.softmax((neural_logits.float() / 0.9), dim=-1))
@@ -138,17 +138,21 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_t
         p2 = _norm_probs(torch.tensor(o2[h2], dtype=torch.float32))
         h3 = ((prev3 * 2246822519) ^ (prev2 * 3266489917) ^ (prev1 * 668265263)) & 4095
         p3 = _norm_probs(torch.tensor(o3[h3], dtype=torch.float32))
-        p4 = torch.full((256,), 1.0 / 256.0)
         key = (prev3, prev2, prev1)
         pred = match_tbl.get(key)
-        if pred is not None:
-            p4 = torch.full((256,), 0.001)
-            p4[pred] = 0.745
+        match_hit = pred is not None
+        if match_hit:
+            p4 = torch.full((256,), 1.0 / 2048.0)
+            p4[pred] = 0.85
             p4 = _norm_probs(p4)
+        else:
+            p4 = torch.full((256,), 1.0 / 256.0)
         experts = [p_nn, p0, p1, p2, p3, p4]
-        # bucket de contexto para pesos do mixer
         ctx_id = ((prev1 * 131) ^ (prev2 * 137) ^ (h3 & 255)) & 63
-        mw = mw_table[ctx_id]
+        mw = mw_table[ctx_id].clone()
+        mw[0] = mw[0] + 1.5
+        if not match_hit:
+            mw[5] = -20.0
         w = torch.softmax(mw, dim=0)
         p = torch.zeros(256)
         for i, ex in enumerate(experts):
@@ -164,18 +168,23 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_t
             freq = torch.clamp(freq, min=1)
             s = int(freq.sum().item())
             freq[int(torch.argmax(freq).item())] += (SCALE - s)
-        return [int(x) for x in freq.tolist()], experts, ctx_id
+        return [int(x) for x in freq.tolist()], experts, ctx_id, match_hit
 
 
-def _update_mixer(mw_table: torch.Tensor, ctx_id: int, experts: list[torch.Tensor], sym: int, lr: float = 0.03) -> None:
-    # gradiente de -log(sum w_i p_i(sym)) em relação aos logits de peso.
+def _update_mixer(mw_table: torch.Tensor, ctx_id: int, experts: list[torch.Tensor], sym: int, match_hit: bool, lr: float = 0.02) -> None:
+    # gradiente de -log(sum w_i p_i(sym)) usando os mesmos pesos mascarados.
     with torch.no_grad():
-        mw = mw_table[ctx_id]
+        mw = mw_table[ctx_id].clone()
+        mw[0] = mw[0] + 1.5
+        if not match_hit:
+            mw[5] = -20.0
         w = torch.softmax(mw, dim=0)
         ps = torch.tensor([float(e[sym].item()) for e in experts], dtype=torch.float32)
         mixv = float((w * ps).sum().item())
         grad = w - (w * ps) / max(mixv, 1e-12)
-        mw.sub_(grad, alpha=lr)
+        if not match_hit:
+            grad[5] = 0.0
+        mw_table[ctx_id].sub_(grad, alpha=lr)
 
 
 class _RangeEncoder:
@@ -387,9 +396,9 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
         if mode == "adaptive":
             logits, _cache = model.forward_with_cache(ctx_t)
             if mix:
-                freq, experts, ctx_id = _probs_mix(logits, tables, prev1, prev2, mw_table)
+                freq, experts, ctx_id, match_hit = _probs_mix(logits, tables, prev1, prev2, mw_table)
                 enc.encode_symbol(freq, byte)
-                _update_mixer(mw_table, ctx_id, experts, byte)
+                _update_mixer(mw_table, ctx_id, experts, byte, match_hit)
             else:
                 freq = _probs_from_logits(logits)
                 enc.encode_symbol(freq, byte)
@@ -398,9 +407,9 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
             with torch.inference_mode():
                 logits = model.logits_only(ctx_t)
             if mix:
-                freq, experts, ctx_id = _probs_mix(logits, tables, prev1, prev2, mw_table)
+                freq, experts, ctx_id, match_hit = _probs_mix(logits, tables, prev1, prev2, mw_table)
                 enc.encode_symbol(freq, byte)
-                _update_mixer(mw_table, ctx_id, experts, byte)
+                _update_mixer(mw_table, ctx_id, experts, byte, match_hit)
             else:
                 freq = _probs_from_logits(logits)
                 enc.encode_symbol(freq, byte)
@@ -455,10 +464,10 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
         if mode == "adaptive":
             logits, _cache = model.forward_with_cache(ctx_t)
             if mix:
-                freq, experts, ctx_id = _probs_mix(logits, tables, prev1, prev2, mw_table)
+                freq, experts, ctx_id, match_hit = _probs_mix(logits, tables, prev1, prev2, mw_table)
                 sym = dec.decode_symbol(freq)
                 out.append(sym)
-                _update_mixer(mw_table, ctx_id, experts, sym)
+                _update_mixer(mw_table, ctx_id, experts, sym, match_hit)
             else:
                 freq = _probs_from_logits(logits)
                 sym = dec.decode_symbol(freq)
@@ -468,10 +477,10 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
             with torch.inference_mode():
                 logits = model.logits_only(ctx_t)
             if mix:
-                freq, experts, ctx_id = _probs_mix(logits, tables, prev1, prev2, mw_table)
+                freq, experts, ctx_id, match_hit = _probs_mix(logits, tables, prev1, prev2, mw_table)
                 sym = dec.decode_symbol(freq)
                 out.append(sym)
-                _update_mixer(mw_table, ctx_id, experts, sym)
+                _update_mixer(mw_table, ctx_id, experts, sym, match_hit)
             else:
                 freq = _probs_from_logits(logits)
                 sym = dec.decode_symbol(freq)
