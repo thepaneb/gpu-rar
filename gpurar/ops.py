@@ -15,7 +15,7 @@ from pathlib import Path
 __all__ = [
     "executar", "op_compress", "op_decompress", "op_deflate", "op_inflate",
     "op_zip", "op_unzip", "op_codecs", "op_codec", "op_container",
-    "op_tar", "op_untar", "op_uncab", "op_neural",
+    "op_tar", "op_untar", "op_uncab", "op_un7z", "op_neural",
 ]
 
 _EXT_FORMATO = {
@@ -645,6 +645,29 @@ def op_uncab(entrada, saida=None, limite_mib: float = 1024.0, progresso=None) ->
         "compressao_suportada": "none,mszip",
     }
 
+def op_un7z(entrada, saida=None, limite_mib: float = 2048.0, progresso=None) -> dict:
+    from . import sevenzip
+    entrada = Path(entrada)
+    limite_bytes = int(float(limite_mib) * (1 << 20))
+    if limite_bytes <= 0:
+        raise ValueError("limite-mib deve ser >= 1")
+    t0 = time.perf_counter()
+    raiz = Path(saida) if saida else Path(entrada.stem or "extraido")
+    entradas = sevenzip.listar_7z(entrada)
+    extraidos = sevenzip.extrair_7z(entrada, raiz, limite_mib=int(limite_mib))
+    dt = time.perf_counter() - t0
+    total = sum(e.tamanho for e in entradas if not e.eh_dir)
+    mib_s = (total / (1 << 20)) / dt if dt > 0 else 0.0
+    return {
+        "ok": True, "comando": "un7z", "formato": "7z",
+        "entrada": str(entrada), "saida": str(raiz),
+        "arquivos": extraidos, "n_arquivos": len(extraidos),
+        "entrada_bytes": entrada.stat().st_size, "saida_bytes": total,
+        "tempo_ms": round(dt * 1e3, 2), "mib_s": round(mib_s, 2), "device": "cpu",
+        "codec": "7z", "limite_mib": limite_mib,
+        "fase": 1, "codecs_suportados": "copy,lzma,lzma2,bcj,delta,ppmd7",
+    }
+
 def op_neural(acao: str, entrada, saida=None, mode: str = "adaptive", ctx: int = 16,
               hidden: int = 64, seed: int = 1337, lr: float = 0.01, mix: bool = False,
               limite_mib: float = 64.0, progresso=None) -> dict:
@@ -690,6 +713,7 @@ _FUNCOES = {
     "zip": op_zip,
     "unzip": op_unzip,
     "uncab": op_uncab,
+    "un7z": op_un7z,
     "neural": op_neural,
     "codec": op_codec,
     "container": op_container,
@@ -697,7 +721,7 @@ _FUNCOES = {
     "untar": op_untar,
 }
 
-_COM_PROGRESSO = {"compress", "decompress", "deflate", "zip", "unzip", "uncab", "codec",
+_COM_PROGRESSO = {"compress", "decompress", "deflate", "zip", "unzip", "uncab", "un7z", "codec",
                   "container", "tar", "untar", "neural"}
 
 

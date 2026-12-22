@@ -16,7 +16,7 @@ from pathlib import Path
 from . import __version__
 
 _COMANDOS = ("bench", "compress", "decompress", "deflate", "inflate", "zip",
-             "unzip", "uncab", "tar", "untar", "codecs", "codec", "container", "neural", "gui", "daemon")
+             "unzip", "uncab", "un7z", "tar", "untar", "codecs", "codec", "container", "neural", "gui", "daemon")
 
 
 def _emitir(args: argparse.Namespace, texto: str, obj: dict) -> None:
@@ -219,6 +219,16 @@ def _rodar_uncab(args: argparse.Namespace) -> int:
     _emitir(args, txt, r)
     return 0
 
+def _rodar_un7z(args: argparse.Namespace) -> int:
+    from . import ops
+    r = ops.op_un7z(args.entrada, saida=args.saida, limite_mib=args.limite_mib,
+                    progresso=_progresso(args, "un7z"))
+    txt = (f"{r['entrada']} -> {r['saida']}/: {r['n_arquivos']} arquivo(s), "
+           f"{r['entrada_bytes']} -> {r['saida_bytes']} bytes "
+           f"({r['mib_s']:.1f} MiB/s, {r['tempo_ms']:.0f} ms, 7z fase 1)")
+    _emitir(args, txt, r)
+    return 0
+
 
 def _rodar_neural(args: argparse.Namespace) -> int:
     from . import ops
@@ -395,6 +405,16 @@ def main(argv: list[str] | None = None) -> int:
     _add_json(pcab)
     _add_progresso(pcab)
 
+
+    p7z = sub.add_parser("un7z", help="extrai um 7z (fase 1: Copy/LZMA/LZMA2/BCJ/Delta/PPMd7; criptografado rejeitado)")
+    p7z.add_argument("entrada", help="arquivo .7z")
+    p7z.add_argument("-o", "--saida", default=None,
+                     help="pasta de saida (default: nome do 7z sem extensao)")
+    p7z.add_argument("--limite-mib", type=float, default=2048.0,
+                     help="limite de expansao em MiB (default 2048)")
+    _add_json(p7z)
+    _add_progresso(p7z)
+
     pneu = sub.add_parser("neural", help="EXPERIMENTO: compressão sem perda com preditor neural + range coding")
     pneu.add_argument("acao", choices=("compress", "decompress"))
     pneu.add_argument("entrada", help="arquivo de entrada")
@@ -495,6 +515,8 @@ def main(argv: list[str] | None = None) -> int:
             return _rodar_unzip(args)
         if args.cmd == "uncab":
             return _rodar_uncab(args)
+        if args.cmd == "un7z":
+            return _rodar_un7z(args)
         if args.cmd == "neural":
             return _rodar_neural(args)
         if args.cmd == "tar":
