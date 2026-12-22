@@ -942,6 +942,23 @@ concluídas; plano completo em `docs/codecs-livres.md`)**
   tamanhos/nomes seguros e aplica `--limite-mib`. GUI Tk + desktop Tauri
   mapeiam "Extrair CAB". `tests/test_cab.py` cobre roundtrip, reserve, erros,
   `ops.op_uncab` e CLIs Python/Rust. 7z segue pendente.
+- **Experimento neural sem perda (NEUR1, 2026-12-21, brincadeira de pesquisa)**:
+  `gpurar/neural.py` + CLI `neural` + `tests/test_neural.py` (commit `7f6a59e`).
+  Preditor MLP 2 camadas (emb 24, hidden 64, ctx 16, residual+LayerNorm) +
+  Adam manual online por byte + range coder 32-bit (E1/E2/E3), determinístico.
+  Duas variantes no header (VER4): neural puro (`mix=False`, default) e mixer
+  adaptativo ordem-0/1/2 (`--mix`). Roundtrip bit a bit ok. Medições rápidas
+  (2 KB, CPU): texto repetitivo 9,95x, log 6,78x, JSON com mix 11,05x, código
+  3,83x, aleatório 0,89x (expande, esperado); zlib segue muito melhor em
+  ratio/velocidade (referência ~33x no texto). Limites: ~0,2-0,5 KB/s em
+  Python, sem integração no `.gpurar`/core nativo.
+  **Roadmap do experimento**: (1) núcleo C++/Rust com probabilidades em ponto
+  fixo e determinismo cross-platform; (2) mixer com pesos aprendidos (estilo
+  context mixing/PAQ) + especialistas (ordem-n/hash/match); (3) quantização
+  int8/float16 controlada; (4) integração como codec experimental do `.gpurar`
+  (header de modelo/versão) atrás de rANS; (5) pré-treino pequeno + adaptação
+  online (LoRA/deltas compactos) para texto/código; (6) só avaliar GPU quando o
+  modelo/lote justificar.
 - **Escopo**: incorporar todos os algoritmos/formatos de compressão sem perdas
   não proprietários ou com patentes expiradas, em três faixas: **A** (domínio
   público, patente expirada ou licença permissiva: LZ77/LZ78/LZSS, LZW
