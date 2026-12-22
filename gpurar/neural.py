@@ -28,7 +28,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 MAGIC = b"NEUR1"
-VER = 4
+VER = 5
 MAGIC_C = b"NEU1C\0"
 VER_C = 1
 MODE_STATIC = 0
@@ -131,14 +131,26 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw: 
     SCALE = 1 << 12
     with torch.no_grad():
         p_nn = _norm_probs(F.softmax((neural_logits.float() / 0.9), dim=-1))
-        o0, o1, o2 = tables
+        o0, o1, o2, o3, prev3, match_tbl = tables
         p0 = _norm_probs(torch.tensor(o0, dtype=torch.float32))
         p1 = _norm_probs(torch.tensor(o1[prev1], dtype=torch.float32))
-        h = ((prev2 * 131542391) ^ (prev1 * 2654435761)) & 1023
-        p2 = _norm_probs(torch.tensor(o2[h], dtype=torch.float32))
-        experts = [p_nn, p0, p1, p2]
+        h2 = ((prev2 * 131542391) ^ (prev1 * 2654435761)) & 1023
+        p2 = _norm_probs(torch.tensor(o2[h2], dtype=torch.float32))
+        h3 = ((prev3 * 2246822519) ^ (prev2 * 3266489917) ^ (prev1 * 668265263)) & 4095
+        p3 = _norm_probs(torch.tensor(o3[h3], dtype=torch.float32))
+        # match model simples: se contexto visto, favorece próximo byte
+        p4 = torch.full((256,), 1.0 / 256.0)
+        key = (prev3, prev2, prev1)
+        pred = match_tbl.get(key)
+        if pred is not None:
+            p4 = torch.full((256,), 0.001)
+            p4[pred] = 0.745
+            p4 = _norm_probs(p4)
+        experts = [p_nn, p0, p1, p2, p3, p4]
         w = torch.softmax(mw, dim=0)
-        p = w[0] * experts[0] + w[1] * experts[1] + w[2] * experts[2] + w[3] * experts[3]
+        p = torch.zeros(256)
+        for i, ex in enumerate(experts):
+            p += w[i] * ex
         p = _norm_probs(p)
         freq = torch.floor(p * (SCALE - 256)).to(torch.int64) + 1
         s = int(freq.sum().item())
@@ -153,13 +165,13 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw: 
         return [int(x) for x in freq.tolist()], experts
 
 
-def _update_mixer(mw: torch.Tensor, experts: list[torch.Tensor], sym: int, lr: float = 0.02) -> None:
+def _update_mixer(mw: torch.Tensor, experts: list[torch.Tensor], sym: int, lr: float = 0.03) -> None:
     # gradiente de -log(sum w_i p_i(sym)) em relação aos logits de peso.
     with torch.no_grad():
         w = torch.softmax(mw, dim=0)
         ps = torch.tensor([float(e[sym].item()) for e in experts], dtype=torch.float32)
-        mix = float((w * ps).sum().item())
-        grad = w - (w * ps) / max(mix, 1e-12)
+        mixv = float((w * ps).sum().item())
+        grad = w - (w * ps) / max(mixv, 1e-12)
         mw.sub_(grad, alpha=lr)
 
 
@@ -361,13 +373,14 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
     o0 = [1] * 256
     o1 = [[1] * 256 for _ in range(256)]
     o2 = [[1] * 256 for _ in range(1024)]
-    prev1 = 0
-    prev2 = 0
-    mw = torch.zeros(4, dtype=torch.float32)  # [neural, o0, o1, o2]
+    o3 = [[1] * 256 for _ in range(4096)]
+    match_tbl = {}
+    prev1 = 0; prev2 = 0; prev3 = 0
+    mw = torch.zeros(6, dtype=torch.float32)  # [neural, o0, o1, o2, o3, match]
     n = len(data)
     for i, byte in enumerate(data):
         ctx_t = torch.tensor(ctx_buf, dtype=torch.long, device=device)
-        tables = (o0, o1, o2)
+        tables = (o0, o1, o2, o3, prev3, match_tbl)
         if mode == "adaptive":
             logits, _cache = model.forward_with_cache(ctx_t)
             if mix:
@@ -391,9 +404,12 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
         if mix:
             o0[byte] += 1
             o1[prev1][byte] += 1
-            h = ((prev2 * 131542391) ^ (prev1 * 2654435761)) & 1023
-            o2[h][byte] += 1
-            prev2, prev1 = prev1, byte
+            h2 = ((prev2 * 131542391) ^ (prev1 * 2654435761)) & 1023
+            o2[h2][byte] += 1
+            h3 = ((prev3 * 2246822519) ^ (prev2 * 3266489917) ^ (prev1 * 668265263)) & 4095
+            o3[h3][byte] += 1
+            match_tbl[(prev3, prev2, prev1)] = byte
+            prev3, prev2, prev1 = prev2, prev1, byte
         ctx_buf = ctx_buf[1:] + [byte]
         if progresso is not None and (i % 1024 == 0 or i == n - 1):
             progresso(i + 1, n)
@@ -425,13 +441,14 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
     o0 = [1] * 256
     o1 = [[1] * 256 for _ in range(256)]
     o2 = [[1] * 256 for _ in range(1024)]
-    prev1 = 0
-    prev2 = 0
-    mw = torch.zeros(4, dtype=torch.float32)
+    o3 = [[1] * 256 for _ in range(4096)]
+    match_tbl = {}
+    prev1 = 0; prev2 = 0; prev3 = 0
+    mw = torch.zeros(6, dtype=torch.float32)
     out = bytearray()
     for i in range(nbytes):
         ctx_t = torch.tensor(ctx_buf, dtype=torch.long, device=device)
-        tables = (o0, o1, o2)
+        tables = (o0, o1, o2, o3, prev3, match_tbl)
         if mode == "adaptive":
             logits, _cache = model.forward_with_cache(ctx_t)
             if mix:
@@ -459,9 +476,12 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
         if mix:
             o0[sym] += 1
             o1[prev1][sym] += 1
-            h = ((prev2 * 131542391) ^ (prev1 * 2654435761)) & 1023
-            o2[h][sym] += 1
-            prev2, prev1 = prev1, sym
+            h2 = ((prev2 * 131542391) ^ (prev1 * 2654435761)) & 1023
+            o2[h2][sym] += 1
+            h3 = ((prev3 * 2246822519) ^ (prev2 * 3266489917) ^ (prev1 * 668265263)) & 4095
+            o3[h3][sym] += 1
+            match_tbl[(prev3, prev2, prev1)] = sym
+            prev3, prev2, prev1 = prev2, prev1, sym
         ctx_buf = ctx_buf[1:] + [sym]
         if progresso is not None and (i % 1024 == 0 or i == nbytes - 1):
             progresso(i + 1, nbytes)
