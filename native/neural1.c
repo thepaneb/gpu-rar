@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #define MAGIC "NEU1C\0"
 #define MAGIC_LEN 6
@@ -54,6 +55,8 @@ typedef struct {
     int16_t *b2;    /* hidden */
     int16_t *w3;    /* VOCAB * hidden */
     int16_t *b3;    /* VOCAB */
+    /* acumuladores Adagrad (uint32) */
+    uint32_t *a_emb; uint32_t *a_w1; uint32_t *a_b1; uint32_t *a_w2; uint32_t *a_b2; uint32_t *a_w3; uint32_t *a_b3;
 } Model;
 
 static void die(const char *msg) {
@@ -246,6 +249,20 @@ static void model_init(Model *m, int ctx, int hidden, uint32_t seed, int mode) {
     m->b2  = (int16_t *)xmalloc(sizeof(int16_t) * hidden);
     m->w3  = (int16_t *)xmalloc(sizeof(int16_t) * VOCAB * hidden);
     m->b3  = (int16_t *)xmalloc(sizeof(int16_t) * VOCAB);
+    m->a_emb = (uint32_t *)xmalloc(sizeof(uint32_t) * VOCAB * EMB_DIM);
+    m->a_w1  = (uint32_t *)xmalloc(sizeof(uint32_t) * hidden * ctx * EMB_DIM);
+    m->a_b1  = (uint32_t *)xmalloc(sizeof(uint32_t) * hidden);
+    m->a_w2  = (uint32_t *)xmalloc(sizeof(uint32_t) * hidden * hidden);
+    m->a_b2  = (uint32_t *)xmalloc(sizeof(uint32_t) * hidden);
+    m->a_w3  = (uint32_t *)xmalloc(sizeof(uint32_t) * VOCAB * hidden);
+    m->a_b3  = (uint32_t *)xmalloc(sizeof(uint32_t) * VOCAB);
+    memset(m->a_emb,0,sizeof(uint32_t)*VOCAB*EMB_DIM);
+    memset(m->a_w1,0,sizeof(uint32_t)*hidden*ctx*EMB_DIM);
+    memset(m->a_b1,0,sizeof(uint32_t)*hidden);
+    memset(m->a_w2,0,sizeof(uint32_t)*hidden*hidden);
+    memset(m->a_b2,0,sizeof(uint32_t)*hidden);
+    memset(m->a_w3,0,sizeof(uint32_t)*VOCAB*hidden);
+    memset(m->a_b3,0,sizeof(uint32_t)*VOCAB);
     uint32_t s = seed;
     for (int i = 0; i < VOCAB * EMB_DIM; i++) m->emb[i] = rand_q15(&s, 2048);
     for (int i = 0; i < hidden * ctx * EMB_DIM; i++) m->w1[i] = rand_q15(&s, 1024);
@@ -258,6 +275,7 @@ static void model_init(Model *m, int ctx, int hidden, uint32_t seed, int mode) {
 
 static void model_free(Model *m) {
     free(m->emb); free(m->w1); free(m->b1); free(m->w2); free(m->b2); free(m->w3); free(m->b3);
+    free(m->a_emb); free(m->a_w1); free(m->a_b1); free(m->a_w2); free(m->a_b2); free(m->a_w3); free(m->a_b3);
     memset(m, 0, sizeof(*m));
 }
 
@@ -321,6 +339,30 @@ static void logits_to_freq(const int32_t *logits, uint32_t *freq, const uint32_t
     freq[best] = (uint32_t)nv;
 }
 
+static uint32_t isqrt_u32(uint32_t x) {
+    if (x == 0) return 0;
+    uint32_t r = (uint32_t)sqrt((double)x);
+    if ((uint64_t)r * r > x) r--;
+    while ((uint64_t)(r + 1) * (r + 1) <= x) r++;
+    return r;
+}
+
+static inline void adagrad_apply(int16_t *w, uint32_t *a, int32_t grad_q15) {
+    if (grad_q15 == 0) return;
+    int32_t g = grad_q15;
+    if (g > 32767) g = 32767;
+    if (g < -32767) g = -32767;
+    uint32_t gg = (uint32_t)((int32_t)g * (int32_t)g); /* Q30-ish magnitude */
+    uint64_t acc = (uint64_t)(*a) + gg;
+    if (acc > 0xFFFFFFFFu) acc = 0xFFFFFFFFu;
+    *a = (uint32_t)acc;
+    uint32_t denom = isqrt_u32(*a) + 256; /* evita divisão por zero */
+    /* lr base 1024 (~0.031 em Q15) / sqrt(acc) */
+    int32_t delta = (g * 1024) / (int32_t)denom;
+    int32_t nw = (int32_t)(*w) - delta;
+    *w = (int16_t)clamp_i32(nw, -32767, 32767);
+}
+
 static void train_step(Model *m, const uint8_t *ctx_buf, int target, const int32_t *logits,
                        const int16_t *x0, const int16_t *h1, const int16_t *h2) {
     /* gradiente de cross-entropy no logits (softmax approx), em Q15 */
@@ -328,12 +370,9 @@ static void train_step(Model *m, const uint8_t *ctx_buf, int target, const int32
     logits_to_freq(logits, freq, NULL);
     int16_t g[VOCAB];
     for (int i = 0; i < VOCAB; i++) {
-        /* grad = p_i - y_i  em Q15 */
         int32_t p = (int32_t)(((uint64_t)freq[i] * 32768) / SCALE_FREQ);
         g[i] = (int16_t)(p - (i == target ? 32768 : 0));
     }
-    /* lr fixo em Q15 */
-    const int32_t lr = 64; /* ~0.002 em Q15 */
     int in_dim = m->ctx * EMB_DIM;
     /* grad w3/b3 e h2 */
     int32_t gh2[512];
@@ -341,18 +380,18 @@ static void train_step(Model *m, const uint8_t *ctx_buf, int target, const int32
     for (int i = 0; i < m->hidden; i++) gh2[i] = 0;
     for (int o = 0; o < VOCAB; o++) {
         int16_t go = g[o];
-        m->b3[o] = (int16_t)clamp_i32((int32_t)m->b3[o] - ((lr * (int32_t)go) >> 15), -32767, 32767);
+        adagrad_apply(&m->b3[o], &m->a_b3[o], go);
         int16_t *row = m->w3 + o * m->hidden;
+        uint32_t *arow = m->a_w3 + o * m->hidden;
         for (int i = 0; i < m->hidden; i++) {
             gh2[i] += (int32_t)go * (int32_t)row[i];
             int32_t gradw = ((int32_t)go * (int32_t)h2[i]) >> 15;
-            row[i] = (int16_t)clamp_i32((int32_t)row[i] - ((lr * gradw) >> 15), -32767, 32767);
+            adagrad_apply(&row[i], &arow[i], gradw);
         }
     }
-    /* residual: gh1 = gh2 + grad through h1 path; h2 = h1 + tanh(z2) */
+    /* residual: gh1 = gh2 + grad through h1 path */
     int32_t gh1[512];
-    for (int i = 0; i < m->hidden; i++) gh1[i] = gh2[i]; /* residual direto */
-    /* through tanh(z2): derivative 1 - h2'^2; mas h2 armazenado como h1+tanh(z2), aproximamos via h1 */
+    for (int i = 0; i < m->hidden; i++) gh1[i] = gh2[i];
     for (int i = 0; i < m->hidden; i++) {
         int32_t t2 = (int32_t)h2[i] - (int32_t)h1[i];
         int32_t dt = 32768 - ((t2 * t2) >> 15);
@@ -361,12 +400,13 @@ static void train_step(Model *m, const uint8_t *ctx_buf, int target, const int32
     }
     for (int j = 0; j < m->hidden; j++) {
         int16_t gj = (int16_t)clamp_i32(gh2[j], -32767, 32767);
-        m->b2[j] = (int16_t)clamp_i32((int32_t)m->b2[j] - ((lr * (int32_t)gj) >> 15), -32767, 32767);
+        adagrad_apply(&m->b2[j], &m->a_b2[j], gj);
         int16_t *row = m->w2 + j * m->hidden;
+        uint32_t *arow = m->a_w2 + j * m->hidden;
         for (int i = 0; i < m->hidden; i++) {
             gh1[i] += (int32_t)gj * (int32_t)row[i];
             int32_t gradw = ((int32_t)gj * (int32_t)h1[i]) >> 15;
-            row[i] = (int16_t)clamp_i32((int32_t)row[i] - ((lr * gradw) >> 15), -32767, 32767);
+            adagrad_apply(&row[i], &arow[i], gradw);
         }
     }
     for (int i = 0; i < m->hidden; i++) {
@@ -378,23 +418,25 @@ static void train_step(Model *m, const uint8_t *ctx_buf, int target, const int32
     for (int j = 0; j < m->hidden; j++) {
         int16_t gj = (int16_t)clamp_i32(gh1[j], -32767, 32767);
         if (gj == 0) continue;
-        m->b1[j] = (int16_t)clamp_i32((int32_t)m->b1[j] - ((lr * (int32_t)gj) >> 15), -32767, 32767);
+        adagrad_apply(&m->b1[j], &m->a_b1[j], gj);
         int16_t *row = m->w1 + j * in_dim;
+        uint32_t *arow = m->a_w1 + j * in_dim;
         for (int i = 0; i < in_dim; i++) {
             int32_t gradw = ((int32_t)gj * (int32_t)x0[i]) >> 15;
-            row[i] = (int16_t)clamp_i32((int32_t)row[i] - ((lr * gradw) >> 15), -32767, 32767);
+            adagrad_apply(&row[i], &arow[i], gradw);
         }
     }
     /* emb update (por contexto) */
     for (int c = 0; c < m->ctx; c++) {
         int16_t *e = m->emb + (int)ctx_buf[c] * EMB_DIM;
+        uint32_t *ae = m->a_emb + (int)ctx_buf[c] * EMB_DIM;
         for (int d = 0; d < EMB_DIM; d++) {
             int32_t ge = 0;
             int idx = c * EMB_DIM + d;
             for (int j = 0; j < m->hidden; j++) ge += gh1[j] * (int32_t)m->w1[j * in_dim + idx];
             ge >>= 15;
             ge = clamp_i32(ge, -32767, 32767);
-            e[d] = (int16_t)clamp_i32((int32_t)e[d] - ((lr * ge) >> 15), -32767, 32767);
+            adagrad_apply(&e[d], &ae[d], ge);
         }
     }
 }
