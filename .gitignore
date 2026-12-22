@@ -27,3 +27,4 @@ desktop/src-tauri/resources/*.dll
 desktop/src-tauri/resources/*.so
 desktop/src-tauri/resources/*.dylib
 desktop/src-tauri/resources/*.exe
+/*.obj
