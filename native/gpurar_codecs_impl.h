@@ -83,6 +83,8 @@ inline void codec_put_le32(uint8_t* p, uint32_t v) {
 
 // Formatos legados e conteineres standalone da Onda 4 (LZH, .Z, gzip etc.).
 #include "gpurar_codecs_onda4_impl.h"
+// Neural experimental (sem perda)
+#include "gpurar_codecs_neural_impl.h"
 
 // ---------------------------------------------------------------------------
 // Mini-header do payload (16 bytes) - layout em gpurar_codec_api.h
@@ -1028,6 +1030,7 @@ const CodecDef kCodecs[] = {
     {28, "lzh", "LZH/LHA (lhasa ISC: lh0..lh7/lhx/lk7/lz5/lzs/pm1/pm2; encoder LH5/LH0) - Onda 4", "formato livre (lhasa ISC)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {29, "huffman", "Huffman canonico estatico por bytes - Onda 0", "proprio (algoritmo livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
     {30, "deflate", "Deflate RFC 1951 (dinamico/fixo/stored, inflate proprio) - Onda 0", "proprio (RFC livre)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},
+    {31, "neural1c", "NEUR1C neural adaptativo + range coder (ponto fixo, experimental) - Fase 7", "proprio (experimental)", 'A', 1, 0, 0, 29, CODEC_FILTROS_TODOS},
 };
 #undef CODEC_FILTROS_TODOS
 
@@ -1109,6 +1112,8 @@ std::vector<uint8_t> codec_encode_body(int id, const uint8_t* in, size_t n, int 
             size_t cs = n ? n : (size_t)1;
             return deflate_compress_cpp(in, n, cs, 0, 3, 3, 1, nullptr, nullptr);
         }
+        case GPURAR_CODEC_NEURAL1C:
+            return codec_neural1c_enc(in, n, nivel);
         default:
             throw std::runtime_error("codec nao implementado");
     }
@@ -1173,6 +1178,8 @@ std::vector<uint8_t> codec_decode_body(int id, const uint8_t* p, size_t len, uin
                 throw std::runtime_error("Deflate tamanho nao confere");
             return r;
         }
+        case GPURAR_CODEC_NEURAL1C:
+            return codec_neural1c_dec(p, len, expected);
         default:
             throw std::runtime_error("codec nao implementado");
     }

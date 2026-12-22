@@ -88,7 +88,7 @@ enum gpurar_codec_id {
     GPURAR_CODEC_LZH = 28,
     GPURAR_CODEC_HUFFMAN = 29,
     GPURAR_CODEC_DEFLATE = 30,
-    GPURAR_CODEC_RESERVADO = 31
+    GPURAR_CODEC_NEURAL1C = 31
 };
 
 /* Filtros de pre-processamento reversiveis (campo `filtro` do mini-header).
