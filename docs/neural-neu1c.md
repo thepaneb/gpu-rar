@@ -1,0 +1,86 @@
+# NEUR1 / NEU1C (experimento neural sem perda)
+
+Status: **experimento de pesquisa** (2026-12-21). Não é codec do `.gpurar` e não tem estabilidade garantida entre versões experimentais.
+
+## Objetivo
+
+Validar compressão **sem perda** com preditor neural adaptativo + codificação entrópica:
+
+1. O modelo estima `P(byte | contexto)` para cada posição.
+2. Um codificador aritmético/range coder codifica o byte real usando essas probabilidades.
+3. A descompressão executa o mesmo modelo, na mesma ordem, com o mesmo estado inicial, e recupera os bytes exatos.
+
+## Formatos
+
+### NEUR1 (Python/torch, `gpurar/neural.py`, VER4)
+
+Formato:
+
+```text
+magic(5) = "NEUR1"
+ver(u8)  = 4
+mode(u8) = 0 static | 1 adaptive
+flags(u8)= bit0 mix (ordem-0/1/2) ligado
+ctx(u8)
+hidden(u8)
+seed(u32le)
+nbytes(u64le)
+payload = range-coded bitstream (MSB-first, padded)
+```
+
+Modelo (VER4):
+- MLP 2 camadas com residual + LayerNorm, embeddings 24, hidden padrão 64, contexto padrão 16.
+- Treino online por byte no modo `adaptive` (Adam manual no código atual).
+- Opcional `mix`: mistura adaptativa por log-loss de pesos entre neural + ordem-0 + ordem-1 + ordem-2 hash.
+
+### NEU1C (C, `native/neural1.c`, VER1)
+
+Formato:
+
+```text
+magic(6) = "NEU1C\0"
+ver(u8)  = 1
+mode(u8) = 0 static | 1 adaptive
+ctx(u8)
+hidden(u8)
+seed(u32le)
+nbytes(u64le)
+payload = range-coded bitstream (MSB-first, padded)
+```
+
+Modelo (VER1):
+- MLP 2 camadas em ponto fixo Q15/int16 (emb 16, hidden padrão 64, ctx padrão 16).
+- Treino online Adagrad em ponto fixo no modo `adaptive`.
+- Mistura ordem-0 simples nas frequências.
+- Range coder inteiro 32-bit.
+
+## Determinismo
+
+- O bitstream é determinístico para o **mesmo binário/implementação, mesmos parâmetros e mesmos bytes**.
+- NEUR1 depende do ambiente Python/torch para numerics do treino; não é garantia cross-platform.
+- NEU1C foi criado para caminho de determinismo cross-platform (ponto fixo/integer), mas ainda é experimental e não tem vetor de paridade formal publicado.
+
+## Interop atual
+
+- Python consegue chamar o binário C: `compress_neural_c` / `decompress_neural_c` / `is_neural_c_blob`.
+- Não há paridade de bitstream entre NEUR1 e NEU1C (formatos/modelos diferentes).
+
+## Benchmark rápido (2 KB, CPU)
+
+| caso | Python NEUR1 | C NEU1C | zlib -9 |
+|---|---:|---:|---:|
+| texto repetitivo | 132 B (15,00x) 1,59s/1,57s | 967 B (2,05x) 0,40s/0,36s | 60 B (33,00x) |
+| log repetitivo | 231 B (8,87x) | 1675 B (1,22x) | 78 B (26,26x) |
+| código repetitivo | 360 B (3,90x) | 1130 B (1,24x) | 112 B (12,54x) |
+| JSON repetitivo | 132 B (12,95x) | 982 B (1,74x) | 61 B (28,03x) |
+| aleatório 256 B | 304 B (0,84x) | 346 B (0,74x) | 267 B (0,96x) |
+
+Leitura: NEUR1 demonstra potencial de ratio em dados previsíveis; C é muito mais rápido, mas o modelo fixo ainda precisa de qualidade/paridade. zlib segue muito superior no custo total.
+
+## Próximos passos (roadmap)
+
+1. Núcleo C/Rust com matemática de ponto fixo totalmente especificada e testes de paridade.
+2. Mixer aprendido (estilo context mixing) + especialistas ordem-n/hash/match.
+3. Quantização controlada e execução rápida (C/Rust; GPU só quando justificar).
+4. Integração opcional como codec experimental no `.gpurar` (sem afetar codecs padrão).
+5. Pré-treino pequeno + adaptação online (deltas compactos).
