@@ -854,7 +854,7 @@ def main() -> int:
 
     print("[registro de codecs / API C]")
     total = lib.gpurar_core_codec_total()
-    checa(total >= 31, f"catalogo com {total} codecs (IDs 0..30)")
+    checa(total >= 32, f"catalogo com {total} codecs (IDs 0..31)")
     implementados = []
     nomes = {}
     for idx in range(total):
@@ -864,7 +864,7 @@ def main() -> int:
         nomes[inf.id] = campo(inf.nome)
         if inf.implementado:
             implementados.append(inf.id)
-    checa(implementados == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30],
+    checa(implementados == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31],
           f"implementados nesta build: {implementados}")
     checa(lib.gpurar_core_codec_id_por_nome(b"rle") == 12, "id_por_nome('rle') == 12")
     checa(lib.gpurar_core_codec_id_por_nome(b"alg2") == 2, "id_por_nome('alg2') == 2")
@@ -924,7 +924,7 @@ def main() -> int:
     }
 
     print("[codecs da Onda 0: API C x referencias Python x filtros]")
-    for cid in (12, 13, 14, 15, 16, 29, 30):
+    for cid in (12, 13, 14, 15, 16, 29, 30, 31):
         nome = nomes[cid]
         for rotulo, data in amostras:
             payload = comp_codec(cid, data)
@@ -933,7 +933,10 @@ def main() -> int:
                 checa(hdr[0] == 1 and hdr[1] == cid and hdr[2] == 0 and hdr[3] == 0 and
                       hdr[4:8] == (0, 0, 0, 0) and hdr[8] == len(data),
                       f"{nome}/{rotulo}: mini-header valido")
-            if cid == 30:
+            if cid == 31:
+                # sem referencia Python (formato NEU1C, binário C determinístico)
+                ok_ref = ok_py = True
+            elif cid == 30:
                 corpo = payload[16:]
                 try:
                     dec_ref = zlib.decompress(corpo, -15)
@@ -957,8 +960,9 @@ def main() -> int:
                 except Exception as e:  # noqa: BLE001
                     ok_py = False
                     print(f"    ref_enc/core_dec {nome}/{rotulo}: {e!r}")
-            checa(ok_ref, f"{nome}/{rotulo}: decoder Python le saida do core ({len(payload)} B)")
-            checa(ok_py, f"{nome}/{rotulo}: core le saida do encoder Python")
+            if cid != 31:
+                checa(ok_ref, f"{nome}/{rotulo}: decoder Python le saida do core ({len(payload)} B)")
+                checa(ok_py, f"{nome}/{rotulo}: core le saida do encoder Python")
             checa(decomp_codec(cid, payload, len(data)) == data,
                   f"{nome}/{rotulo}: roundtrip API C")
             if data:
@@ -991,13 +995,16 @@ def main() -> int:
             payload = comp_codec(cid, data, 0, filtro)
             hdr = struct.unpack("<8BQ", payload[:16])
             checa(hdr[3] == filtro, f"{nome}/{fname}: mini-header registra filtro")
-            if cid == 30:
+            if cid == 31:
+                ok_meio = True  # sem referencia Python
+            elif cid == 30:
                 ok_meio = zlib.decompress(payload[16:], -15) == expect
             elif cid == 29:
                 ok_meio = huff_dec(payload[16:], len(data)) == expect
             else:
                 ok_meio = ref_dec[cid](payload[16:], len(data)) == expect
-            checa(ok_meio, f"{nome}/{fname}: corpo = filtro(dados)")
+            if cid != 31:
+                checa(ok_meio, f"{nome}/{fname}: corpo = filtro(dados)")
             checa(decomp_codec(cid, payload, len(data)) == data,
                   f"{nome}/{fname}: roundtrip API C")
             if cid in ref_enc:
@@ -1008,7 +1015,7 @@ def main() -> int:
     # amostras maiores (roundtrip API C apenas)
     print("[amostras maiores]")
     grande = (b"gpu-rar " * 12000) + bytes(range(256)) * 40 + rng.randbytes(12000)
-    for cid in (12, 13, 14, 15, 16, 29, 30):
+    for cid in (12, 13, 14, 15, 16, 29, 30, 31):
         payload = comp_codec(cid, grande)
         checa(decomp_codec(cid, payload, len(grande)) == grande,
               f"{nomes[cid]}: roundtrip {len(grande)} B -> {len(payload)} B ({len(grande)/len(payload):.2f}x)")
