@@ -38,30 +38,53 @@ def _core_lib():
     try:
         lib = ctypes.CDLL(str(dll))
         lib.gpurar_core_ultimo_erro.restype = ctypes.c_char_p
+        lib.gpurar_core_free.restype = None
+        lib.gpurar_core_free.argtypes = [ctypes.c_void_p]
         lib.gpurar_core_7z_extrair.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64]
         lib.gpurar_core_7z_extrair.restype = ctypes.c_int
+        # listar (opcional em builds antigos)
+        try:
+            lib.gpurar_core_7z_listar.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64)]
+            lib.gpurar_core_7z_listar.restype = ctypes.c_int
+        except Exception:
+            pass
         return lib
     except Exception:
         return None
 
 
-def listar_7z(arquivo: str | os.PathLike) -> list[Entrada7z]:
-    exe = _exe_un7z()
-    r = subprocess.run([str(exe), "list", str(arquivo)], capture_output=True, text=True)
-    if r.returncode != 0:
-        msg = (r.stderr or r.stdout or "").strip()
-        raise RuntimeError(f"falha ao listar 7z: {msg}")
+def _parse_lista(txt: str) -> list[Entrada7z]:
     out: list[Entrada7z] = []
-    for ln in r.stdout.splitlines():
+    for ln in txt.splitlines():
         if not ln.strip():
             continue
-        # formato: D|F \t tamanho \t nome
         parts = ln.split("\t", 2)
         if len(parts) != 3:
             continue
         tipo, tam, nome = parts
         out.append(Entrada7z(nome=nome, tamanho=int(tam), eh_dir=(tipo.strip() == "D")))
     return out
+
+
+def listar_7z(arquivo: str | os.PathLike) -> list[Entrada7z]:
+    lib = _core_lib()
+    if lib is not None and hasattr(lib, "gpurar_core_7z_listar"):
+        p = ctypes.c_void_p(); n = ctypes.c_uint64(0)
+        rc = lib.gpurar_core_7z_listar(str(arquivo).encode("utf-8"), ctypes.byref(p), ctypes.byref(n))
+        if rc == 0:
+            txt = ctypes.string_at(p, n.value).decode("utf-8", "replace")
+            lib.gpurar_core_free(p)
+            return _parse_lista(txt)
+        err = lib.gpurar_core_ultimo_erro()
+        msg = err.decode("utf-8", "replace") if err else "erro desconhecido"
+        raise RuntimeError(f"falha ao listar 7z (core): {msg}")
+
+    exe = _exe_un7z()
+    r = subprocess.run([str(exe), "list", str(arquivo)], capture_output=True, text=True)
+    if r.returncode != 0:
+        msg = (r.stderr or r.stdout or "").strip()
+        raise RuntimeError(f"falha ao listar 7z: {msg}")
+    return _parse_lista(r.stdout)
 
 
 def extrair_7z(arquivo: str | os.PathLike, saida: str | os.PathLike, *, limite_mib: int = 2048) -> list[str]:

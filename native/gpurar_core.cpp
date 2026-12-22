@@ -2364,6 +2364,56 @@ GPURAR_EXPORT int GPURAR_API(7z_extrair)(const char* arquivo, const char* saida_
     }
 }
 
+GPURAR_EXPORT int GPURAR_API(7z_listar)(const char* arquivo, uint8_t** out, uint64_t* out_len) {
+    if (out) *out = nullptr;
+    if (out_len) *out_len = 0;
+    try {
+        if (!arquivo || !*arquivo) throw std::runtime_error("arquivo vazio");
+        CFileInStream archiveStream;
+        CLookToRead2 lookStream;
+        CSzArEx db;
+        ISzAllocPtr alloc = &g_Alloc7z;
+        if (InFile_Open(&archiveStream.file, arquivo)) throw std::runtime_error("nao abriu arquivo 7z");
+        FileInStream_CreateVTable(&archiveStream);
+        LookToRead2_CreateVTable(&lookStream, False);
+        lookStream.buf = (Byte *)ISzAlloc_Alloc(alloc, (1 << 18));
+        if (!lookStream.buf) { File_Close(&archiveStream.file); throw std::runtime_error("OOM"); }
+        lookStream.bufSize = (1 << 18);
+        lookStream.realStream = &archiveStream.vt;
+        LookToRead2_INIT(&lookStream);
+        CrcGenerateTable();
+        SzArEx_Init(&db);
+        SRes res = SzArEx_Open(&db, &lookStream.vt, alloc, alloc);
+        if (res != SZ_OK) {
+            SzArEx_Free(&db, alloc); ISzAlloc_Free(alloc, lookStream.buf); File_Close(&archiveStream.file);
+            throw std::runtime_error("nao abriu 7z (invalido/criptografado/nao suportado)");
+        }
+        std::string txt;
+        for (UInt32 i = 0; i < db.NumFiles; i++) {
+            std::string name = _7z_name_utf8(&db, i);
+            bool isDir = SzArEx_IsDir(&db, i) != 0;
+            UInt64 fsize = SzArEx_GetFileSize(&db, i);
+            txt += (isDir ? "D\t" : "F\t");
+            txt += std::to_string((unsigned long long)fsize);
+            txt += "\t";
+            txt += name;
+            txt += "\n";
+        }
+        SzArEx_Free(&db, alloc);
+        ISzAlloc_Free(alloc, lookStream.buf);
+        File_Close(&archiveStream.file);
+        std::vector<uint8_t> buf(txt.begin(), txt.end());
+        if (!copiar_saida(buf, out, out_len)) throw std::runtime_error("falha de memoria");
+        return 0;
+    } catch (const std::exception& e) {
+        g_erro = e.what();
+        return 1;
+    } catch (...) {
+        g_erro = "erro desconhecido";
+        return 1;
+    }
+}
+
 GPURAR_EXPORT void GPURAR_API(free)(void* p) { std::free(p); }
 GPURAR_EXPORT const char* GPURAR_API(ultimo_erro)() { return g_erro.c_str(); }
 GPURAR_EXPORT const char* GPURAR_API(versao)() { return "0.2.0"; }
