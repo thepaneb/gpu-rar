@@ -37,6 +37,8 @@ _OPERACOES = [
     ("codec_decompress", "Descomprimir (codec)"),
     ("container_compress", "Comprimir (contêiner)"),
     ("container_decompress", "Descomprimir (contêiner)"),
+    ("neural_compress", "Comprimir (neural, exp.)"),
+    ("neural_decompress", "Descomprimir (neural)"),
 ]
 _ROTULO = dict(_OPERACOES)
 _BASE_OP = {
@@ -44,6 +46,8 @@ _BASE_OP = {
     "codec_decompress": ("codec", "decompress"),
     "container_compress": ("container", "compress"),
     "container_decompress": ("container", "decompress"),
+    "neural_compress": ("neural", "compress"),
+    "neural_decompress": ("neural", "decompress"),
 }
 _EXT_CONTAINER = {
     "gzip": "gz", "bzip2": "bz2", "xz": "xz", "lzma": "lzma", "zstd": "zst",
@@ -82,6 +86,13 @@ def _saida_sugerida(comando: str, entrada: str, formato: str = "auto",
         return str(p.with_name(p.stem or (p.name + "_extraido")))
     if comando == "un7z":
         return str(p.with_name(p.stem or (p.name + "_extraido")))
+    if operacao == "neural_compress":
+        return str(p.with_name(p.name + ".neur1"))
+    if operacao == "neural_decompress":
+        n = p.name
+        if n.lower().endswith('.neur1'):
+            return str(p.with_name(n[:-6] or (n + '.out')))
+        return str(p.with_name(n + '.out'))
     if comando == "tar":
         fmt = str(formato or "auto").lower()
         ext = ".tar" if fmt in ("auto", "", "tar") else ".tar." + _EXT_CONTAINER.get(fmt, "bin")
@@ -325,6 +336,8 @@ class App:
             ft = [("CAB", "*.cab"), ("Todos", "*.*")]
         elif comando == "un7z":
             ft = [("7z", "*.7z"), ("Todos", "*.*")]
+        elif operacao == "neural_decompress":
+            ft = [("NEUR1", "*.neur1"), ("Todos", "*.*")]
         elif comando == "untar":
             ft = [("TAR", "*.tar *.tar.gz *.tgz *.tar.bz2 *.tar.xz *.tar.zst *.tar.br *.tar.lz4 *.tar.lzfse *.tar.lzma"),
                   ("Todos", "*.*")]
@@ -510,6 +523,8 @@ class App:
             p["device"] = dev
         if c in ("decompress", "unzip", "uncab", "un7z", "untar", "inflate"):
             p["limite_mib"] = opcoes["limite_mib"]
+        if c == "neural":
+            p["limite_mib"] = opcoes["limite_mib"]
         if c == "tar":
             p["nivel"] = opcoes["nivel"]
             p["formato"] = fmt
@@ -628,6 +643,10 @@ class App:
             return (f"{res.get('entrada')} -> {res.get('saida')}/: {res.get('n_arquivos')} arquivo(s), "
                     f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "
                     f"({res.get('tempo_ms', 0):.0f} ms, 7z fase 1)")
+        if comando == "neural":
+            return (f"{res.get('entrada')} -> {res.get('saida')}: neural {res.get('modo','')}, "
+                    f"{res.get('entrada_bytes')} -> {res.get('saida_bytes')} bytes "
+                    f"({res.get('razao', 0):.2f}x, {res.get('mib_s', 0):.1f} MiB/s, {res.get('tempo_ms', 0):.0f} ms, exp.)")
         if comando == "codec":
             return (f"{res.get('entrada')} -> {res.get('saida')}: codec {res.get('codec')} "
                     f"({res.get('formato')}, nível {res.get('nivel', 0)}, filtro {res.get('filtro', 'none')}), "

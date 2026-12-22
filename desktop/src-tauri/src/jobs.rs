@@ -371,6 +371,21 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
             push_saida(&mut a, "-o");
             a.extend(["--limite-mib".into(), limite.to_string()]);
         }
+        "neural_compress" => {
+            if job.entradas.len() != 1 {
+                return Err("neural aceita apenas um arquivo".into());
+            }
+            a.extend(["neural".into(), "compress".into(), job.entradas[0].clone()]);
+            push_saida(&mut a, "-o");
+        }
+        "neural_decompress" => {
+            if job.entradas.len() != 1 {
+                return Err("neural aceita apenas um arquivo".into());
+            }
+            a.extend(["neural".into(), "decompress".into(), job.entradas[0].clone()]);
+            push_saida(&mut a, "-o");
+            a.extend(["--limite-mib".into(), limite.to_string()]);
+        }
         outra => return Err(format!("operação desconhecida: {outra}")),
     }
     // o backend lê os eventos JSON de progresso no stderr e repassa por evento

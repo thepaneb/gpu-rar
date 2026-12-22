@@ -21,6 +21,8 @@
     untar: "Extrair TAR",
     uncab: "Extrair CAB",
     un7z: "Extrair 7z",
+    neural_compress: "Comprimir (neural, exp.)",
+    neural_decompress: "Descomprimir (neural)",
     codec_compress: "Comprimir codec",
     codec_decompress: "Descomprimir codec",
     container_compress: "Comprimir contêiner",
@@ -146,6 +148,8 @@
       case "untar": return juntar(dir, semSufixoTar(base));
       case "uncab": return juntar(dir, semExt(base));
       case "un7z": return juntar(dir, semExt(base));
+      case "neural_compress": return `${arq}.neur1`;
+      case "neural_decompress": return lower.endsWith(".neur1") ? juntar(dir, semExt(base)) : `${arq}.out`;
       case "codec_compress": return `${arq}${cfg && cfg.frame ? ".frame" : ".codec"}`;
       case "codec_decompress": {
         const e = extDe(base);
@@ -165,6 +169,7 @@
     if (lower === ".gpurar" || lower.endsWith(".gpurar")) return "gpurar_decompress";
     if (lower.endsWith(".cab")) return "uncab";
     if (lower.endsWith(".7z")) return "un7z";
+    if (lower.endsWith(".neur1")) return "neural_decompress";
     if (TAR_SUFIXOS.slice(0, -1).some((s) => lower.endsWith(s)) || lower.endsWith(".tar")) return "untar";
     if (base.endsWith(".Z")) return "container_decompress";
     const e = extDe(base);
