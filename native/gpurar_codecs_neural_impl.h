@@ -49,6 +49,7 @@ typedef struct {
     uint32_t code;
     uint8_t bitbuf;
     int bitcount;
+    int overread;
 } RangeDec;
 
 typedef struct {
@@ -199,7 +200,8 @@ static void enc_finish(RangeEnc *e, uint8_t **payload, size_t *payload_len) {
 
 static int dec_read_bit(RangeDec *d) {
     if (d->bitcount == 0) {
-        d->bitbuf = (d->pos < d->len) ? d->data[d->pos++] : 0;
+        if (d->pos < d->len) d->bitbuf = d->data[d->pos++];
+        else { d->bitbuf = 0; d->overread++; }
         d->bitcount = 8;
     }
     d->bitcount--;
@@ -209,8 +211,9 @@ static int dec_read_bit(RangeDec *d) {
 static void dec_init(RangeDec *d, const uint8_t *data, size_t len) {
     d->data = data; d->len = len; d->pos = 0;
     d->low = 0; d->high = 0xFFFFFFFFu; d->code = 0;
-    d->bitbuf = 0; d->bitcount = 0;
+    d->bitbuf = 0; d->bitcount = 0; d->overread = 0;
     for (int i = 0; i < 32; i++) d->code = ((d->code << 1) | (uint32_t)dec_read_bit(d)) & 0xFFFFFFFFu;
+    d->overread = 0; /* padding inicial permitido */
 }
 
 static int dec_symbol(RangeDec *d, const uint32_t *freq) {
@@ -530,6 +533,7 @@ static int decompress_buf(const uint8_t *in, size_t in_len, uint8_t **out, size_
         ctx_buf[ctx - 1] = (uint8_t)sym;
     }
     free(ctx_buf); model_free(&m);
+    if (dec.overread > 4) return -4;
     return 0;
 }
 
