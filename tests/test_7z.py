@@ -81,6 +81,32 @@ def main() -> int:
         except Exception as e:
             checa(True, f"rejeita 7z criptografado ({str(e)[:60]})")
 
+        # Core DLL direto (quando disponível)
+        dll = RAIZ / "native" / ("gpurar_core.dll" if os.name == "nt" else "libgpurar_core.so")
+        if dll.exists():
+            import ctypes
+            lib = ctypes.CDLL(str(dll))
+            lib.gpurar_core_ultimo_erro.restype = ctypes.c_char_p
+            lib.gpurar_core_free.restype = None
+            lib.gpurar_core_free.argtypes = [ctypes.c_void_p]
+            lib.gpurar_core_7z_listar.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(ctypes.c_uint64)]
+            lib.gpurar_core_7z_listar.restype = ctypes.c_int
+            lib.gpurar_core_7z_extrair.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint64]
+            lib.gpurar_core_7z_extrair.restype = ctypes.c_int
+            pp = ctypes.c_void_p(); nn = ctypes.c_uint64(0)
+            rc = lib.gpurar_core_7z_listar(str(arq).encode("utf-8"), ctypes.byref(pp), ctypes.byref(nn))
+            checa(rc == 0, "core 7z_listar rc=0")
+            txt = ctypes.string_at(pp, nn.value).decode("utf-8", "replace")
+            lib.gpurar_core_free(pp)
+            checa("hello.txt" in txt and "sub/nome.txt" in txt, "core 7z_listar conteudo")
+            outc = td / "out_core"
+            outc.mkdir()
+            rc = lib.gpurar_core_7z_extrair(str(arq).encode("utf-8"), str(outc).encode("utf-8"), 2048)
+            checa(rc == 0, "core 7z_extrair rc=0")
+            checa((outc / "hello.txt").exists(), "core 7z_extrair extraiu")
+        else:
+            print("  PULADO core 7z direto (DLL ausente)")
+
         # CLI
         out3 = td / "out3"
         env = os.environ.copy()
