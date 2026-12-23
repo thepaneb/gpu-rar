@@ -2862,3 +2862,52 @@ Data: **2026-12-21**.
   CLI Python/Rust JSON). 18 suítes anteriores + `test_cab.py` verdes.
 - **Limitações**: sem Quantum/LZX (Faixa B/C), sem multi-volume, sem escrita
   de CAB, sem verificação de checksum CFDATA.
+
+## Fase 6 - 7z (leitor faseado) e neural VER6
+
+Data: **2026-12-23**.
+
+### 7z
+
+- **Implementado**: `native/un7z.c` sobre o LZMA SDK 24.09 (public domain,
+  vendorizado em `native/third_party/lzma`), com export no core
+  (`gpurar_core_7z_listar`/`gpurar_core_7z_extrair`), wrapper
+  `gpurar/sevenzip.py` (prefere o core, fallback para `un7z.exe`),
+  `ops.op_un7z`, CLI Python `un7z`, CLI Rust `un7z`, GUI Tk e desktop.
+- **Codecs validados por fixture real**: Copy, LZMA, LZMA2, BCJ, BCJ2,
+  Delta e PPMd7 (`Z7_PPMD_SUPPORT`). Solido (bloco unico com 3 arquivos)
+  tambem validado.
+- **Seguranca**: rejeita caminhos inseguros (`..`, absoluto, drive),
+  aplica `--limite-mib`, e rejeita 7z criptografado/codec desconhecido com
+  erro claro.
+- **Testes**: `tests/test_7z.py` (listagem, extracao, limite, criptografado,
+  core DLL direto, CLI Python/Rust e fixtures PPMd/solido/BCJ/BCJ2/Delta).
+- **Limitacoes**: sem AES/criptografia, sem multi-volume, sem escrita de 7z.
+
+### Neural (NEUR1, VER6)
+
+Configuracao default (`ctx=16`, `hidden=64`, `lr=0.01`, schedule 1.0->0.7,
+seed 42), 2 KB / 1 KB:
+
+| caso | mix=False | mix=True (default) |
+|---|---:|---:|
+| texto repetitivo | 14,89x | **17,07x** |
+| log repetitivo | 9,06x | **11,13x** |
+| codigo | 4,09x | **5,11x** |
+| JSON | 12,86x | **15,00x** |
+| binario 1 KB | 1,10x | **1,89x** |
+
+zlib -9 segue muito melhor em custo total (ex.: ~33x no texto, instantaneo).
+
+**Variantes** (`--variante`, mix=True; medido em 2 KB / 1 KB):
+
+| variante | ctx/hidden | melhor caso |
+|---|---|---|
+| equilibrado (default) | 16/64 | geral |
+| texto | 64/128 | texto 18,00x |
+| log | 32/64 | log 12,49x, JSON 15,00x |
+| rapido | 8/32 | binario 1,94x, log 12,34x |
+
+Nenhuma variante domina todas as categorias: `texto` cai para 6,21x em log,
+por exemplo. Experimentos que nao ganharam (revertidos): lr 0,02/0,005,
+schedule 1.0->0.5, 2 passos/byte, betas Adam 0,999 e especialista ordem-4.
