@@ -107,6 +107,18 @@ def main() -> int:
         else:
             print("  PULADO core 7z direto (DLL ausente)")
 
+        # CLI Rust (se disponível)
+        native = RAIZ / "native" / ("gpurar-native.exe" if os.name == "nt" else "gpurar-native")
+        if native.exists():
+            out_r = td / "out_rust"
+            p2 = subprocess.run([str(native), "un7z", str(arq), "-o", str(out_r), "--json"],
+                                capture_output=True, text=True)
+            checa(p2.returncode == 0 and '"ok":true' in p2.stdout.replace(" ", "").lower()
+                  and (out_r / "hello.txt").exists(),
+                  f"CLI Rust un7z --json (rc={p2.returncode} err={p2.stderr.strip()[:120]})")
+        else:
+            print("  PULADO CLI Rust un7z (binário ausente)")
+
         # CLI
         out3 = td / "out3"
         env = os.environ.copy()

@@ -36,7 +36,9 @@ class build_py(_build_py):
         destino = Path(self.build_lib) / "gpurar" / "native"
         destino.mkdir(parents=True, exist_ok=True)
         # bibliotecas nativas (core C++, CUDA alg2, Deflate/LZ77 etc.) + CLI Rust
-        for padrao in ("*.dll", "*.so", "*.dylib", "gpurar-native", "gpurar-native.exe"):
+        # + ferramentas opcionais (neural C, extrator 7z)
+        for padrao in ("*.dll", "*.so", "*.dylib", "gpurar-native", "gpurar-native.exe",
+                       "neural1c", "neural1c.exe", "un7z", "un7z.exe"):
             for arq in sorted(origem.glob(padrao)):
                 if arq.is_file():
                     self.copy_file(str(arq), str(destino / arq.name))

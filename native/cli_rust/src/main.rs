@@ -131,6 +131,7 @@ type FnDefDecompLimitProg = unsafe extern "C" fn(
 type FnInflateBatch = unsafe extern "C" fn(
     *const u8, *const u32, *const u32, *mut u8, *const u32, *const u32, *mut i32, i32,
 ) -> i32;
+type Fn7zExtrair = unsafe extern "C" fn(*const c_char, *const c_char, u64) -> i32;
 type FnCrc = unsafe extern "C" fn(*const u8, u64) -> u32;
 type FnFree = unsafe extern "C" fn(*mut u8);
 type FnErro = unsafe extern "C" fn() -> *const c_char;
@@ -158,6 +159,7 @@ struct Core {
     free: FnFree,
     erro: FnErro,
     ver: FnVer,
+    sete_z: Option<Fn7zExtrair>,
 }
 
 fn exe_dir() -> PathBuf {
@@ -210,6 +212,18 @@ unsafe fn resolve(modulo: *mut c_void, nome: &str, dll: &str) -> Result<*mut c_v
     } else {
         Ok(p)
     }
+}
+
+/// Como `resolve`, mas retorna None quando o símbolo não existe (compat com DLLs antigas).
+unsafe fn resolve_opcional(modulo: *mut c_void, nome: &str) -> Option<*mut c_void> {
+    let c = CString::new(nome).ok()?;
+    #[cfg(windows)]
+    let p = GetProcAddress(modulo, c.as_ptr());
+    #[cfg(unix)]
+    let p = dlsym(modulo, c.as_ptr());
+    #[cfg(not(any(windows, unix)))]
+    let p = std::ptr::null_mut();
+    if p.is_null() { None } else { Some(p) }
 }
 
 type FnDisponivel = unsafe extern "C" fn() -> i32;
@@ -414,11 +428,13 @@ impl Core {
             let free: FnFree = std::mem::transmute(resolve(modulo, "gpurar_core_free", dll)?);
             let erro: FnErro = std::mem::transmute(resolve(modulo, "gpurar_core_ultimo_erro", dll)?);
             let ver: FnVer = std::mem::transmute(resolve(modulo, "gpurar_core_versao", dll)?);
+            let sete_z: Option<Fn7zExtrair> = resolve_opcional(modulo, "gpurar_core_7z_extrair")
+                .map(|p| std::mem::transmute(p));
             Ok(Core { comp_ex, decomp, def_comp, def_decomp, codec_total,
                       codec_info_indice, codec_info_id, codec_id_por_nome,
                       codec_comp, codec_decomp, frame_comp, frame_decomp,
                       cont_detectar, cont_id_por_nome, cont_nome, cont_comp, cont_decomp,
-                      crc, free, erro, ver })
+                      crc, free, erro, ver, sete_z })
         }
     }
 
@@ -654,6 +670,7 @@ Uso:
   gpurar-native zip <arquivos...> [-o saida.zip] [--metodo auto|deflate|stored] [--chunk-mib N] [--parsing guloso|otimo] [--podar N] [--iteracoes N] [--workers N] [--motor auto|cpu|cuda] [--json]
   gpurar-native unzip <arquivo.zip> [-o pasta] [--motor auto|cpu|cuda] [--limite-mib N] [--json]
   gpurar-native uncab <arquivo.cab> [-o pasta] [--limite-mib N] [--json]
+  gpurar-native un7z <arquivo.7z> [-o pasta] [--limite-mib N] [--json]
   gpurar-native container <compress|decompress> <entrada> [-o saida] [--formato auto|gzip|bz2|xz|lzma|zst|br|lz4|lzfse|z|zpaq|lzh] [--nivel N] [--limite-mib N] [--json]
   gpurar-native tar <arquivos...> [-o saida.tar[.gz|.bz2|.xz|.zst|.br|.lz4|.lzfse|.lzma]] [--formato auto|tar|gzip|bz2|xz|lzma|zst|br|lz4|lzfse] [--nivel N] [--json]
   gpurar-native untar <arquivo.tar[.gz|.bz2|.xz|.zst|.br|.lz4|.lzfse|.lzma]> [-o pasta] [--formato auto|tar|gzip|bz2|xz|lzma|zst|br|lz4|lzfse] [--limite-mib N] [--json]
@@ -739,7 +756,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     }
     let comando = argv[0].clone();
     if !matches!(comando.as_str(), "compress" | "decompress" | "deflate" | "inflate" | "zip" |
-                 "unzip" | "uncab" | "codecs" | "codec" | "container" | "tar" | "untar") {
+                 "unzip" | "uncab" | "un7z" | "codecs" | "codec" | "container" | "tar" | "untar") {
         return Err(format!("comando desconhecido: {comando} (use --help)"));
     }
     let mut pos: Vec<String> = Vec::new();
@@ -921,7 +938,7 @@ fn emitir_final(
         println!(
             "{{\"ok\": true, \"comando\": \"{}\", \"formato\": \"{}\", \"saida\": \"{}\", \"entrada_bytes\": {}, \"saida_bytes\": {}, \"razao\": {:.4}, \"tempo_ms\": {:.2}, \"mib_s\": {:.2}, \"motor\": \"{}\"{}}}",
             comando,
-            if comando == "zip" || comando == "unzip" || comando == "uncab" { "zip" } else if comando == "compress" || comando == "decompress" { "gpurar" } else { "deflate" },
+            if comando == "zip" || comando == "unzip" || comando == "uncab" { "zip" } else if comando == "un7z" { "7z" } else if comando == "compress" || comando == "decompress" { "gpurar" } else { "deflate" },
             json_esc(saida),
             dados_len, out_len, razao, tempo_ms, mib_s, json_esc(motor), campo_extra
         );
@@ -2148,11 +2165,65 @@ fn rodar(args: &Args, core: &Core) -> Result<(), String> {
                          mib_s, tempo_ms, &motor_json, &txt, args.json, &extra);
             Ok(())
         }
+        "un7z" => {
+            let entrada = &args.entradas[0];
+            let out_dir: PathBuf = match &args.saida {
+                Some(s) => PathBuf::from(s),
+                None => {
+                    let p = Path::new(entrada);
+                    let s = p.file_stem().and_then(|x| x.to_str()).unwrap_or("extraido");
+                    PathBuf::from(s)
+                }
+            };
+            fs::create_dir_all(&out_dir).map_err(|e| format!("erro criando {}: {e}", out_dir.display()))?;
+            let f = core.sete_z.ok_or_else(|| {
+                "esta gpurar_core.dll não tem suporte a 7z (recompile o núcleo)".to_string()
+            })?;
+            let c_arq = CString::new(entrada.as_str()).map_err(|_| "caminho de entrada inválido".to_string())?;
+            let c_out = CString::new(out_dir.to_string_lossy().as_bytes())
+                .map_err(|_| "caminho de saída inválido".to_string())?;
+            let t0 = Instant::now();
+            let rc = unsafe { f(c_arq.as_ptr(), c_out.as_ptr(), args.limite_mib) };
+            if rc != 0 {
+                return Err(core.ultimo_erro());
+            }
+            let dt = t0.elapsed().as_secs_f64();
+            let tempo_ms = dt * 1000.0;
+            let (total_escrito, n_arqs) = medir_dir(&out_dir);
+            let mib_s = if dt > 0.0 { total_escrito as f64 / (1 << 20) as f64 / dt } else { 0.0 };
+            let tam_entrada = fs::metadata(entrada).map(|m| m.len()).unwrap_or(0);
+            let txt = format!("{} -> {}/: {} arquivo(s), {} bytes ({:.1} MiB/s, {:.0} ms, 7z fase 1)",
+                              entrada, out_dir.display(), n_arqs, total_escrito, mib_s, tempo_ms);
+            let extra = format!("\"entrada\": \"{}\", \"n_arquivos\": {}", json_esc(entrada), n_arqs);
+            let motor_json = format!("nativo_cpu_core_{}", core.versao());
+            emitir_final("un7z", tam_entrada as usize, total_escrito as usize, &out_dir.to_string_lossy(), 0.0,
+                         mib_s, tempo_ms, &motor_json, &txt, args.json, &extra);
+            Ok(())
+        }
         _ => Err("comando desconhecido".to_string()),
     }
 }
 
 
+
+fn medir_dir(dir: &Path) -> (u64, usize) {
+    let mut total = 0u64;
+    let mut n = 0usize;
+    if let Ok(rd) = fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                let (b, c) = medir_dir(&p);
+                total += b;
+                n += c;
+            } else if let Ok(md) = e.metadata() {
+                total += md.len();
+                n += 1;
+            }
+        }
+    }
+    (total, n)
+}
 
 fn cab_u16(b: &[u8], off: usize) -> Result<u16, String> {
     if off + 2 > b.len() { return Err("CAB: truncado".to_string()); }
