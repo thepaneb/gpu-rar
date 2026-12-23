@@ -167,7 +167,11 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_t
         else:
             p4 = torch.full((256,), 1.0 / 256.0)
         experts = [p_nn, p0, p1, p2, p3, p4]
-        ctx_id = ((prev1 * 131) ^ (prev2 * 137) ^ (h3 & 255)) & 63
+        ctx_id = ((prev1 * 131) ^ (prev2 * 137) ^ (h3 & 255)) & 15
+        if match_hit:
+            ctx_id |= 16  # pesos separados quando o match acerta o contexto
+        if float(p_nn.max().item()) > 0.5:
+            ctx_id |= 32  # separa quando o neural já está confiante
         mw = mw_table[ctx_id].clone()
         conf = float(p_nn.max().item())
         mw[0] = mw[0] + 1.0 + 4.0 * conf

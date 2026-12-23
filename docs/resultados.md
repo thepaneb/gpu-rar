@@ -2891,11 +2891,11 @@ seed 42), 2 KB / 1 KB:
 
 | caso | mix=False | mix=True (default) |
 |---|---:|---:|
-| texto repetitivo | 14,89x | **17,07x** |
-| log repetitivo | 9,06x | **11,13x** |
-| codigo | 4,09x | **5,11x** |
+| texto repetitivo | 14,89x | **16,92x** |
+| log repetitivo | 9,06x | **11,19x** |
+| codigo | 4,09x | **5,12x** |
 | JSON | 12,86x | **15,00x** |
-| binario 1 KB | 1,10x | **1,89x** |
+| binario 1 KB | 1,10x | **2,11x** |
 
 zlib -9 segue muito melhor em custo total (ex.: ~33x no texto, instantaneo).
 
@@ -2905,9 +2905,9 @@ zlib -9 segue muito melhor em custo total (ex.: ~33x no texto, instantaneo).
 |---|---|---|
 | equilibrado (default) | 16/64 | geral |
 | texto | 64/128 | texto 18,00x |
-| log | 32/64 | log 12,49x, JSON 15,00x |
-| rapido | 8/32 | binario 1,94x, log 12,34x |
+| log | 32/64 | log 12,56x, JSON 15,13x |
+| rapido | 8/32 | binario 2,17x, log 12,41x |
 
-Nenhuma variante domina todas as categorias: `texto` cai para 6,21x em log,
+Nenhuma variante domina todas as categorias: `texto` cai para 6,56x em log,
 por exemplo. Experimentos que nao ganharam (revertidos): lr 0,02/0,005,
 schedule 1.0->0.5, 2 passos/byte, betas Adam 0,999 e especialista ordem-4.

@@ -87,13 +87,13 @@ Presets de `ctx`/`hidden` por necessidade, medidos em 2 KB / 1 KB com `mix=True`
 
 | variante | ctx/hidden | melhor para | ratio medido |
 |---|---|---|---|
-| `equilibrado` (default) | 16/64 | geral | texto 17,07x, log 11,13x, código 5,11x, JSON 15,00x, binário 1,89x |
+| `equilibrado` (default) | 16/64 | geral | texto 16,92x, log 11,19x, código 5,12x, JSON 15,00x, binário 2,11x |
 | `texto` | 64/128 | texto longo | texto 18,00x |
-| `log` | 32/64 | logs | log 12,49x, JSON 15,00x |
-| `rapido` | 8/32 | velocidade/binário | binário 1,94x, log 12,34x |
+| `log` | 32/64 | logs | log 12,56x, JSON 15,13x |
+| `rapido` | 8/32 | velocidade/binário | binário 2,17x, log 12,41x |
 
 Nenhuma variante domina todas as categorias: `texto` é a melhor em texto, mas cai em log
-(6,21x); `rapido` é a mais leve e boa em binário.
+(6,56x); `rapido` é a mais leve e boa em binário.
 
 ## Status (2026-12-23)
 
