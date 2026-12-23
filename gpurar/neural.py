@@ -143,8 +143,21 @@ def _probs_from_logits(logits: torch.Tensor) -> list[int]:
         return [int(x) for x in freq.tolist()]
 
 
+def _apm_aplicar(p: torch.Tensor, val: float, imax: int) -> torch.Tensor:
+    # Redistribui a massa: topo = val, restante proporcional ao resto.
+    resto = p.clone()
+    resto[imax] = 0.0
+    soma_resto = float(resto.sum().item())
+    if soma_resto > 0:
+        q = resto * ((1.0 - val) / soma_resto)
+    else:
+        q = torch.full((256,), (1.0 - val) / 255.0)
+    q[imax] = val
+    return _norm_probs(q)
+
+
 def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_table: torch.Tensor,
-               t_table: torch.Tensor) -> tuple[list[int], list[torch.Tensor], int, bool, torch.Tensor, int]:
+               t_table: torch.Tensor, t2_table: torch.Tensor) -> tuple[list[int], list[torch.Tensor], int, bool, int, int, int, int]:
     # Mixer contextual seguro: neural base; match só entra quando há hit.
     SCALE = 1 << 12
     with torch.no_grad():
@@ -183,20 +196,16 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_t
         for i, ex in enumerate(experts):
             p += w[i] * ex
         p = _norm_probs(p)
-        # SSE/APM: calibra a probabilidade do símbolo mais provável
+        # SSE/APM (2 estagios): calibra a prob do simbolo mais provavel
         pmax, imax = torch.max(p, dim=0)
+        imax_i = int(imax.item())
         sse_b = min(15, int(float(pmax.item()) * 16))
         sse_c = 1 if match_hit else 0
         val = float(t_table[sse_c, sse_b].clamp(1e-4, 1.0 - 1e-4).item())
-        resto = p.clone()
-        resto[int(imax.item())] = 0.0
-        soma_resto = float(resto.sum().item())
-        if soma_resto > 0:
-            q = resto * ((1.0 - val) / soma_resto)
-        else:
-            q = torch.full((256,), (1.0 - val) / 255.0)
-        q[int(imax.item())] = val
-        q = _norm_probs(q)
+        q = _apm_aplicar(p, val, imax_i)
+        sse_b2 = min(15, int(float(q[imax_i].item()) * 16))
+        val2 = float(t2_table[h2 & 15, sse_b2].clamp(1e-4, 1.0 - 1e-4).item())
+        q = _apm_aplicar(q, val2, imax_i)
         freq = torch.floor(q * (SCALE - 256)).to(torch.int64) + 1
         s = int(freq.sum().item())
         diff = SCALE - s
@@ -207,11 +216,12 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_t
             freq = torch.clamp(freq, min=1)
             s = int(freq.sum().item())
             freq[int(torch.argmax(freq).item())] += (SCALE - s)
-        return [int(x) for x in freq.tolist()], experts, ctx_id, match_hit, sse_c, sse_b, int(imax.item())
+        return [int(x) for x in freq.tolist()], experts, ctx_id, match_hit, sse_c, sse_b, sse_b2, imax_i
 
 
 def _update_mixer(mw_table: torch.Tensor, ctx_id: int, experts: list[torch.Tensor], sym: int, match_hit: bool,
-                  sse_c: int, sse_b: int, imax: int, t_table: torch.Tensor, lr: float = 0.02) -> None:
+                  sse_c: int, sse_b: int, sse_b2: int, imax: int, t_table: torch.Tensor,
+                  t2_table: torch.Tensor, prev1: int, prev2: int, lr: float = 0.02) -> None:
     # gradiente de -log(sum w_i p_i(sym)) usando os mesmos pesos mascarados.
     with torch.no_grad():
         ps = torch.tensor([float(e[sym].item()) for e in experts], dtype=torch.float32)
@@ -226,10 +236,13 @@ def _update_mixer(mw_table: torch.Tensor, ctx_id: int, experts: list[torch.Tenso
         if not match_hit:
             grad[5] = 0.0
         mw_table[ctx_id].sub_(grad, alpha=lr)
-        # SSE/APM: média móvel da acurácia do símbolo mais provável
+        # SSE/APM: media movel da acuracia do simbolo mais provavel (2 estagios)
         acerto = 1.0 if sym == imax else 0.0
         atual = float(t_table[sse_c, sse_b].item())
         t_table[sse_c, sse_b] = min(1.0 - 1e-4, max(1e-4, atual + 0.05 * (acerto - atual)))
+        ctx2 = ((prev2 * 131542391) ^ (prev1 * 2654435761)) & 15
+        atual2 = float(t2_table[ctx2, sse_b2].item())
+        t2_table[ctx2, sse_b2] = min(1.0 - 1e-4, max(1e-4, atual2 + 0.05 * (acerto - atual2)))
 
 
 class _RangeEncoder:
@@ -437,9 +450,11 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
     match_tbl = {}
     prev1 = 0; prev2 = 0; prev3 = 0
     mw_table = torch.zeros((64, 6), dtype=torch.float32)  # [ctx_bucket, experts]
-    t_table = torch.zeros((2, 16), dtype=torch.float32)  # SSE/APM: acurácia por match x bucket
+    t_table = torch.zeros((2, 16), dtype=torch.float32)  # SSE/APM 1: match x bucket
+    t2_table = torch.zeros((16, 16), dtype=torch.float32)  # SSE/APM 2: contexto ordem-2 (hash)
     for _b in range(16):
         t_table[:, _b] = (_b + 0.5) / 16.0
+        t2_table[:, _b] = (_b + 0.5) / 16.0
     n = len(data)
     for i, byte in enumerate(data):
         ctx_t = torch.tensor(ctx_buf, dtype=torch.long, device=device)
@@ -447,10 +462,11 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
         if mode == "adaptive":
             logits, _cache = model.forward_with_cache(ctx_t)
             if mix:
-                freq, experts, ctx_id, match_hit, sse_c, sse_b, imax = _probs_mix(
-                    logits, tables, prev1, prev2, mw_table, t_table)
+                freq, experts, ctx_id, match_hit, sse_c, sse_b, sse_b2, imax = _probs_mix(
+                    logits, tables, prev1, prev2, mw_table, t_table, t2_table)
                 enc.encode_symbol(freq, byte)
-                _update_mixer(mw_table, ctx_id, experts, byte, match_hit, sse_c, sse_b, imax, t_table)
+                _update_mixer(mw_table, ctx_id, experts, byte, match_hit, sse_c, sse_b, sse_b2, imax,
+                              t_table, t2_table, prev1, prev2)
             else:
                 freq = _probs_from_logits(logits)
                 enc.encode_symbol(freq, byte)
@@ -463,10 +479,11 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
             with torch.inference_mode():
                 logits = model.logits_only(ctx_t)
             if mix:
-                freq, experts, ctx_id, match_hit, sse_c, sse_b, imax = _probs_mix(
-                    logits, tables, prev1, prev2, mw_table, t_table)
+                freq, experts, ctx_id, match_hit, sse_c, sse_b, sse_b2, imax = _probs_mix(
+                    logits, tables, prev1, prev2, mw_table, t_table, t2_table)
                 enc.encode_symbol(freq, byte)
-                _update_mixer(mw_table, ctx_id, experts, byte, match_hit, sse_c, sse_b, imax, t_table)
+                _update_mixer(mw_table, ctx_id, experts, byte, match_hit, sse_c, sse_b, sse_b2, imax,
+                              t_table, t2_table, prev1, prev2)
             else:
                 freq = _probs_from_logits(logits)
                 enc.encode_symbol(freq, byte)
@@ -521,9 +538,11 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
     match_tbl = {}
     prev1 = 0; prev2 = 0; prev3 = 0
     mw_table = torch.zeros((64, 6), dtype=torch.float32)
-    t_table = torch.zeros((2, 16), dtype=torch.float32)  # SSE/APM: acurácia por match x bucket
+    t_table = torch.zeros((2, 16), dtype=torch.float32)  # SSE/APM 1: match x bucket
+    t2_table = torch.zeros((256, 16), dtype=torch.float32)  # SSE/APM 2: contexto ordem-1
     for _b in range(16):
         t_table[:, _b] = (_b + 0.5) / 16.0
+        t2_table[:, _b] = (_b + 0.5) / 16.0
     out = bytearray()
     for i in range(nbytes):
         ctx_t = torch.tensor(ctx_buf, dtype=torch.long, device=device)
@@ -531,11 +550,12 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
         if mode == "adaptive":
             logits, _cache = model.forward_with_cache(ctx_t)
             if mix:
-                freq, experts, ctx_id, match_hit, sse_c, sse_b, imax = _probs_mix(
-                    logits, tables, prev1, prev2, mw_table, t_table)
+                freq, experts, ctx_id, match_hit, sse_c, sse_b, sse_b2, imax = _probs_mix(
+                    logits, tables, prev1, prev2, mw_table, t_table, t2_table)
                 sym = dec.decode_symbol(freq)
                 out.append(sym)
-                _update_mixer(mw_table, ctx_id, experts, sym, match_hit, sse_c, sse_b, imax, t_table)
+                _update_mixer(mw_table, ctx_id, experts, sym, match_hit, sse_c, sse_b, sse_b2, imax,
+                              t_table, t2_table, prev1, prev2)
             else:
                 freq = _probs_from_logits(logits)
                 sym = dec.decode_symbol(freq)
@@ -549,11 +569,12 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
             with torch.inference_mode():
                 logits = model.logits_only(ctx_t)
             if mix:
-                freq, experts, ctx_id, match_hit, sse_c, sse_b, imax = _probs_mix(
-                    logits, tables, prev1, prev2, mw_table, t_table)
+                freq, experts, ctx_id, match_hit, sse_c, sse_b, sse_b2, imax = _probs_mix(
+                    logits, tables, prev1, prev2, mw_table, t_table, t2_table)
                 sym = dec.decode_symbol(freq)
                 out.append(sym)
-                _update_mixer(mw_table, ctx_id, experts, sym, match_hit, sse_c, sse_b, imax, t_table)
+                _update_mixer(mw_table, ctx_id, experts, sym, match_hit, sse_c, sse_b, sse_b2, imax,
+                              t_table, t2_table, prev1, prev2)
             else:
                 freq = _probs_from_logits(logits)
                 sym = dec.decode_symbol(freq)

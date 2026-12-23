@@ -89,7 +89,7 @@ def main() -> int:
     # Pin do comportamento experimental; se o formato/modelo mudar, atualize o golden.
     golden_neur1 = bytes.fromhex(
         "4e455552310601010408070000003c000000000000004d39479d40c4a065"
-        "979c7caf02c6765bc27111d2e0e1e4fb99"
+        "9792f089f400f23b709a72ca4b2b6d33dc"
     )
     golden_data = b"ABCabc123 " * 6
     b1 = compress_neural(golden_data, mode="adaptive", ctx=4, hidden=8, seed=7, lr=0.05)

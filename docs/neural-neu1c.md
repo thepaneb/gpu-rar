@@ -31,7 +31,7 @@ payload = range-coded bitstream (MSB-first, padded)
 Modelo (VER5 atual):
 - MLP 2 camadas com residual + LayerNorm, embeddings 24, hidden padrão 64, contexto padrão 16.
 - Treino online por byte no modo `adaptive` (Adam manual, lr=0.01 com schedule linear 1.0->0.7).
-- `mix` (padrão): mistura adaptativa por log-loss entre neural + ordem-0/1/2/3 + match (ordem-3), com gating por confiança do neural, máscara de match quando não há hit e calibração final SSE/APM (média móvel da acurácia do símbolo mais provável, por match-hit x bucket de confiança).
+- `mix` (padrão): mistura adaptativa por log-loss entre neural + ordem-0/1/2/3 + match (ordem-3), com gating por confiança do neural, máscara de match quando não há hit e calibração final SSE/APM em 2 estágios (média móvel da acurácia do símbolo mais provável; contexto match-hit x bucket de confiança e depois hash de ordem-2 x bucket).
 - Flags: bit 0 = mix.
 
 Observação: mudanças no treino/mixer alteram o bitstream adaptativo (experimental; sem garantia de compatibilidade entre revisões experimentais além da versão/magic).
@@ -87,13 +87,13 @@ Presets de `ctx`/`hidden` por necessidade, medidos em 2 KB / 1 KB com `mix=True`
 
 | variante | ctx/hidden | melhor para | ratio medido |
 |---|---|---|---|
-| `equilibrado` (default) | 16/64 | geral | texto 17,68x, log 12,19x, código 5,24x, JSON 15,41x, binário 3,14x |
-| `texto` | 64/128 | texto longo | texto 18,17x |
+| `equilibrado` (default) | 16/64 | geral | texto 17,68x, log 12,19x, código 5,26x, JSON 15,41x, binário 3,16x |
+| `texto` | 64/128 | texto longo | texto 18,33x |
 | `log` | 32/64 | logs | log 13,30x, JSON 15,55x |
-| `rapido` | 8/32 | velocidade/binário | binário 3,32x, log 13,30x |
+| `rapido` | 8/32 | velocidade/binário | binário 3,35x, log 13,30x |
 
 Nenhuma variante domina todas as categorias: `texto` é a melhor em texto, mas cai em log
-(9,53x); `rapido` é a mais leve e boa em binário.
+(9,57x); `rapido` é a mais leve e boa em binário.
 
 ## Status (2026-12-23)
 

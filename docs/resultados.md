@@ -2893,9 +2893,9 @@ seed 42), 2 KB / 1 KB:
 |---|---:|---:|
 | texto repetitivo | 14,89x | **17,68x** |
 | log repetitivo | 9,06x | **12,19x** |
-| codigo | 4,09x | **5,24x** |
+| codigo | 4,09x | **5,26x** |
 | JSON | 12,86x | **15,41x** |
-| binario 1 KB | 1,10x | **3,14x** |
+| binario 1 KB | 1,10x | **3,16x** |
 
 zlib -9 segue muito melhor em custo total (ex.: ~33x no texto, instantaneo).
 
@@ -2904,11 +2904,11 @@ zlib -9 segue muito melhor em custo total (ex.: ~33x no texto, instantaneo).
 | variante | ctx/hidden | melhor caso |
 |---|---|---|
 | equilibrado (default) | 16/64 | geral |
-| texto | 64/128 | texto 18,17x |
+| texto | 64/128 | texto 18,33x |
 | log | 32/64 | log 13,30x, JSON 15,55x |
-| rapido | 8/32 | binario 3,32x, log 13,30x |
+| rapido | 8/32 | binario 3,35x, log 13,30x |
 
-Nenhuma variante domina todas as categorias: `texto` cai para 9,53x em log,
+Nenhuma variante domina todas as categorias: `texto` cai para 9,57x em log,
 por exemplo. Experimentos que nao ganharam (revertidos): lr 0,02/0,005,
 schedule 1.0->0.5, 2 passos/byte, betas Adam 0,999, especialista ordem-4 e
 calibracao SSE por temperatura (a APM por acuracia ganhou).
