@@ -151,7 +151,7 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_t
         ctx_id = ((prev1 * 131) ^ (prev2 * 137) ^ (h3 & 255)) & 63
         mw = mw_table[ctx_id].clone()
         conf = float(p_nn.max().item())
-        mw[0] = mw[0] + 1.5 + 3.0 * conf
+        mw[0] = mw[0] + 1.0 + 4.0 * conf
         if not match_hit:
             mw[5] = -20.0
         w = torch.softmax(mw, dim=0)
@@ -178,7 +178,7 @@ def _update_mixer(mw_table: torch.Tensor, ctx_id: int, experts: list[torch.Tenso
         ps = torch.tensor([float(e[sym].item()) for e in experts], dtype=torch.float32)
         mw = mw_table[ctx_id].clone()
         conf = float(ps[0].item())
-        mw[0] = mw[0] + 1.5 + 3.0 * conf
+        mw[0] = mw[0] + 1.0 + 4.0 * conf
         if not match_hit:
             mw[5] = -20.0
         w = torch.softmax(mw, dim=0)
