@@ -28,10 +28,13 @@ nbytes(u64le)
 payload = range-coded bitstream (MSB-first, padded)
 ```
 
-Modelo (VER4):
+Modelo (VER5 atual):
 - MLP 2 camadas com residual + LayerNorm, embeddings 24, hidden padrão 64, contexto padrão 16.
-- Treino online por byte no modo `adaptive` (Adam manual no código atual).
-- Opcional `mix`: mistura adaptativa por log-loss de pesos entre neural + ordem-0 + ordem-1 + ordem-2 hash.
+- Treino online por byte no modo `adaptive` (Adam manual, lr=0.01 com schedule linear 1.0->0.7).
+- `mix` (padrão): mistura adaptativa por log-loss entre neural + ordem-0/1/2/3 + match (ordem-3), com gating por confiança do neural e máscara de match quando não há hit.
+- Flags: bit 0 = mix.
+
+Observação: mudanças no treino/mixer alteram o bitstream adaptativo (experimental; sem garantia de compatibilidade entre revisões experimentais além da versão/magic).
 
 ### NEU1C (C, `native/neural1.c`, VER1)
 
@@ -56,9 +59,9 @@ Modelo (VER1):
 
 ## Determinismo
 
-- O bitstream é determinístico para o **mesmo binário/implementação, mesmos parâmetros e mesmos bytes**.
+- O bitstream é determinístico para a **mesma implementação, mesmos parâmetros e mesmos bytes**.
 - NEUR1 depende do ambiente Python/torch para numerics do treino; não é garantia cross-platform.
-- NEU1C foi criado para caminho de determinismo cross-platform (ponto fixo/integer), mas ainda é experimental e não tem vetor de paridade formal publicado.
+- NEU1C (ponto fixo/integer) tem golden vector fixo em `tests/test_neural.py` e `tests/test_codecs.py` (decode também via codec 31 do core). O exe `neural1c` recompilado do fonte atual produz bitstream idêntico ao core para os mesmos parâmetros.
 
 ## Interop atual
 
@@ -77,10 +80,25 @@ Modelo (VER1):
 
 Leitura: NEUR1 demonstra potencial de ratio em dados previsíveis; C é muito mais rápido, mas o modelo fixo ainda precisa de qualidade/paridade. zlib segue muito superior no custo total.
 
+## Status (2026-12-23)
+
+- NEU1C integrado como codec experimental id 31 (`neural1c`) no core/wrapper.
+- Golden vector NEU1C + paridade exe/core validados.
+- NEUR1: mixer confidence-gated + LR schedule (1.0->0.7) deu ganho vs baseline anterior; lr=0.02/0.005, 2 passos/byte e betas 0.999 pioraram no benchmark pequeno.
+
 ## Próximos passos (roadmap)
 
-1. Núcleo C/Rust com matemática de ponto fixo totalmente especificada e testes de paridade.
-2. Mixer aprendido (estilo context mixing) + especialistas ordem-n/hash/match.
+1. Núcleo C/Rust com matemática de ponto fixo totalmente especificada e testes de paridade (ampliar vetores).
+2. Mixer aprendido (estilo context mixing) + especialistas ordem-n/hash/match/repeat.
 3. Quantização controlada e execução rápida (C/Rust; GPU só quando justificar).
 4. Integração opcional como codec experimental no `.gpurar` (sem afetar codecs padrão).
 5. Pré-treino pequeno + adaptação online (deltas compactos).
+
+## Plano VER6 (rascunho)
+
+- **Objetivo**: +ratio em texto/log/código sem regredir JSON/binário/aleatório (>2%).
+- **Formato**: bump para VER6; decoder VER5 continua lendo blobs antigos; encoder padrão emite VER6.
+- **Modelo**: contexto efetivo maior (hash + byte anterior), MLP pequeno ou GRU-lite em ponto fixo (C) / equivalente em Python; init determinística por seed.
+- **Mixer**: ordem-0..4 + match longo + especialista repeat/LZ-curto; gating por confiança + tabela por contexto; update por log-loss.
+- **Treino**: 1 passo Adam (lr=0.01, schedule 0.7..1.0) default; `--steps 2` só experimental.
+- **Validação**: roundtrip, golden vectors (Python/C/core), benchmark fixo (texto/log/código/JSON/binário/aleatório), critério de não-regressão.
