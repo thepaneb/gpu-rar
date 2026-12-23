@@ -668,10 +668,18 @@ def op_un7z(entrada, saida=None, limite_mib: float = 2048.0, progresso=None) -> 
         "fase": 1, "codecs_suportados": "copy,lzma,lzma2,bcj,delta,ppmd7",
     }
 
-def op_neural(acao: str, entrada, saida=None, mode: str = "adaptive", ctx: int = 16,
-              hidden: int = 64, seed: int = 1337, lr: float = 0.01, mix: bool = True, steps: int = 1,
-              limite_mib: float = 64.0, progresso=None) -> dict:
+def op_neural(acao: str, entrada, saida=None, mode: str = "adaptive", ctx=None,
+              hidden=None, variante: str | None = None, seed: int = 1337, lr: float = 0.01,
+              mix: bool = True, steps: int = 1, limite_mib: float = 64.0, progresso=None) -> dict:
     from . import neural
+    if variante:
+        v = neural.resolver_variante(variante)
+        if ctx is None:
+            ctx = v["ctx"]
+        if hidden is None:
+            hidden = v["hidden"]
+    ctx = 16 if ctx is None else ctx
+    hidden = 64 if hidden is None else hidden
     entrada = Path(entrada)
     dados = entrada.read_bytes()
     saida = Path(saida) if saida else Path(str(entrada) + (".neur1" if acao == "compress" else ".out"))

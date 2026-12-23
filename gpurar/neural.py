@@ -35,6 +35,22 @@ VER_C = 1
 MODE_STATIC = 0
 MODE_ADAPTIVE = 1
 
+# Variantes de modelo por necessidade (medidas no benchmark de 2 KB / 1 KB, mix=True).
+# "equilibrado" é o default; as demais são opt-in.
+VARIANTES = {
+    "equilibrado": {"ctx": 16, "hidden": 64},
+    "texto": {"ctx": 64, "hidden": 128},
+    "log": {"ctx": 32, "hidden": 64},
+    "rapido": {"ctx": 8, "hidden": 32},
+}
+
+
+def resolver_variante(nome: str) -> dict:
+    chave = str(nome).lower()
+    if chave not in VARIANTES:
+        raise ValueError(f"variante neural desconhecida: {nome} (opções: {', '.join(VARIANTES)})")
+    return dict(VARIANTES[chave])
+
 
 class _ByteMLP(nn.Module):
     def __init__(self, ctx: int, hidden: int, vocab: int = 256):

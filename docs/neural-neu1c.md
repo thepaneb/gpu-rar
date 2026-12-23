@@ -80,6 +80,21 @@ Modelo (VER1):
 
 Leitura: NEUR1 demonstra potencial de ratio em dados previsíveis; C é muito mais rápido, mas o modelo fixo ainda precisa de qualidade/paridade. zlib segue muito superior no custo total.
 
+### Variantes de modelo (`--variante`)
+
+Presets de `ctx`/`hidden` por necessidade, medidos em 2 KB / 1 KB com `mix=True`
+(`--ctx/--hidden` explícitos sobrepõem):
+
+| variante | ctx/hidden | melhor para | ratio medido |
+|---|---|---|---|
+| `equilibrado` (default) | 16/64 | geral | texto 17,07x, log 11,13x, código 5,11x, JSON 15,00x, binário 1,89x |
+| `texto` | 64/128 | texto longo | texto 18,00x |
+| `log` | 32/64 | logs | log 12,49x, JSON 15,00x |
+| `rapido` | 8/32 | velocidade/binário | binário 1,94x, log 12,34x |
+
+Nenhuma variante domina todas as categorias: `texto` é a melhor em texto, mas cai em log
+(6,21x); `rapido` é a mais leve e boa em binário.
+
 ## Status (2026-12-23)
 
 - NEU1C integrado como codec experimental id 31 (`neural1c`) no core/wrapper.
@@ -108,9 +123,9 @@ Leitura: NEUR1 demonstra potencial de ratio em dados previsíveis; C é muito ma
 - [x] **Política de compat**: NEUR1 é experimental; o gate aceita VER5/VER6, mas
   blobs antigos não são garantidos quando modelo/mixer mudam (o golden vector pina
   o comportamento atual). NEU1C VER1 é estável via golden/core.
-- [ ] **Modelo com contexto efetivo maior**: experimentado (`ctx=32/64`,
-  `hidden=128`); melhorou texto mas piorou log/código, então o default segue
-  `ctx=16/hidden=64` (configurável na CLI).
+- [x] **Variantes de modelo por necessidade**: `--variante equilibrado|texto|log|rapido`
+  (presets de ctx/hidden); o default segue `equilibrado` (16/64) porque nenhuma
+  variante domina todas as categorias.
 
 Benchmark fixo usado como critério (>2% de regressão): texto, log, código, JSON,
 binário e aleatório (2 KB / 1 KB).

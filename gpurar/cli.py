@@ -233,9 +233,9 @@ def _rodar_un7z(args: argparse.Namespace) -> int:
 def _rodar_neural(args: argparse.Namespace) -> int:
     from . import ops
     r = ops.op_neural(args.acao, args.entrada, saida=args.saida, mode=args.modo,
-                      ctx=args.ctx, hidden=args.hidden, seed=args.seed, lr=args.lr,
-                      mix=args.mix, steps=args.steps, limite_mib=args.limite_mib,
-                      progresso=_progresso(args, "neural"))
+                      ctx=args.ctx, hidden=args.hidden, variante=args.variante,
+                      seed=args.seed, lr=args.lr, mix=args.mix, steps=args.steps,
+                      limite_mib=args.limite_mib, progresso=_progresso(args, "neural"))
     txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
            f"(razão {r['razao']:.3f}x, {r['mib_s']:.3f} MiB/s, {r['tempo_ms']:.0f} ms, "
            f"neural/{r['modo']}, ctx={r['ctx']}, hidden={r['hidden']})")
@@ -422,8 +422,10 @@ def main(argv: list[str] | None = None) -> int:
     pneu.add_argument("-o", "--saida", default=None, help="arquivo de saída")
     pneu.add_argument("--modo", default="adaptive", choices=("adaptive", "static"),
                       help="adaptive aprende por byte (lento, melhor) ou static (pesos fixos)")
-    pneu.add_argument("--ctx", type=int, default=16, help="contexto em bytes (default 16)")
-    pneu.add_argument("--hidden", type=int, default=64, help="neurônios ocultos (default 64)")
+    pneu.add_argument("--ctx", type=int, default=None, help="contexto em bytes (default: 16 ou da variante)")
+    pneu.add_argument("--hidden", type=int, default=None, help="neuronios ocultos (default: 64 ou da variante)")
+    pneu.add_argument("--variante", default=None, choices=("equilibrado", "texto", "log", "rapido"),
+                      help="preset de ctx/hidden por necessidade (equilibrado/texto/log/rapido)")
     pneu.add_argument("--seed", type=int, default=1337, help="seed dos pesos (default 1337)")
     pneu.add_argument("--lr", type=float, default=0.01, help="taxa de aprendizado (adaptive)")
     pneu.add_argument("--no-mix", action="store_false", dest="mix", default=True, help="desativa mistura de especialistas (padrão: ativada)")

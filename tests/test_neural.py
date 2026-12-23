@@ -40,6 +40,19 @@ def main() -> int:
     res3 = decompress_neural(blob3, lr=0.05)
     checa(res3.data == rnd, f"adaptive roundtrip aleatório (in={len(rnd)} out={len(blob3)})")
 
+    # variantes de modelo por necessidade
+    from gpurar.neural import VARIANTES, resolver_variante
+    checa(set(VARIANTES) == {"equilibrado", "texto", "log", "rapido"}, "variantes disponíveis")
+    checa(resolver_variante("equilibrado") == {"ctx": 16, "hidden": 64}, "variante equilibrado = 16/64")
+    checa(resolver_variante("texto") == {"ctx": 64, "hidden": 128}, "variante texto = 64/128")
+    checa(resolver_variante("log") == {"ctx": 32, "hidden": 64}, "variante log = 32/64")
+    checa(resolver_variante("rapido") == {"ctx": 8, "hidden": 32}, "variante rapido = 8/32")
+    try:
+        resolver_variante("nao_existe")
+        checa(False, "rejeita variante desconhecida")
+    except ValueError as e:
+        checa("variante" in str(e).lower(), "rejeita variante desconhecida")
+
     # limite
     try:
         decompress_neural(blob2, limite=10)
