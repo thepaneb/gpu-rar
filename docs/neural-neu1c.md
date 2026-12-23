@@ -109,7 +109,7 @@ Nenhuma variante domina todas as categorias: `texto` é a melhor em texto, mas c
 4. Integração opcional como codec experimental no `.gpurar` (sem afetar codecs padrão).
 5. Pré-treino pequeno + adaptação online (deltas compactos).
 
-## Plano VER6 (status)
+## Plano VER6 (concluído em 2026-12-23)
 
 - [x] **Formato**: VER6 no encoder; decoder aceita VER5/VER6 (gate de versão).
 - [x] **Match model com confiança por run** (mixer v2): o especialista de match agora
@@ -126,6 +126,14 @@ Nenhuma variante domina todas as categorias: `texto` é a melhor em texto, mas c
 - [x] **Variantes de modelo por necessidade**: `--variante equilibrado|texto|log|rapido`
   (presets de ctx/hidden); o default segue `equilibrado` (16/64) porque nenhuma
   variante domina todas as categorias.
+- [x] **SSE/APM em 2 estágios**: calibração da probabilidade final pela acurácia do
+  símbolo mais provável (match-hit x bucket de confiança; depois hash de ordem-2 x
+  bucket), atualizada igual no encoder e decoder.
+- [x] **Validação final**: `test_neural`, `test_codecs`, `test_7z`, `test_cab` e
+  `test_produto` verdes; benchmark fixo sem regressão >2%.
+
+Resultado do VER6 no benchmark (2 KB / 1 KB, default): texto 17,68x, log 12,19x,
+código 5,26x, JSON 15,41x, binário 3,16x (antes do VER6: 16,92/11,07/4,82/14,87/1,84).
 
 Benchmark fixo usado como critério (>2% de regressão): texto, log, código, JSON,
 binário e aleatório (2 KB / 1 KB).
