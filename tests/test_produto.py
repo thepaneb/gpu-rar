@@ -58,12 +58,12 @@ def main() -> int:
 
     print("[gpurar.codecs: catálogo, perfis e validação]")
     cs = codecs.listar_codecs()
-    checa(len(cs) == 31 and all("nome" in c and "estado" in c for c in cs),
+    checa(len(cs) == 32 and all("nome" in c and "estado" in c for c in cs),
           f"catálogo com {len(cs)} codecs")
     implementados = {c["id"] for c in cs if c["implementado"]}
     checa(implementados == {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18,
-                            19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30},
-          "implementados incluem Ondas 0..4 (IDs 1..10,12..28,29,30)")
+                            19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31},
+          "implementados incluem Ondas 0..4 + neural1c (IDs 1..10,12..31)")
     conts = codecs.listar_containers()
     checa([c["nome"] for c in conts] == ["gzip", "bzip2", "xz", "lzma", "zstd", "brotli",
                                          "lz4", "lzfse", "z", "zpaq", "lzh"],
@@ -245,7 +245,7 @@ def main() -> int:
 
     rc, out, _ = rodar(["codecs", "--json"])
     jc = json.loads(out.strip().splitlines()[-1]) if out.strip() else {}
-    checa(rc == 0 and jc.get("ok") is True and jc.get("total") == 31 and
+    checa(rc == 0 and jc.get("ok") is True and jc.get("total") == 32 and
           len(jc.get("containers", [])) == 11 and
           set(jc.get("perfis", {})) == {"rapido", "equilibrado", "maximo"},
           "CLI codecs --json: 31 codecs, 11 contêineres e 3 perfis")
@@ -560,7 +560,7 @@ def main() -> int:
             info = dc.garantir_daemon(discovery=disc, timeout=15.0)
             checa(bool(info.get("ok")), "daemon iniciado para a suíte")
             r = dc.executar("codecs", {}, discovery=disc)
-            checa(r.get("ok") is True and r.get("total") == 31 and
+            checa(r.get("ok") is True and r.get("total") == 32 and
                   len(r.get("containers", [])) == 11 and
                   set(r.get("perfis", {})) == {"rapido", "equilibrado", "maximo"},
                   "daemon codecs: catálogo completo")

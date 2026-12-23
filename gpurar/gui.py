@@ -86,9 +86,9 @@ def _saida_sugerida(comando: str, entrada: str, formato: str = "auto",
         return str(p.with_name(p.stem or (p.name + "_extraido")))
     if comando == "un7z":
         return str(p.with_name(p.stem or (p.name + "_extraido")))
-    if operacao == "neural_compress":
+    if comando == "neural_compress":
         return str(p.with_name(p.name + ".neur1"))
-    if operacao == "neural_decompress":
+    if comando == "neural_decompress":
         n = p.name
         if n.lower().endswith('.neur1'):
             return str(p.with_name(n[:-6] or (n + '.out')))
