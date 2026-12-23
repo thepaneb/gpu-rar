@@ -144,7 +144,7 @@ $lzham = @(
 Push-Location (Join-Path $raiz "native")
 try {
     # lz77_cpu.cpp entra junto para o parsing="otimo" (DP) no proprio core.
-    & cl.exe /nologo /O2 /LD /EHsc /std:c++17 /DLZHAM_ANSI_CPLUSPLUS=1 /DZ7_ST /DNOJIT `
+    & cl.exe /nologo /O2 /LD /EHsc /std:c++17 /DLZHAM_ANSI_CPLUSPLUS=1 /DZ7_ST /DNOJIT /DZ7_PPMD_SUPPORT `
         "/Ithird_party\lzham\include" "/Ithird_party\lzham\lzhamdecomp" "/Ithird_party\lzham\lzhamcomp" `
         "/Ithird_party\brotli\include" "/Ithird_party\lhasa\lib" "/Ithird_party\lhasa\lib\public" `
         "/Fe:gpurar_core.dll" "gpurar_core.cpp" "lz77_cpu.cpp" @vendor @lzham advapi32.lib

@@ -14,7 +14,7 @@ if ($LASTEXITCODE -ne 0) { throw "vcvars64 falhou" }
 foreach ($line in $envs) { if ($line -match '^([^=]+)=(.*)$') { Set-Item -Path "env:$($matches[1])" -Value $matches[2] } }
 Push-Location $native
 try {
-    cl /nologo /O2 /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /I third_party/lzma un7z.c `
+    cl /nologo /O2 /DNDEBUG /D_CRT_SECURE_NO_WARNINGS /DZ7_PPMD_SUPPORT /I third_party/lzma un7z.c `
         third_party/lzma/7zAlloc.c third_party/lzma/7zArcIn.c third_party/lzma/7zBuf.c `
         third_party/lzma/7zBuf2.c third_party/lzma/7zCrc.c third_party/lzma/7zCrcOpt.c `
         third_party/lzma/7zDec.c third_party/lzma/7zStream.c third_party/lzma/7zFile.c `

@@ -35,6 +35,92 @@ ENCRYPTED_B64 = (
 )
 
 
+# Conteudos de referencia dos fixtures extras
+CONTEUDOS_B64 = {
+    "texto.txt": (
+        "TyByYXRvIHJvZXUgYSByb3VwYSBkbyByZWkgZGUgUm9tYS4gMjAyNi0xMi0yMyBJ"
+        "TkZPIHN0YXR1cz1vayBpZD00Mi4gTyByYXRvIHJvZXUgYSByb3VwYSBkbyByZWkg"
+        "ZGUgUm9tYS4gMjAyNi0xMi0yMyBJTkZPIHN0YXR1cz1vayBpZD00Mi4gTyByYXRv"
+        "IHJvZXUgYSByb3VwYSBkbyByZWkgZGUgUm9tYS4gMjAyNi0xMi0yMyBJTkZPIHN0"
+        "YXR1cz1vayBpZD00Mi4gTyByYXRvIHJvZXUgYSByb3VwYSBkbyByZWkgZGUgUm9t"
+        "YS4gMjAyNi0xMi0yMyBJTkZPIHN0YXR1cz1vayBpZD00Mi4gTyByYXRvIHJvZXUg"
+        "YSByb3VwYSBkbyByZWkgZGUgUm9tYS4gMjAyNi0xMi0yMyBJTkZPIHN0YXR1cz1v"
+        "ayBpZD00Mi4gTyByYXRvIHJvZXUgYSByb3VwYSBkbyByZWkgZGUgUm9tYS4gMjAy"
+        "Ni0xMi0yMyBJTkZPIHN0YXR1cz1vayBpZD00Mi4gTyByYXRvIHJvZXUgYSByb3Vw"
+        "YSBkbyByZWkgZGUgUm9tYS4gMjAyNi0xMi0yMyBJTkZPIHN0YXR1cz1vayBpZD00"
+        "Mi4gTyByYXRvIHJvZXUgYSByb3VwYSBkbyByZWkgZGUgUm9tYS4gMjAyNi0xMi0y"
+        "MyBJTkZPIHN0YXR1cz1vayBpZD00Mi4g"
+    ),
+    "codigo.py": (
+        "ZGVmIGYoeCk6CiAgICByZXR1cm4gKHggKiAzICsgNykgJiAyNTUKZGVmIGYoeCk6"
+        "CiAgICByZXR1cm4gKHggKiAzICsgNykgJiAyNTUKZGVmIGYoeCk6CiAgICByZXR1"
+        "cm4gKHggKiAzICsgNykgJiAyNTUKZGVmIGYoeCk6CiAgICByZXR1cm4gKHggKiAz"
+        "ICsgNykgJiAyNTUKZGVmIGYoeCk6CiAgICByZXR1cm4gKHggKiAzICsgNykgJiAy"
+        "NTUKZGVmIGYoeCk6CiAgICByZXR1cm4gKHggKiAzICsgNykgJiAyNTUK"
+    ),
+    "dados.bin": (
+        "BRk7a6n1T7ctsUPjkU0X79XJy9v5JV+n/WHTU+F9J9+leVtLSVVvl80RY8MxrTfP"
+        "dSnru5mFf4edwfMzgd1Hv0XZeyvptY93bXGDo9ENV68ViQubOeWfZz0hExMhPWef"
+        "5TmbC4kVr1cN0aODcW13j7XpK3vZRb9H3YEz88Gdh3+FmbvrKXXPN60xw2MRzZdv"
+        "VUlLW3ml3yd94VPTYf2nXyX528vJ1e8XTZHjQ7Ett0/1qWs7GQX/Bx1Bc7MBXcc/"
+        "xVn7q2k1D/ft8QMjUY3XL5UJixu5ZR/nvaGTk6G95x9luRuLCZUv141RIwPx7fcP"
+        "NWmr+1nFP8ddAbNzQR0H/wUZO2up9U+3LbFD45FNF+/Vycvb+SVfp/1h01PhfSff"
+        "pXlbS0lVb5fNEWPDMa03z3Up67uZhX+HncHzM4HdR79F2Xsr6bWPd21xg6PRDVev"
+        "FYkLmznln2c9IRMTIT1nn+U5mwuJFa9XDdGjg3Ftd4+16St72UW/R92BM/PBnYd/"
+        "hZm76yl1zzetMcNjEc2Xbw=="
+    ),
+}
+
+# Fixtures extras (7z real): PPMd, solido (3 arquivos), BCJ+LZMA2 e Delta+LZMA2
+FIXTURES_EXTRA = {
+    "ppmd": (
+        "N3q8ryccAARjUgpwRwAAAAAAAABaAAAAAAAAAEFNUVIATtEGAqTXI0O0goPcn4yM"
+        "HcA5ZrRqG+gLEnPyYtjRfcLLibvBUrLP2EnQ/dtU9WOmwIbe7rmpJPY4CjN2AAAA"
+        "AAAAAAAAAAEEBgABCUcABwsBAAEjAwQBBQYAAAEADIIoAAgKAX6xm8YAAAUBGQUA"
+        "AAAAABEVAHQAZQB4AHQAbwAuAHQAeAB0AAAAFAoBAGooxRoek90BFQYBACCA/4EA"
+        "AA==",
+        {"texto.txt"},
+    ),
+    "solid": (
+        "N3q8ryccAATVhYK/EAIAAAAAAAAjAAAAAAAAACG7eqPgBKEBf10AMhlI/07/lkgU"
+        "Myf24w1lFJSGDT/tULpsgPpkHVcjyE7odPr7D0cH6lG6FHDLklu6jqVxMn2JyEl3"
+        "aBMHYu8X6K+izW73lejZC7GzLqCT/mpgfw2bHK6T/iV1/5wDbAdjKJ/ykHGSYAt7"
+        "N+e62Kj5U9xGOpLMeXR/9XH6tZiGKvGs9/jwPrEi0NLJ13Ryzq7Rlx1ZuvhV/gce"
+        "6Y1Cq+57KKusxRFkcOLbC0U6QoxQxMjh9efhvKSCL4wi2ITudrvPcXNj8Skm7fb1"
+        "csd8XI9oo1tqfJo7x1ihGQCBIrmULzbW0G6o4DUi8dtt/DI1Fm/YigaN+bAXQp5x"
+        "V0q0B3WJUrWdvyWi+wN3BxRNUkNKarq4sPKhrXT9NFm/dXI2y/GZQS8UR0LU2qdH"
+        "WLVrMoHGvWuVen5dZA8IY0lbEEF+IDEFgrkE7WRBBY646hSJRHzLFQrCp/E39nq9"
+        "FH/FpQQZkN3OjGiY9yMBK4wxrqEDdmR+y9FLvOIxb3/7MPmzwAAAAACBMweuD9U6"
+        "z6bWbCkfSB2atbdiw5gejAZvZFvsHB5sqAlPlbIHHHwkiB9ZY71PEta2/bRMRQXC"
+        "ls78iehAH6t81n3S8YbifAUzkYAp2WB/tEFdkPTS+Cu5nqo+1B0+icReD56BEfN6"
+        "Xtsk05mp55L0s5ASfhBnQKWWTz7TQDzDbCm3iM8AAAAXBoGHAQmAiQAHCwEAASMD"
+        "AQEFXQAQAAAMgKoKATkhsuYAAA==",
+        {"texto.txt", "codigo.py", "dados.bin"},
+    ),
+    "bcj": (
+        "N3q8ryccAASYqPmUwAEAAAAAAAAiAAAAAAAAANOu2x3gAnkBPV0AMhlI/07/lkgU"
+        "Myf24w1lFJSGDT/tULpsgPpkHVcjyE7odPr7D0cH6lG6FHDLklu6jqVxMn2JyEl3"
+        "aBMHYu8X6K+izW73lejZC7GzLqCT/mpgfw2bHK6T/iV1/5wDbAdjKJ/ykHGSYAt7"
+        "N+e62Kj5U9xGOpLMeXR/9XH6tZiGKvGs9/jwPrEi0NLJ13Ryzq7Rlx1ZuvhV/gce"
+        "6Y1Cq+57KKusxRFkcOLbC0U6QoxQxMjh9efhvKSCL4wi2ITudrvPcXNj8Skm7fb1"
+        "csd8XI9oo1tqfJo7x1ihGQCBIrmULzbW0G6o4DUi8dtt/DI1Fm/YigaN+bAXQp5x"
+        "V0q0B3WJUrWdvyWi+wN3BxRNUkNKarq4sPKhrXT9NFm/dXI2y/GZQS8UR0LU2qdH"
+        "WLVrMoHGvWuVen5dZA8IY0g3aAAAAACBMweuD9U5WT5XJNHP4/eOJCo0sFEgHGLh"
+        "0MYVG1kE1R88qE2r23zoho5fU9S31Bg8aJTn9II309b00vrW0vNveWVZbJIHn6xM"
+        "SNN1I3mc1GXg70e+RjLQ3DZ/0BpxPOY8RhT20+xxsyGeIDV0842Xb9+fmfDMqAAA"
+        "FwaBRQEJewAHCwEAASMDAQEFXQAQAAAMgI4KASg19yYAAA==",
+        {"codigo.py", "dados.bin"},
+    ),
+    "delta": (
+        "N3q8ryccAASXajLINwAAAAAAAABaAAAAAAAAALRwonDgAY8AL10AAobu+blGkXi1"
+        "8oYu+NfD2dgox71M92Rz7rZsyVQq70xAsOhl1VdenDeqQUlL0AAAAQQGAAEJNwAH"
+        "CwEAAiEhAQAhAwEDAQAMgZCBkAAICgFQU71IAAAFARkDAAAAERUAZABhAGQAbwBz"
+        "AC4AYgBpAG4AAAAUCgEAuPXKGh6T3QEVBgEAIID/gQAA",
+        {"dados.bin"},
+    ),
+}
+
+
 def checa(cond: bool, msg: str) -> None:
     if not cond:
         raise AssertionError(msg)
@@ -106,6 +192,20 @@ def main() -> int:
             checa((outc / "hello.txt").exists(), "core 7z_extrair extraiu")
         else:
             print("  PULADO core 7z direto (DLL ausente)")
+
+        # fixtures extras: PPMd, solido, BCJ e Delta
+        for nome, (arq_b64, membros) in FIXTURES_EXTRA.items():
+            d = td / f"fx_{nome}"
+            d.mkdir()
+            arq2 = d / f"{nome}.7z"
+            arq2.write_bytes(base64.b64decode(arq_b64))
+            ents = sorted(e.nome for e in listar_7z(arq2) if not e.eh_dir)
+            checa(ents == sorted(membros), f"7z {nome}: listagem {ents}")
+            out_fx = d / "out"
+            extrair_7z(arq2, out_fx)
+            ok = all((out_fx / m).read_bytes() == base64.b64decode(CONTEUDOS_B64[m])
+                     for m in membros)
+            checa(ok, f"7z {nome}: conteudo extraido ok")
 
         # CLI Rust (se disponível)
         native = RAIZ / "native" / ("gpurar-native.exe" if os.name == "nt" else "gpurar-native")
