@@ -111,6 +111,21 @@ FIXTURES_EXTRA = {
         "FwaBRQEJewAHCwEAASMDAQEFXQAQAAAMgI4KASg19yYAAA==",
         {"codigo.py", "dados.bin"},
     ),
+    "bcj2": (
+        "N3q8ryccAASkak8X0AEAAAAAAAAjAAAAAAAAADliWG7gAnkBPV0AMhlI/07/lkgU"
+        "Myf24w1lFJSGDT/tULpsgPpkHVcjyE7odPr7D0cH6lG6FHDLklu6jqVxMn2JyEl3"
+        "aBMHYu8X6K+izW73lejZC7GzLqCT/mpgfw2bHK6T/iV1/5wDbAdjKJ/ykHGSYAt7"
+        "N+e62Kj5U9xGOpLMeXR/9XH6tZiGKvGs9/jwPrEi0NLJ13Ryzq7Rlx1ZuvhV/gce"
+        "6Y1Cq+57KKusxRFkcOLbC0U6QoxQxMjh9efhvKSCL4wi2ITudrvPcXNj8Skm7fb1"
+        "csd8XI9oo1tqfJo7x1ihGQCBIrmULzbW0G6o4DUi8dtt/DI1Fm/YigaN+bAXQp5x"
+        "V0q0B3WJUrWdvyWi+wN3BxRNUkNKarq4sPKhrXT9NFm/dXI2y/GZQS8UR0LU2qdH"
+        "WLVrMoHGvWuVen5dZA8IY0g3aAAAAAAAAAAAAAAAgTMHrm3FfEERnk0rI3wsW0E1"
+        "SgLbsHKujW0flJHPyjtLW9aBW6cesmyOGTfCfoYJG3kzBN46qhvlGBs4xhL83U08"
+        "42F9/Ow6F/YVoHpk16C7FTa+d3GxKNKVcVIko/jvk4/pFl9hSiKQQ5GbuIo17i2A"
+        "mjxPp1WlGLH7JRN0xgAAABcGgUwBCYCEAAcLAQABIwMBAQVdABAAAAyAngoBTjTb"
+        "cAAA",
+        {"codigo.py", "dados.bin"},
+    ),
     "delta": (
         "N3q8ryccAASXajLINwAAAAAAAABaAAAAAAAAALRwonDgAY8AL10AAobu+blGkXi1"
         "8oYu+NfD2dgox71M92Rz7rZsyVQq70xAsOhl1VdenDeqQUlL0AAAAQQGAAEJNwAH"
