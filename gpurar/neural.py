@@ -404,6 +404,7 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
             else:
                 freq = _probs_from_logits(logits)
                 enc.encode_symbol(freq, byte)
+            opt.lr = lr * (0.7 + 0.3 * max(0.0, 1.0 - i / max(1, len(data) - 1)))
             _train_step(model, opt, logits, _cache, byte)
         else:
             with torch.inference_mode():
@@ -474,6 +475,7 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
                 freq = _probs_from_logits(logits)
                 sym = dec.decode_symbol(freq)
                 out.append(sym)
+            opt.lr = lr * (0.7 + 0.3 * max(0.0, 1.0 - i / max(1, nbytes - 1)))
             _train_step(model, opt, logits, _cache, sym)
         else:
             with torch.inference_mode():
