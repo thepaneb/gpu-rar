@@ -669,7 +669,7 @@ def op_un7z(entrada, saida=None, limite_mib: float = 2048.0, progresso=None) -> 
     }
 
 def op_neural(acao: str, entrada, saida=None, mode: str = "adaptive", ctx: int = 16,
-              hidden: int = 64, seed: int = 1337, lr: float = 0.01, mix: bool = False,
+              hidden: int = 64, seed: int = 1337, lr: float = 0.01, mix: bool = True, steps: int = 1,
               limite_mib: float = 64.0, progresso=None) -> dict:
     from . import neural
     entrada = Path(entrada)
@@ -678,7 +678,8 @@ def op_neural(acao: str, entrada, saida=None, mode: str = "adaptive", ctx: int =
     t0 = time.perf_counter()
     if acao == "compress":
         out = neural.compress_neural(dados, mode=mode, ctx=int(ctx), hidden=int(hidden),
-                                     seed=int(seed), lr=float(lr), mix=bool(mix), progresso=progresso)
+                                     seed=int(seed), lr=float(lr), mix=bool(mix), steps=int(steps),
+                                     progresso=progresso)
         saida.write_bytes(out)
         razao = (len(dados) / len(out)) if out else 0.0
     elif acao == "decompress":
@@ -700,7 +701,7 @@ def op_neural(acao: str, entrada, saida=None, mode: str = "adaptive", ctx: int =
         "entrada_bytes": tam_in, "saida_bytes": tam_out,
         "razao": round(razao, 4), "tempo_ms": round(dt * 1000, 2), "mib_s": round(mib_s, 3),
         "ctx": int(ctx), "hidden": int(hidden), "seed": int(seed), "lr": float(lr),
-        "codec": "neural", "mix": bool(mix),
+        "codec": "neural", "mix": bool(mix), "steps": int(steps),
     }
 
 

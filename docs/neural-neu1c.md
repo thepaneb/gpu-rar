@@ -94,11 +94,23 @@ Leitura: NEUR1 demonstra potencial de ratio em dados previsíveis; C é muito ma
 4. Integração opcional como codec experimental no `.gpurar` (sem afetar codecs padrão).
 5. Pré-treino pequeno + adaptação online (deltas compactos).
 
-## Plano VER6 (rascunho)
+## Plano VER6 (status)
 
-- **Objetivo**: +ratio em texto/log/código sem regredir JSON/binário/aleatório (>2%).
-- **Formato**: bump para VER6; decoder VER5 continua lendo blobs antigos; encoder padrão emite VER6.
-- **Modelo**: contexto efetivo maior (hash + byte anterior), MLP pequeno ou GRU-lite em ponto fixo (C) / equivalente em Python; init determinística por seed.
-- **Mixer**: ordem-0..4 + match longo + especialista repeat/LZ-curto; gating por confiança + tabela por contexto; update por log-loss.
-- **Treino**: 1 passo Adam (lr=0.01, schedule 0.7..1.0) default; `--steps 2` só experimental.
-- **Validação**: roundtrip, golden vectors (Python/C/core), benchmark fixo (texto/log/código/JSON/binário/aleatório), critério de não-regressão.
+- [x] **Formato**: VER6 no encoder; decoder aceita VER5/VER6 (gate de versão).
+- [x] **Match model com confiança por run** (mixer v2): o especialista de match agora
+  guarda `(predição, acertos consecutivos)` e sobe a confiança com o run
+  (`min(0.95, 0.62 + 0.08*run)`), atualizado igual no encoder e decoder.
+- [x] **Especialista de run** no mixer (mascarado quando não há repetição real).
+- [x] **`--steps N`** (1..4, EXPERIMENTAL): passos de treino por byte, gravados nos
+  bits 4-5 do campo `flags` (default 1; 2+ não ganhou no benchmark).
+- [x] **Golden vectors**: NEUR1 VER6 em `tests/test_neural.py`; NEU1C em
+  `tests/test_neural.py` e `tests/test_codecs.py` (decode via codec 31).
+- [x] **Política de compat**: NEUR1 é experimental; o gate aceita VER5/VER6, mas
+  blobs antigos não são garantidos quando modelo/mixer mudam (o golden vector pina
+  o comportamento atual). NEU1C VER1 é estável via golden/core.
+- [ ] **Modelo com contexto efetivo maior**: experimentado (`ctx=32/64`,
+  `hidden=128`); melhorou texto mas piorou log/código, então o default segue
+  `ctx=16/hidden=64` (configurável na CLI).
+
+Benchmark fixo usado como critério (>2% de regressão): texto, log, código, JSON,
+binário e aleatório (2 KB / 1 KB).

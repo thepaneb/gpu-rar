@@ -140,11 +140,13 @@ def _probs_mix(neural_logits: torch.Tensor, tables, prev1: int, prev2: int, mw_t
         h3 = ((prev3 * 2246822519) ^ (prev2 * 3266489917) ^ (prev1 * 668265263)) & 4095
         p3 = _norm_probs(torch.tensor(o3[h3], dtype=torch.float32))
         key = (prev3, prev2, prev1)
-        pred = match_tbl.get(key)
-        match_hit = pred is not None
+        entry = match_tbl.get(key)
+        match_hit = entry is not None
         if match_hit:
-            p4 = torch.full((256,), 1.0 / 2048.0)
-            p4[pred] = 0.85
+            pred, run = entry
+            conf4 = min(0.95, 0.62 + 0.08 * run)  # mais confiante quando o match vem acertando
+            p4 = torch.full((256,), 1.0 / 4096.0)
+            p4[pred] = conf4
             p4 = _norm_probs(p4)
         else:
             p4 = torch.full((256,), 1.0 / 256.0)
@@ -373,13 +375,16 @@ def _train_step(model: _ByteMLP, opt: _AdamManual, logits: torch.Tensor, cache, 
 
 def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
                     hidden: int = 64, seed: int = 1337,
-                    lr: float = 0.01, mix: bool = True, progresso=None) -> bytes:
+                    lr: float = 0.01, mix: bool = True, steps: int = 1,
+                    progresso=None) -> bytes:
     mode = str(mode).lower()
     mode_id = _mode_id(mode)
     if not (1 <= ctx <= 64):
         raise ValueError("ctx deve estar entre 1 e 64")
     if not (8 <= hidden <= 512):
         raise ValueError("hidden deve estar entre 8 e 512")
+    if not (1 <= steps <= 4):
+        raise ValueError("steps deve estar entre 1 e 4")
     device = torch.device("cpu")
     model = _init_model(ctx, hidden, seed, device)
     opt = _AdamManual(model.parameters(), lr=lr, betas=(0.9, 0.99), eps=1e-5) if mode == "adaptive" else None
@@ -407,6 +412,9 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
                 enc.encode_symbol(freq, byte)
             opt.lr = lr * (0.7 + 0.3 * max(0.0, 1.0 - i / max(1, len(data) - 1)))
             _train_step(model, opt, logits, _cache, byte)
+            for _extra in range(steps - 1):
+                logits_x, _cache_x = model.forward_with_cache(ctx_t)
+                _train_step(model, opt, logits_x, _cache_x, byte)
         else:
             with torch.inference_mode():
                 logits = model.logits_only(ctx_t)
@@ -424,13 +432,19 @@ def compress_neural(data: bytes, mode: str = "adaptive", ctx: int = 16,
             o2[h2][byte] += 1
             h3 = ((prev3 * 2246822519) ^ (prev2 * 3266489917) ^ (prev1 * 668265263)) & 4095
             o3[h3][byte] += 1
-            match_tbl[(prev3, prev2, prev1)] = byte
+            _mkey = (prev3, prev2, prev1)
+            _ment = match_tbl.get(_mkey)
+            if _ment is not None:
+                _pred, _run = _ment
+                match_tbl[_mkey] = (_pred, _run + 1 if _pred == byte else 0)
+            else:
+                match_tbl[_mkey] = (byte, 0)
             prev3, prev2, prev1 = prev2, prev1, byte
         ctx_buf = ctx_buf[1:] + [byte]
         if progresso is not None and (i % 1024 == 0 or i == n - 1):
             progresso(i + 1, n)
     payload = enc.finish()
-    flags = 1 if mix else 0
+    flags = (1 if mix else 0) | ((steps - 1) << 4)  # bits 0 = mix; bits 4-5 = steps-1
     header = struct.pack("<5sBBBBBIQ", MAGIC, VER, mode_id, flags, ctx, hidden, seed & 0xFFFFFFFF, n)
     return header + payload
 
@@ -442,9 +456,10 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
         raise ValueError("NEUR1: stream truncado")
     magic, ver, mode_id, flags, ctx, hidden, seed, nbytes = struct.unpack("<5sBBBBBIQ", blob[:hdr_size])
     mix = bool(flags & 1)
+    steps = ((flags >> 4) & 3) + 1
     if magic != MAGIC:
         raise ValueError("NEUR1: magic inválido")
-    if ver != VER:
+    if ver not in VER_COMPAT:
         raise ValueError(f"NEUR1: versão não suportada ({ver})")
     mode = _mode_name(mode_id)
     if nbytes > limite:
@@ -478,6 +493,9 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
                 out.append(sym)
             opt.lr = lr * (0.7 + 0.3 * max(0.0, 1.0 - i / max(1, nbytes - 1)))
             _train_step(model, opt, logits, _cache, sym)
+            for _extra in range(steps - 1):
+                logits_x, _cache_x = model.forward_with_cache(ctx_t)
+                _train_step(model, opt, logits_x, _cache_x, sym)
         else:
             with torch.inference_mode():
                 logits = model.logits_only(ctx_t)
@@ -497,7 +515,13 @@ def decompress_neural(blob: bytes, limite: int = 64 * 1024 * 1024,
             o2[h2][sym] += 1
             h3 = ((prev3 * 2246822519) ^ (prev2 * 3266489917) ^ (prev1 * 668265263)) & 4095
             o3[h3][sym] += 1
-            match_tbl[(prev3, prev2, prev1)] = sym
+            _mkey = (prev3, prev2, prev1)
+            _ment = match_tbl.get(_mkey)
+            if _ment is not None:
+                _pred, _run = _ment
+                match_tbl[_mkey] = (_pred, _run + 1 if _pred == sym else 0)
+            else:
+                match_tbl[_mkey] = (sym, 0)
             prev3, prev2, prev1 = prev2, prev1, sym
         ctx_buf = ctx_buf[1:] + [sym]
         if progresso is not None and (i % 1024 == 0 or i == nbytes - 1):

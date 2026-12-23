@@ -234,7 +234,8 @@ def _rodar_neural(args: argparse.Namespace) -> int:
     from . import ops
     r = ops.op_neural(args.acao, args.entrada, saida=args.saida, mode=args.modo,
                       ctx=args.ctx, hidden=args.hidden, seed=args.seed, lr=args.lr,
-                      mix=args.mix, limite_mib=args.limite_mib, progresso=_progresso(args, "neural"))
+                      mix=args.mix, steps=args.steps, limite_mib=args.limite_mib,
+                      progresso=_progresso(args, "neural"))
     txt = (f"{r['entrada']} -> {r['saida']}: {r['entrada_bytes']} -> {r['saida_bytes']} bytes "
            f"(razão {r['razao']:.3f}x, {r['mib_s']:.3f} MiB/s, {r['tempo_ms']:.0f} ms, "
            f"neural/{r['modo']}, ctx={r['ctx']}, hidden={r['hidden']})")
@@ -426,6 +427,8 @@ def main(argv: list[str] | None = None) -> int:
     pneu.add_argument("--seed", type=int, default=1337, help="seed dos pesos (default 1337)")
     pneu.add_argument("--lr", type=float, default=0.01, help="taxa de aprendizado (adaptive)")
     pneu.add_argument("--no-mix", action="store_false", dest="mix", default=True, help="desativa mistura de especialistas (padrão: ativada)")
+    pneu.add_argument("--steps", type=int, default=1, choices=(1, 2, 3, 4),
+                      help="passos de treino por byte (EXPERIMENTAL; default 1)")
     pneu.add_argument("--limite-mib", type=float, default=64.0, help="limite de expansão (decompress)")
     _add_json(pneu)
     _add_progresso(pneu)

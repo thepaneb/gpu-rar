@@ -72,6 +72,17 @@ def main() -> int:
         checa(p.returncode == 0 and (td / "out.bin").read_bytes() == inp.read_bytes(),
               f"CLI smoke via python (rc={p.returncode} err={p.stderr.strip()[:120]})")
 
+    # Golden vector NEUR1 (VER6): bitstream fixo para params fixos.
+    # Pin do comportamento experimental; se o formato/modelo mudar, atualize o golden.
+    golden_neur1 = bytes.fromhex(
+        "4e455552310601010408070000003c00000000000000414e2a415627117d"
+        "7a41acea93d9f5549826a2d50cc7cea877fe"
+    )
+    golden_data = b"ABCabc123 " * 6
+    b1 = compress_neural(golden_data, mode="adaptive", ctx=4, hidden=8, seed=7, lr=0.05)
+    checa(b1 == golden_neur1, f"NEUR1 golden: encoder determinístico (len={len(b1)})")
+    checa(decompress_neural(golden_neur1, lr=0.05).data == golden_data, "NEUR1 golden: decode ok")
+
     # interop C (NEU1C) via binario nativo + golden vector
     from gpurar.neural import compress_neural_c, decompress_neural_c, is_neural_c_blob
     exe = RAIZ / 'native' / ('neural1c.exe' if os.name == 'nt' else 'neural1c')
