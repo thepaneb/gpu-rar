@@ -28,7 +28,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 MAGIC = b"NEUR1"
-VER = 5
+VER = 6
+VER_COMPAT = {5, 6}
 MAGIC_C = b"NEU1C\0"
 VER_C = 1
 MODE_STATIC = 0
