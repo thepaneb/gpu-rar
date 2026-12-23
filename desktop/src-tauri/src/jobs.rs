@@ -50,6 +50,8 @@ pub struct JobSpec {
     pub formato: Option<String>,
     #[serde(default)]
     pub frame: Option<bool>,
+    #[serde(default)]
+    pub variante: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -377,6 +379,9 @@ pub fn montar_args(job: &JobSpec) -> Result<Vec<String>, String> {
             }
             a.extend(["neural".into(), "compress".into(), job.entradas[0].clone()]);
             push_saida(&mut a, "-o");
+            if let Some(v) = &job.variante {
+                a.extend(["--variante".into(), v.clone()]);
+            }
         }
         "neural_decompress" => {
             if job.entradas.len() != 1 {
@@ -423,7 +428,7 @@ mod tests {
             saida: Some("saida.bin".into()),
             motor: None, parsing: None, podar: None, iteracoes: None, workers: None,
             chunk_mib: None, algoritmo: None, nivel: None, filtro: None,
-            metodo: None, limite_mib: None, formato: None, frame: None,
+            metodo: None, limite_mib: None, formato: None, frame: None, variante: None,
         }
     }
 
@@ -557,6 +562,7 @@ mod tests {
             motor: Some("cpu".into()), parsing: None, podar: None, iteracoes: None,
             workers: None, chunk_mib: Some(1.0), algoritmo: Some(2), nivel: None,
             filtro: None, metodo: None, limite_mib: None, formato: None, frame: None,
+            variante: None,
         };
         let args = montar_args(&jc).unwrap();
         let r = rodar_processo(&bin, &args).unwrap();
@@ -570,6 +576,7 @@ mod tests {
             motor: Some("cpu".into()), parsing: None, podar: None, iteracoes: None,
             workers: None, chunk_mib: None, algoritmo: None, nivel: None,
             filtro: None, metodo: None, limite_mib: Some(1024), formato: None, frame: None,
+            variante: None,
         };
         let r = rodar_processo(&bin, &montar_args(&jd).unwrap()).unwrap();
         assert_eq!(r.codigo, 0, "stdout={} stderr={}", r.stdout, r.stderr);

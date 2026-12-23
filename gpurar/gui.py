@@ -158,6 +158,7 @@ class App:
         self.filtro = tk.StringVar(value="none")
         self.formato = tk.StringVar(value="auto")
         self.frame = tk.BooleanVar(value=False)
+        self.variante = tk.StringVar(value="equilibrado")
         self.limite = tk.StringVar(value="1024")
         self.streams = tk.IntVar(value=1)
         self.parsing = tk.StringVar(value="guloso")
@@ -256,8 +257,12 @@ class App:
                      values=tuple(fmt_vals)).grid(row=1, column=1, padx=(4, 10), pady=(6, 0), sticky="w")
         ttk.Checkbutton(opt2, text="Frame LZ4/Snappy (codec)", variable=self.frame).grid(
             row=1, column=2, columnspan=4, padx=(4, 10), pady=(6, 0), sticky="w")
+        ttk.Label(opt2, text="Variante neural:").grid(row=1, column=6, sticky="w", pady=(6, 0))
+        ttk.Combobox(opt2, textvariable=self.variante, state="readonly", width=12,
+                     values=("equilibrado", "texto", "log", "rapido")).grid(
+            row=1, column=7, padx=(4, 10), pady=(6, 0), sticky="w")
         ttk.Label(opt2, text="Operações codec/contêiner usam algoritmo/nível/filtro/motor acima",
-                  foreground="#666").grid(row=1, column=6, columnspan=4, sticky="w", pady=(6, 0))
+                  foreground="#666").grid(row=2, column=0, columnspan=8, sticky="w", pady=(6, 0))
 
         colunas = ("op", "entrada", "saida", "status", "razao", "tempo")
         qf = ttk.Frame(frm)
@@ -475,6 +480,7 @@ class App:
                 "filtro": self.filtro.get() or "none",
                 "formato": self.formato.get().strip() or "auto",
                 "frame": bool(self.frame.get()),
+                "variante": self.variante.get() or "equilibrado",
                 "limite_mib": float(str(self.limite.get()).strip() or "1024"),
             }
         except ValueError as e:
@@ -525,6 +531,8 @@ class App:
             p["limite_mib"] = opcoes["limite_mib"]
         if c == "neural":
             p["limite_mib"] = opcoes["limite_mib"]
+            if op == "neural_compress":
+                p["variante"] = opcoes.get("variante", "equilibrado")
         if c == "tar":
             p["nivel"] = opcoes["nivel"]
             p["formato"] = fmt

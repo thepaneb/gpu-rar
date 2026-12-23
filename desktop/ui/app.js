@@ -85,7 +85,7 @@
     nivel: $("cfg-nivel"), filtro: $("cfg-filtro"),
     parsing: $("cfg-parsing"), podar: $("cfg-podar"), iteracoes: $("cfg-iteracoes"),
     workers: $("cfg-workers"), chunk: $("cfg-chunk"), limite: $("cfg-limite"), metodo: $("cfg-metodo"),
-    formato: $("cfg-formato"), frame: $("cfg-frame"),
+    formato: $("cfg-formato"), frame: $("cfg-frame"), variante: $("cfg-variante"),
   };
 
   // ------------------------------------------------------------------ utils
@@ -233,6 +233,7 @@
     el.metodo.value = c.metodo;
     el.formato.value = FORMATOS.includes(c.formato) ? c.formato : "auto";
     el.frame.checked = Boolean(c.frame);
+    el.variante.value = c.variante || "equilibrado";
   }
   function aplicaPerfil(nome) {
     if (nome === "personalizado" || !PERFIS[nome]) {
@@ -258,6 +259,7 @@
       metodo: el.metodo.value,
       formato: el.formato.value,
       frame: Boolean(el.frame.checked),
+      variante: el.variante.value,
     };
     if (!FORMATOS.includes(c.formato)) return false;
     if (!Number.isFinite(c.nivel) || c.nivel < 0 || c.nivel > 31) return false;
@@ -274,7 +276,7 @@
   }
   function ligarOpcoes() {
     el.perfil.addEventListener("change", () => aplicaPerfil(el.perfil.value));
-    for (const x of [el.motor, el.algoritmo, el.nivel, el.filtro, el.parsing, el.podar, el.iteracoes, el.workers, el.chunk, el.limite, el.metodo, el.formato, el.frame]) {
+    for (const x of [el.motor, el.algoritmo, el.nivel, el.filtro, el.parsing, el.podar, el.iteracoes, el.workers, el.chunk, el.limite, el.metodo, el.formato, el.frame, el.variante]) {
       x.addEventListener("change", () => {
         if (!lerControles()) {
           toast("Valor inválido nas opções — ajuste os campos", "erro");
@@ -454,6 +456,7 @@
       limite_mib: Number(c.limite),
       formato: c.formato || "auto",
       frame: Boolean(c.frame),
+      variante: c.variante || "equilibrado",
     };
   }
   function mensagemErroResultado(res) {

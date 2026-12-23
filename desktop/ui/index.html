@@ -252,6 +252,15 @@
               <span>Frame de codec</span>
               <label class="inline-check"><input id="cfg-frame" type="checkbox" /> Frame LZ4/Snappy</label>
             </label>
+            <label class="field">
+              <span>Variante neural</span>
+              <select id="cfg-variante" title="Preset de ctx/hidden para compressão neural experimental">
+                <option value="equilibrado">Equilibrado (16/64)</option>
+                <option value="texto">Texto (64/128)</option>
+                <option value="log">Log (32/64)</option>
+                <option value="rapido">Rápido (8/32)</option>
+              </select>
+            </label>
           </div>
           <small class="hint">Formato vale para contêiner/tar/untar; frame vale para as operações de codec (LZ4/Snappy, sem filtro).</small>
           <label class="field">
