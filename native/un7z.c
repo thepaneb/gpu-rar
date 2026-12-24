@@ -32,6 +32,7 @@
 #include "7zAlloc.h"
 #include "7zCrc.h"
 #include "7zFile.h"
+#include "7zAes.h"
 
 static void *SzAlloc_Impl(ISzAllocPtr p, size_t size) { (void)p; return malloc(size); }
 static void SzFree_Impl(ISzAllocPtr p, void *address) { (void)p; free(address); }
@@ -277,8 +278,43 @@ fail:
 static void usage(void) {
     fprintf(stderr,
         "uso:\n"
-        "  un7z list <arquivo.7z>\n"
-        "  un7z extract <arquivo.7z> <saida_dir> [--limite-mib N]\n");
+        "  un7z list <arquivo.7z> [--senha SENHA]\n"
+        "  un7z extract <arquivo.7z> <saida_dir> [--limite-mib N] [--senha SENHA]\n");
+}
+
+static Byte *utf8_to_utf16le(const char *s, size_t *outBytes) {
+    /* minimal UTF-8 -> UTF-16LE (BMP + surrogate pairs not expected for passwords, but handle basic) */
+    size_t cap = (strlen(s) + 1) * 4;
+    Byte *buf = (Byte *)malloc(cap);
+    size_t n = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    if (!buf) return NULL;
+    while (*p) {
+        unsigned int cp = 0;
+        if (*p < 0x80) { cp = *p++; }
+        else if ((*p & 0xE0) == 0xC0) { cp = (*p & 0x1F) << 6; p++; if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F); p++; } }
+        else if ((*p & 0xF0) == 0xE0) { cp = (*p & 0x0F) << 12; p++; if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F) << 6; p++; } if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F); p++; } }
+        else if ((*p & 0xF8) == 0xF0) { cp = (*p & 0x07) << 18; p++; if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F) << 12; p++; } if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F) << 6; p++; } if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F); p++; } }
+        else { cp = 0xFFFD; p++; }
+        if (cp <= 0xFFFF) {
+            buf[n++] = (Byte)(cp & 0xFF);
+            buf[n++] = (Byte)((cp >> 8) & 0xFF);
+        } else {
+            unsigned int v = cp - 0x10000;
+            unsigned int hi = 0xD800 + ((v >> 10) & 0x3FF);
+            unsigned int lo = 0xDC00 + (v & 0x3FF);
+            buf[n++] = (Byte)(hi & 0xFF); buf[n++] = (Byte)((hi >> 8) & 0xFF);
+            buf[n++] = (Byte)(lo & 0xFF); buf[n++] = (Byte)((lo >> 8) & 0xFF);
+        }
+    }
+    *outBytes = n;
+    return buf;
+}
+
+static void set_password_utf8(const char *senha) {
+    size_t n = 0;
+    Byte *b = utf8_to_utf16le(senha, &n);
+    if (b) { SzSetPassword(b, n); free(b); }
 }
 
 int main(int argc, char **argv) {
@@ -286,8 +322,15 @@ int main(int argc, char **argv) {
     if (argc < 3) { usage(); return 1; }
     cmd = argv[1];
     if (strcmp(cmd, "list") == 0) {
-        if (argc != 3) { usage(); return 1; }
-        return do_list(argv[2]);
+        const char *arq; int i;
+        if (argc < 3) { usage(); return 1; }
+        arq = argv[2];
+        for (i = 3; i < argc; i++) {
+            if (strcmp(argv[i], "--senha") == 0 && i + 1 < argc) { set_password_utf8(argv[++i]); }
+            else if (strncmp(argv[i], "-p", 2) == 0 && argv[i][2]) { set_password_utf8(argv[i] + 2); }
+            else { fprintf(stderr, "erro: argumento desconhecido: %s\n", argv[i]); return 1; }
+        }
+        return do_list(arq);
     } else if (strcmp(cmd, "extract") == 0) {
         const char *arq; const char *outdir; unsigned long long lim = 2048ULL;
         int i;
@@ -295,6 +338,8 @@ int main(int argc, char **argv) {
         arq = argv[2]; outdir = argv[3];
         for (i = 4; i < argc; i++) {
             if (strcmp(argv[i], "--limite-mib") == 0 && i + 1 < argc) { lim = strtoull(argv[++i], NULL, 10); }
+            else if (strcmp(argv[i], "--senha") == 0 && i + 1 < argc) { set_password_utf8(argv[++i]); }
+            else if (strncmp(argv[i], "-p", 2) == 0 && argv[i][2]) { set_password_utf8(argv[i] + 2); }
             else { fprintf(stderr, "erro: argumento desconhecido: %s\n", argv[i]); return 1; }
         }
         return do_extract(arq, outdir, lim);

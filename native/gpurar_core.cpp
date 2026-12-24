@@ -2297,6 +2297,33 @@ static std::string _7z_name_utf8(const CSzArEx *db, UInt32 i) {
     return out;
 }
 
+extern "C" void SzSetPassword(const unsigned char *pass, size_t size);
+static void _7z_set_password_utf8(const char* senha) {
+    if (!senha || !*senha) { SzSetPassword(NULL, 0); return; }
+    /* UTF-8 -> UTF-16LE */
+    std::vector<Byte> out;
+    const unsigned char* p = (const unsigned char*)senha;
+    while (*p) {
+        unsigned int cp = 0;
+        if (*p < 0x80) { cp = *p++; }
+        else if ((*p & 0xE0) == 0xC0) { cp = (*p & 0x1F) << 6; p++; if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F); p++; } }
+        else if ((*p & 0xF0) == 0xE0) { cp = (*p & 0x0F) << 12; p++; if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F) << 6; p++; } if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F); p++; } }
+        else if ((*p & 0xF8) == 0xF0) { cp = (*p & 0x07) << 18; p++; if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F) << 12; p++; } if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F) << 6; p++; } if ((*p & 0xC0) == 0x80) { cp |= (*p & 0x3F); p++; } }
+        else { cp = 0xFFFD; p++; }
+        if (cp <= 0xFFFF) { out.push_back((Byte)(cp & 0xFF)); out.push_back((Byte)((cp >> 8) & 0xFF)); }
+        else { unsigned int v = cp - 0x10000; unsigned int hi = 0xD800 + ((v >> 10) & 0x3FF); unsigned int lo = 0xDC00 + (v & 0x3FF);
+            out.push_back((Byte)(hi & 0xFF)); out.push_back((Byte)((hi >> 8) & 0xFF));
+            out.push_back((Byte)(lo & 0xFF)); out.push_back((Byte)((lo >> 8) & 0xFF)); }
+    }
+    SzSetPassword(out.empty() ? NULL : &out[0], out.size());
+}
+
+GPURAR_EXPORT int GPURAR_API(7z_definir_senha)(const char* senha_utf8) {
+    try { _7z_set_password_utf8(senha_utf8); return 0; }
+    catch (const std::exception& e) { g_erro = e.what(); return 1; }
+    catch (...) { g_erro = "erro desconhecido"; return 1; }
+}
+
 GPURAR_EXPORT int GPURAR_API(7z_extrair)(const char* arquivo, const char* saida_dir, uint64_t limite_mib) {
     try {
         if (!arquivo || !*arquivo) throw std::runtime_error("arquivo vazio");
@@ -2354,11 +2381,14 @@ GPURAR_EXPORT int GPURAR_API(7z_extrair)(const char* arquivo, const char* saida_
         SzArEx_Free(&db, alloc);
         ISzAlloc_Free(alloc, lookStream.buf);
         File_Close(&archiveStream.file);
+        SzSetPassword(NULL,0);
         return 0;
     } catch (const std::exception& e) {
+        SzSetPassword(NULL,0);
         g_erro = e.what();
         return 1;
     } catch (...) {
+        SzSetPassword(NULL,0);
         g_erro = "erro desconhecido";
         return 1;
     }

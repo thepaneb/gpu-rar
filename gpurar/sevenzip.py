@@ -48,6 +48,11 @@ def _core_lib():
             lib.gpurar_core_7z_listar.restype = ctypes.c_int
         except Exception:
             pass
+        try:
+            lib.gpurar_core_7z_definir_senha.argtypes = [ctypes.c_char_p]
+            lib.gpurar_core_7z_definir_senha.restype = ctypes.c_int
+        except Exception:
+            pass
         return lib
     except Exception:
         return None
@@ -66,35 +71,51 @@ def _parse_lista(txt: str) -> list[Entrada7z]:
     return out
 
 
-def listar_7z(arquivo: str | os.PathLike) -> list[Entrada7z]:
+def _set_senha(lib, senha: str | None):
+    if lib is None or not hasattr(lib, "gpurar_core_7z_definir_senha"):
+        return
+    if senha is None:
+        lib.gpurar_core_7z_definir_senha(None)
+    else:
+        lib.gpurar_core_7z_definir_senha(str(senha).encode("utf-8"))
+
+
+def listar_7z(arquivo: str | os.PathLike, *, senha: str | None = None) -> list[Entrada7z]:
     lib = _core_lib()
     if lib is not None and hasattr(lib, "gpurar_core_7z_listar"):
+        _set_senha(lib, senha)
         p = ctypes.c_void_p(); n = ctypes.c_uint64(0)
         rc = lib.gpurar_core_7z_listar(str(arquivo).encode("utf-8"), ctypes.byref(p), ctypes.byref(n))
         if rc == 0:
             txt = ctypes.string_at(p, n.value).decode("utf-8", "replace")
             lib.gpurar_core_free(p)
+            _set_senha(lib, None)
             return _parse_lista(txt)
         err = lib.gpurar_core_ultimo_erro()
         msg = err.decode("utf-8", "replace") if err else "erro desconhecido"
+        _set_senha(lib, None)
         raise RuntimeError(f"falha ao listar 7z (core): {msg}")
 
     exe = _exe_un7z()
-    r = subprocess.run([str(exe), "list", str(arquivo)], capture_output=True, text=True)
+    cmd = [str(exe), "list", str(arquivo)]
+    if senha: cmd += ["--senha", str(senha)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         msg = (r.stderr or r.stdout or "").strip()
         raise RuntimeError(f"falha ao listar 7z: {msg}")
     return _parse_lista(r.stdout)
 
 
-def extrair_7z(arquivo: str | os.PathLike, saida: str | os.PathLike, *, limite_mib: int = 2048) -> list[str]:
+def extrair_7z(arquivo: str | os.PathLike, saida: str | os.PathLike, *, limite_mib: int = 2048, senha: str | None = None) -> list[str]:
     saida = Path(saida)
     saida.mkdir(parents=True, exist_ok=True)
     # prefere core DLL
     lib = _core_lib()
     if lib is not None:
+        _set_senha(lib, senha)
         rc = lib.gpurar_core_7z_extrair(str(arquivo).encode("utf-8"), str(saida).encode("utf-8"), int(limite_mib))
         if rc == 0:
+            _set_senha(lib, None)
             nomes: list[str] = []
             for p in sorted(saida.rglob("*")):
                 if p.is_file():
@@ -102,11 +123,13 @@ def extrair_7z(arquivo: str | os.PathLike, saida: str | os.PathLike, *, limite_m
             return nomes
         err = lib.gpurar_core_ultimo_erro()
         msg = err.decode("utf-8", "replace") if err else "erro desconhecido"
+        _set_senha(lib, None)
         raise RuntimeError(f"falha ao extrair 7z (core): {msg}")
 
     # fallback exe
     exe = _exe_un7z()
     cmd = [str(exe), "extract", str(arquivo), str(saida), "--limite-mib", str(int(limite_mib))]
+    if senha: cmd += ["--senha", str(senha)]
     r = subprocess.run(cmd, capture_output=True, text=True)
     if r.returncode != 0:
         msg = (r.stderr or r.stdout or "").strip()

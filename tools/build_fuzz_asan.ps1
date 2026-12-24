@@ -91,7 +91,7 @@ try {
         "third_party\lzma\Ppmd8Enc.c"
         "third_party\lzma\Ppmd8Dec.c"
         "third_party\lzma\7zCrc.c"
-        "third_party\lzma\7zCrcOpt.c"
+        "third_party\lzma\7zCrcOpt.c "third_party\lzma\Aes.c" "third_party\lzma\AesOpt.c" "third_party\lzma\7zAes.c""
         "third_party\lzma\CpuArch.c"
         "third_party\lzma\XzCrc64.c", "third_party\lzma\XzCrc64Opt.c"
         "third_party\lzma\Sha256.c"

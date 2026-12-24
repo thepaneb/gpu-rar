@@ -20,12 +20,16 @@
 #include "Ppmd7.h"
 #endif
 
+#include "7zAes.h"
+#include "Aes.h"
+
 #define k_Copy 0
 #ifndef Z7_NO_METHOD_LZMA2
 #define k_LZMA2 0x21
 #endif
 #define k_LZMA  0x30101
 #define k_BCJ2  0x303011B
+#define k_AES  0x06F10701
 
 #if !defined(Z7_NO_METHODS_FILTERS)
 #define Z7_USE_BRANCH_FILTER
@@ -256,8 +260,16 @@ static SRes SzDecodeLzma2(const Byte *props, unsigned propsSize, UInt64 inSize, 
 
       if (status == LZMA_STATUS_FINISHED_WITH_MARK)
       {
-        if (outSize != state.decoder.dicPos || inSize != 0)
+        if (outSize != state.decoder.dicPos)
           res = SZ_ERROR_DATA;
+        else if (inSize != 0)
+        {
+          /* AES-CBC padding pode deixar bytes zero no final do pack stream */
+          const Byte *tail = (const Byte *)inBuf + inProcessed;
+          size_t rem = (size_t)inSize;
+          size_t k;
+          for (k = 0; k < rem; k++) { if (tail[k] != 0) { res = SZ_ERROR_DATA; break; } }
+        }
         break;
       }
 
@@ -327,11 +339,24 @@ static BoolInt IS_SUPPORTED_CODER(const CSzCoderInfo *c)
 
 #define IS_BCJ2(c) ((c)->MethodID == k_BCJ2 && (c)->NumStreams == 4)
 
+static const Byte *g_7zPassword = NULL;
+static size_t g_7zPasswordSize = 0;
+
+void SzSetPassword(const Byte *pass, size_t size)
+{
+  g_7zPassword = pass;
+  g_7zPasswordSize = size;
+}
+
 static SRes CheckSupportedFolder(const CSzFolder *f)
 {
   if (f->NumCoders < 1 || f->NumCoders > 4)
     return SZ_ERROR_UNSUPPORTED;
-  if (!IS_SUPPORTED_CODER(&f->Coders[0]))
+  if (f->NumCoders == 2 && (UInt32)f->Coders[0].MethodID == k_AES && IS_MAIN_METHOD((UInt32)f->Coders[1].MethodID))
+  {
+    /* Case B: [AES, main] - handled below */
+  }
+  else if (!IS_SUPPORTED_CODER(&f->Coders[0]))
     return SZ_ERROR_UNSUPPORTED;
   if (f->NumCoders == 1)
   {
@@ -346,37 +371,54 @@ static SRes CheckSupportedFolder(const CSzFolder *f)
   if (f->NumCoders == 2)
   {
     const CSzCoderInfo *c = &f->Coders[1];
-    if (
-        /* c->MethodID > (UInt32)0xFFFFFFFF || */
-        c->NumStreams != 1
-        || f->NumPackStreams != 1
-        || f->PackStreams[0] != 0
-        || f->NumBonds != 1
-        || f->Bonds[0].InIndex != 1
-        || f->Bonds[0].OutIndex != 0)
-      return SZ_ERROR_UNSUPPORTED;
-    switch ((UInt32)c->MethodID)
+    /* Case A: [main, filter] (e.g. [LZMA2, BCJ] or [LZMA2, AES]) */
+    if (IS_MAIN_METHOD((UInt32)f->Coders[0].MethodID) &&
+        c->NumStreams == 1
+        && f->NumPackStreams == 1
+        && f->PackStreams[0] == 0
+        && f->NumBonds == 1
+        && f->Bonds[0].InIndex == 1
+        && f->Bonds[0].OutIndex == 0)
     {
-    #if !defined(Z7_NO_METHODS_FILTERS)
-      case k_Delta:
-      case k_BCJ:
-      case k_PPC:
-      case k_IA64:
-      case k_SPARC:
-      case k_ARM:
-      case k_RISCV:
-    #endif
-    #ifdef Z7_USE_FILTER_ARM64
-      case k_ARM64:
-    #endif
-    #ifdef Z7_USE_FILTER_ARMT
-      case k_ARMT:
-    #endif
-        break;
-      default:
-        return SZ_ERROR_UNSUPPORTED;
+      switch ((UInt32)c->MethodID)
+      {
+      #if !defined(Z7_NO_METHODS_FILTERS)
+        case k_Delta:
+        case k_BCJ:
+        case k_PPC:
+        case k_IA64:
+        case k_SPARC:
+        case k_ARM:
+        case k_RISCV:
+      #endif
+      #ifdef Z7_USE_FILTER_ARM64
+        case k_ARM64:
+      #endif
+      #ifdef Z7_USE_FILTER_ARMT
+        case k_ARMT:
+      #endif
+        case k_AES:
+          return SZ_OK;
+        default:
+          return SZ_ERROR_UNSUPPORTED;
+      }
     }
-    return SZ_OK;
+    /* Case B: [AES, main] (common for encrypted 7z: AES feeds LZMA2) */
+    if (IS_MAIN_METHOD((UInt32)f->Coders[1].MethodID) &&
+        (UInt32)f->Coders[0].MethodID == k_AES &&
+        f->Coders[0].NumStreams == 1 && f->Coders[1].NumStreams == 1
+        && f->NumPackStreams == 1
+        && f->NumBonds == 1)
+    {
+      return SZ_OK;
+    }
+    /* Case B2: [AES, main] com ordem/indices alternativos */
+    if (((UInt32)f->Coders[0].MethodID == k_AES && IS_MAIN_METHOD((UInt32)f->Coders[1].MethodID)) ||
+        ((UInt32)f->Coders[1].MethodID == k_AES && IS_MAIN_METHOD((UInt32)f->Coders[0].MethodID)))
+    {
+      if (f->NumPackStreams == 1 && f->NumBonds == 1) return SZ_OK;
+    }
+    return SZ_ERROR_UNSUPPORTED;
   }
 
   #endif
@@ -409,6 +451,60 @@ static SRes CheckSupportedFolder(const CSzFolder *f)
 
 
 
+typedef struct
+{
+  ILookInStream vt;
+  const Byte *buf;
+  size_t size;
+  size_t pos;
+} CBufInStream;
+
+static SRes BufInStream_Look(const ILookInStream *pp, const void **buf, size_t *size)
+{
+  CBufInStream *p = Z7_CONTAINER_FROM_VTBL_CLS(pp, CBufInStream, vt);
+  size_t rem = p->size - p->pos;
+  if (*size > rem) *size = rem;
+  *buf = p->buf + p->pos;
+  return SZ_OK;
+}
+static SRes BufInStream_Skip(const ILookInStream *pp, size_t offset)
+{
+  CBufInStream *p = Z7_CONTAINER_FROM_VTBL_CLS(pp, CBufInStream, vt);
+  if (offset > p->size - p->pos) { p->pos = p->size; return SZ_ERROR_READ; }
+  p->pos += offset;
+  return SZ_OK;
+}
+static SRes BufInStream_Read(const ILookInStream *pp, void *buf, size_t *size)
+{
+  CBufInStream *p = Z7_CONTAINER_FROM_VTBL_CLS(pp, CBufInStream, vt);
+  size_t rem = p->size - p->pos;
+  if (*size > rem) *size = rem;
+  if (*size) memcpy(buf, p->buf + p->pos, *size);
+  p->pos += *size;
+  return SZ_OK;
+}
+static SRes BufInStream_Seek(const ILookInStream *pp, Int64 *pos, ESzSeek origin)
+{
+  CBufInStream *p = Z7_CONTAINER_FROM_VTBL_CLS(pp, CBufInStream, vt);
+  Int64 n;
+  switch (origin) {
+    case SZ_SEEK_SET: n = *pos; break;
+    case SZ_SEEK_CUR: n = (Int64)p->pos + *pos; break;
+    case SZ_SEEK_END: n = (Int64)p->size + *pos; break;
+    default: return SZ_ERROR_PARAM;
+  }
+  if (n < 0 || (size_t)n > p->size) return SZ_ERROR_PARAM;
+  p->pos = (size_t)n;
+  *pos = n;
+  return SZ_OK;
+}
+static void BufInStream_Init(CBufInStream *p, const Byte *buf, size_t size)
+{
+  p->vt.Look = BufInStream_Look; p->vt.Skip = BufInStream_Skip;
+  p->vt.Read = BufInStream_Read; p->vt.Seek = BufInStream_Seek;
+  p->buf = buf; p->size = size; p->pos = 0;
+}
+
 static SRes SzFolder_Decode2(const CSzFolder *folder,
     const Byte *propsData,
     const UInt64 *unpackSizes,
@@ -421,13 +517,66 @@ static SRes SzFolder_Decode2(const CSzFolder *folder,
   SizeT tempSizes[3] = { 0, 0, 0};
   SizeT tempSize3 = 0;
   Byte *tempBuf3 = 0;
+  /* AES support: pre-decrypt pack stream into temp buffer */
+  Byte *aesBuf = NULL;
+  SizeT aesSize = 0;
+  ILookInStreamPtr decodeInStream = inStream;
+  CBufInStream aesMem;
 
   RINOK(CheckSupportedFolder(folder))
+
+  /* 2-coder case where one coder is AES: decrypt pack stream up-front */
+  if (folder->NumCoders == 2 && ((UInt32)folder->Coders[1].MethodID == k_AES || (UInt32)folder->Coders[0].MethodID == k_AES))
+  {
+    const CSzCoderInfo *aesCoder = ((UInt32)folder->Coders[1].MethodID == k_AES) ? &folder->Coders[1] : &folder->Coders[0];
+    const UInt64 offset = packPositions[0];
+    const UInt64 inSize64 = packPositions[1] - offset;
+    SizeT inSize = (SizeT)inSize64;
+    C7zAes aes;
+    SRes res;
+    if (inSize != inSize64) return SZ_ERROR_MEM;
+    if (inSize % AES_BLOCK_SIZE != 0) return SZ_ERROR_DATA;
+    C7zAes_Init(&aes);
+    res = C7zAes_SetProps(&aes, propsData + aesCoder->PropsOffset, aesCoder->PropsSize);
+    if (res == SZ_OK)
+      res = C7zAes_SetPassword(&aes, g_7zPassword, g_7zPasswordSize, allocMain);
+    if (res == SZ_OK)
+    {
+      aesBuf = (Byte *)ISzAlloc_Alloc(allocMain, inSize ? inSize : 1);
+      if (!aesBuf) res = SZ_ERROR_MEM;
+      else aesSize = inSize;
+    }
+    if (res == SZ_OK)
+    {
+      RINOK(LookInStream_SeekTo(inStream, startPos + offset))
+      res = SzDecodeCopy(inSize64, inStream, aesBuf);
+    }
+    if (res == SZ_OK)
+    {
+      C7zAes_DeriveKey(&aes);
+      C7zAes_Decode(&aes, aesBuf, aesSize);
+      BufInStream_Init(&aesMem, aesBuf, aesSize);
+      decodeInStream = &aesMem.vt;
+      startPos = 0; /* positions now relative to decrypted buffer */
+      /* patch packPositions view by using zero offset */
+    }
+    C7zAes_Free(&aes, allocMain);
+    if (res != SZ_OK)
+    {
+      ISzAlloc_Free(allocMain, aesBuf);
+      return res;
+    }
+  }
 
   for (ci = 0; ci < folder->NumCoders; ci++)
   {
     const CSzCoderInfo *coder = &folder->Coders[ci];
 
+    if ((UInt32)coder->MethodID == k_AES)
+    {
+      if (aesBuf) continue; /* pre-decrypted */
+      return SZ_ERROR_UNSUPPORTED;
+    }
     if (IS_MAIN_METHOD((UInt32)coder->MethodID))
     {
       UInt32 si = 0;
@@ -464,32 +613,43 @@ static SRes SzFolder_Decode2(const CSzFolder *folder,
       }
       offset = packPositions[si];
       inSize = packPositions[(size_t)si + 1] - offset;
-      RINOK(LookInStream_SeekTo(inStream, startPos + offset))
-
-      if (coder->MethodID == k_Copy)
+      if (aesBuf)
       {
-        if (inSize != outSizeCur) /* check it */
-          return SZ_ERROR_DATA;
-        RINOK(SzDecodeCopy(inSize, inStream, outBufCur))
+        /* decrypted stream: whole buffer is the decrypted pack stream */
+        RINOK(LookInStream_SeekTo(decodeInStream, 0))
       }
-      else if (coder->MethodID == k_LZMA)
-      {
-        RINOK(SzDecodeLzma(propsData + coder->PropsOffset, coder->PropsSize, inSize, inStream, outBufCur, outSizeCur, allocMain))
-      }
-    #ifndef Z7_NO_METHOD_LZMA2
-      else if (coder->MethodID == k_LZMA2)
-      {
-        RINOK(SzDecodeLzma2(propsData + coder->PropsOffset, coder->PropsSize, inSize, inStream, outBufCur, outSizeCur, allocMain))
-      }
-    #endif
-    #ifdef Z7_PPMD_SUPPORT
-      else if (coder->MethodID == k_PPMD)
-      {
-        RINOK(SzDecodePpmd(propsData + coder->PropsOffset, coder->PropsSize, inSize, inStream, outBufCur, outSizeCur, allocMain))
-      }
-    #endif
       else
-        return SZ_ERROR_UNSUPPORTED;
+      {
+        RINOK(LookInStream_SeekTo(inStream, startPos + offset))
+      }
+
+      {
+        ILookInStreamPtr ds = aesBuf ? decodeInStream : inStream;
+        if (coder->MethodID == k_Copy)
+        {
+          if (inSize != outSizeCur) /* check it */
+            return SZ_ERROR_DATA;
+          RINOK(SzDecodeCopy(inSize, ds, outBufCur))
+        }
+        else if (coder->MethodID == k_LZMA)
+        {
+          RINOK(SzDecodeLzma(propsData + coder->PropsOffset, coder->PropsSize, inSize, ds, outBufCur, outSizeCur, allocMain))
+        }
+      #ifndef Z7_NO_METHOD_LZMA2
+        else if (coder->MethodID == k_LZMA2)
+        {
+          RINOK(SzDecodeLzma2(propsData + coder->PropsOffset, coder->PropsSize, inSize, ds, outBufCur, outSizeCur, allocMain))
+        }
+      #endif
+      #ifdef Z7_PPMD_SUPPORT
+        else if (coder->MethodID == k_PPMD)
+        {
+          RINOK(SzDecodePpmd(propsData + coder->PropsOffset, coder->PropsSize, inSize, ds, outBufCur, outSizeCur, allocMain))
+        }
+      #endif
+        else
+          return SZ_ERROR_UNSUPPORTED;
+      }
     }
     else if (coder->MethodID == k_BCJ2)
     {
@@ -541,6 +701,11 @@ static SRes SzFolder_Decode2(const CSzFolder *folder,
 #if defined(Z7_USE_BRANCH_FILTER)
     else if (ci == 1)
     {
+      if (coder->MethodID == k_AES)
+      {
+        if (!aesBuf) return SZ_ERROR_UNSUPPORTED; /* should have been pre-decrypted */
+        continue;
+      }
 #if !defined(Z7_NO_METHODS_FILTERS)
       if (coder->MethodID == k_Delta)
       {
@@ -624,6 +789,7 @@ static SRes SzFolder_Decode2(const CSzFolder *folder,
       return SZ_ERROR_UNSUPPORTED;
   }
 
+  ISzAlloc_Free(allocMain, aesBuf);
   return SZ_OK;
 }
 

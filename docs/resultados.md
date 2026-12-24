@@ -2878,11 +2878,15 @@ Data: **2026-12-23**.
   Delta e PPMd7 (`Z7_PPMD_SUPPORT`). Solido (bloco unico com 3 arquivos)
   tambem validado.
 - **Seguranca**: rejeita caminhos inseguros (`..`, absoluto, drive),
-  aplica `--limite-mib`, e rejeita 7z criptografado/codec desconhecido com
-  erro claro.
+  aplica `--limite-mib`, e rejeita 7z com codec desconhecido com erro claro.
+- **AES-256 (fatia)**: suporte a senha para 7z com dados criptografados
+  (AES-256-CBC + KDF SHA-256, via `SzSetPassword`/`7zAes.c`); funciona para
+  extração/listagem quando o cabeçalho não está criptografado (`-mhe-`).
+  Cabeçalho criptografado (`-mhe=on`) ainda falha na abertura.
 - **Testes**: `tests/test_7z.py` (listagem, extracao, limite, criptografado,
   core DLL direto, CLI Python/Rust e fixtures PPMd/solido/BCJ/BCJ2/Delta).
-- **Limitacoes**: sem AES/criptografia, sem multi-volume, sem escrita de 7z.
+- **Limitacoes**: AES apenas com cabeçalho não criptografado (`-mhe=on` pendente),
+  sem multi-volume, sem escrita de 7z.
 
 ### Neural (NEUR1, VER6)
 
