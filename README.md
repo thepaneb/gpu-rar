@@ -63,7 +63,7 @@ native/
   third_party/zpaq/   # libzpaq 7.15/ZPAQ vendorizado (Unlicense/dominio publico; NOJIT)
   third_party/lhasa/  # lhasa 0.4.0/LZH-LHA vendorizado (ISC; decoder de arquivos historicos)
   gpurar_core.cpp    # núcleo .gpurar alg1/alg2 + Deflate/ZIP em C++ puro (sem Python/torch)
-  gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch), fallback CPU
+  gpurar_cuda.cu     # alg1/alg2 + Deflate/ZIP CUDA nativo (sem torch) + hook BWT bzip2 (GPURAR_BZIP2_GPU); fallback CPU
   cli_rust/          # CLI nativa em Rust (Cargo, sem deps) sobre gpurar_core/CUDA dlls
 desktop/             # GUI de produto Tauri v2 (Rust + HTML/CSS/JS; desktop/README.md)
 tests/

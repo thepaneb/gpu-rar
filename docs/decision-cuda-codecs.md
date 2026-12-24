@@ -1,6 +1,6 @@
 # Decisão: kernels CUDA para os codecs modernos (Zstd, Brotli, LZMA, bzip2, PPMd…)
 
-Data: **2026-12-23**. Status: **decisão registrada** (sem implementação nesta rodada).
+Data: **2026-12-23**. Status: **opção C implementada (bzip2, BWT na GPU)**; A segue como padrão para os demais codecs.
 
 ## Contexto
 

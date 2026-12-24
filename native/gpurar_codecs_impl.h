@@ -1020,7 +1020,7 @@ const CodecDef kCodecs[] = {
     {18, "brotli", "Brotli 1.1.0 (RFC 7932, vendorizado; niveis 1..11, 0=6) - Onda 3", "MIT (vendorizado)", 'A', 1, 0, 1, 11, CODEC_FILTROS_TODOS},
     {19, "lzma", "LZMA SDK 24.09 (LZMA-alone .lzma; niveis 1..9, 0=6) - Onda 3", "dominio publico (LZMA SDK vendorizado)", 'A', 1, 0, 1, 9, CODEC_FILTROS_TODOS},
     {20, "lzma2", "LZMA2 SDK 24.09 + container .xz proprio (1 bloco, CRC64; niveis 1..9, 0=6) - Onda 3", "dominio publico SDK + xz livre", 'A', 1, 0, 1, 9, CODEC_FILTROS_TODOS},
-    {21, "bzip2", "bzip2 1.0.8 (BWT+MTF+RLE+Huffman, vendorizado; niveis 1..9, 0=9) - Onda 3", "BSD-like (vendorizado)", 'A', 1, 0, 1, 9, CODEC_FILTROS_TODOS},
+    {21, "bzip2", "bzip2 1.0.8 (BWT+MTF+RLE+Huffman vendorizado; niveis 1..9, 0=9; BWT CUDA) - Onda 3", "BSD-like (vendorizado)", 'A', 1, 1, 1, 9, CODEC_FILTROS_TODOS},
     {22, "ppmd", "PPMd var.I/Ppmd8 (7-Zip SDK vendorizado; niveis 1..5, 0=3) - Onda 3", "dominio publico (vendorizado)", 'A', 1, 0, 1, 5, CODEC_FILTROS_TODOS},
     {23, "zpaq", "ZPAQ nivel 2 / libzpaq 7.15 (context mixing, vendorizado; niveis 1..5, 0=3) - Onda 3", "Unlicense/dominio publico (vendorizado)", 'A', 1, 0, 1, 5, CODEC_FILTROS_TODOS},
     {24, "lzfse", "LZFSE (Apple, vendorizado; formato padrao) - Onda 2", "BSD-3-Clause (vendorizado)", 'A', 1, 0, 0, 0, CODEC_FILTROS_TODOS},

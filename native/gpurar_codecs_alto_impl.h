@@ -6,13 +6,14 @@
 //   20 LZMA2   - LZMA2 do mesmo SDK + container .xz proprio (streams de 1
 //                bloco, checksum CRC64, decoder aceita None/CRC32/CRC64/SHA256),
 //                niveis 1..9 (0=6)
-//   21 bzip2   - libarchive/bzip2 1.0.8 (BSD-like), niveis 1..9 (0=9)
+//   21 bzip2   - libarchive/bzip2 1.0.8 (BSD-like), niveis 1..9 (0=9);
+//                o build CUDA substitui o BWT pelo hook opcional GPURAR_BZIP2_GPU
 //   22 PPMd    - PPMd var.I (Ppmd8) do 7-Zip SDK (dominio publico), niveis
 //                1..5 (0=3); header proprio de 3 bytes (versao/ordem/mem MiB)
 //   23 ZPAQ    - libzpaq 7.15 (Unlicense/dominio publico; divsufsort MIT),
 //                niveis 1..5 (0=3), bloco ZPAQ nivel 2 padrao
 // Incluido dentro de gpurar_codecs_impl.h (namespace anonimo de gpurar_core.cpp).
-// CPU-only nesta onda.
+// CPU-only nesta onda (exceto o hook BWT CUDA opcional do bzip2).
 
 // ------------------------- helpers comuns ---------------------------------
 struct GpurarSzAllocVars {};

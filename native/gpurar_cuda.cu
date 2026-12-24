@@ -14,6 +14,9 @@
 //     - Huffman canônico (comprimentos/códigos no host, iguais ao core):
 //       histograma na GPU, ExclusiveSum dos tamanhos, atomicOr nas palavras
 //       de 32 bits e atomicMin no gap array.
+//   bzip2 (codec 21): BWT cíclico (SA sem sentinela) na GPU via hook em
+//     third_party/bzip2/blocksort.c (GPURAR_BZIP2_GPU); MTF/RLE/Huffman e
+//     decoder continuam no código vendor CPU (stream bzip2 padrão).
 //   descompressão (payload na GPU):
 //     - Huffman decode paralelo por palavra de 32 bits (contagem + scan +
 //       preenchimento, tabela de decodificação no host como no core);
@@ -1048,7 +1051,142 @@ bool bwt_decode_gpu(const int* d_bwt, int m, int primary, int64_t offset, DBuf& 
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// BWT para bzip2: rotacoes ciclicas de bytes SEM sentinela (SA + origPtr).
+// Usado pelo hook de blocksort.c quando GPURAR_BZIP2_GPU esta definido.
+// ---------------------------------------------------------------------------
+constexpr int BZ2_BWT_MIN_GPU = 32768;
+
+__global__ void k_bz2_init_rank(const uint8_t* __restrict__ in, int n,
+                                const int* __restrict__ map_t, int* __restrict__ rank) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i < n) rank[i] = map_t[(int)in[i]];
+}
+
+__global__ void k_bz2_tie_keys(const int* __restrict__ rank, int n,
+                               uint64_t* __restrict__ keys, int* __restrict__ vals) {
+    int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    keys[i] = ((uint64_t)(uint32_t)rank[i] << 32) | (uint64_t)(uint32_t)i;
+    vals[i] = i;
+}
+
+bool bz2_bwt_sort_gpu(const uint8_t* blk, int n, uint32_t* sa_out) {
+    if (n < BZ2_BWT_MIN_GPU) return false;
+    static const bool tem_device = []() {
+        int nd = 0;
+        cudaError_t e = cudaGetDeviceCount(&nd);
+        if (e != cudaSuccess) {
+            cudaGetLastError();
+            return false;
+        }
+        return nd > 0;
+    }();
+    if (!tem_device) return false;
+
+    int cnt[256];
+    std::memset(cnt, 0, sizeof(cnt));
+    for (int i = 0; i < n; ++i) ++cnt[(int)blk[i]];
+    int map_t[256];
+    int classes = 0;
+    for (int v = 0; v < 256; ++v) {
+        map_t[v] = cnt[v] ? classes++ : 0;
+    }
+    if (classes <= 1) {
+        // Bloco constante: todas as rotacoes sao iguais; qualquer ordem vale.
+        for (int i = 0; i < n; ++i) sa_out[i] = (uint32_t)i;
+        return true;
+    }
+    if (!g_pool.alocar(g_pool.t, n, 4) || !g_pool.alocar(g_pool.rank_a, n, 4) ||
+        !g_pool.alocar(g_pool.rank_b, n, 4) || !g_pool.alocar(g_pool.vals_a, n, 4) ||
+        !g_pool.alocar(g_pool.vals_b, n, 4) || !g_pool.alocar(g_pool.flag, n, 4) ||
+        !g_pool.alocar(g_pool.inc, n, 4) || !g_pool.alocar(g_pool.keys_a, n, 8) ||
+        !g_pool.alocar(g_pool.keys_b, n, 8) || !g_pool.alocar(g_pool.small2, 256, 4) ||
+        !g_pool.alocar(g_pool.in_dev, (size_t)n, 1))
+        return false;
+
+    int* d_map = g_pool.small2.ptr<int>();
+    uint8_t* d_in = g_pool.in_dev.ptr<uint8_t>();
+    if (!h2d(d_map, map_t, 256) || !h2d(d_in, blk, (size_t)n)) return false;
+
+    int* rank = g_pool.rank_a.ptr<int>();
+    int* rank_novo = g_pool.rank_b.ptr<int>();
+    uint64_t* keys_a = g_pool.keys_a.ptr<uint64_t>();
+    uint64_t* keys_b = g_pool.keys_b.ptr<uint64_t>();
+    int* vals_a = g_pool.vals_a.ptr<int>();
+    int* vals_b = g_pool.vals_b.ptr<int>();
+    int* flag = g_pool.flag.ptr<int>();
+    int* inc = g_pool.inc.ptr<int>();
+
+    k_bz2_init_rank<<<grade(n, TPB), TPB>>>(d_in, n, d_map, rank);
+    CK(cudaGetLastError());
+
+    int k = 1;
+    while (k < n && classes < n) {
+        int b = bit_width_u32((uint32_t)(classes - 1));
+        if (b < 1) b = 1;
+        k_make_keys<<<grade(n, TPB), TPB>>>(rank, n, k, b, keys_a, vals_a);
+        CK(cudaGetLastError());
+        size_t tb = 0;
+        CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, keys_a, keys_b, vals_a, vals_b, n, 0,
+                                           2 * b));
+        void* tmp = g_pool.tmp(tb);
+        if (!tmp) return false;
+        CK(cub::DeviceRadixSort::SortPairs(tmp, tb, keys_a, keys_b, vals_a, vals_b, n, 0,
+                                           2 * b));
+        k_diff_keys<<<grade(n, TPB), TPB>>>(keys_b, n, flag);
+        CK(cudaGetLastError());
+        size_t sb = 0;
+        CK(cub::DeviceScan::InclusiveSum(nullptr, sb, flag, inc, n));
+        tmp = g_pool.tmp(sb);
+        if (!tmp) return false;
+        CK(cub::DeviceScan::InclusiveSum(tmp, sb, flag, inc, n));
+        k_scatter_rank<<<grade(n, TPB), TPB>>>(vals_b, inc, n, rank_novo);
+        CK(cudaGetLastError());
+        int novo_classes = 0;
+        CK(cudaMemcpy(&novo_classes, inc + (n - 1), 4, cudaMemcpyDeviceToHost));
+        bool estavel = (novo_classes == classes);
+        classes = novo_classes;
+        std::swap(rank, rank_novo);
+        if (estavel) break;
+        k <<= 1;
+    }
+
+    int* d_sa = nullptr;
+    if (classes == n) {
+        if (!g_pool.alocar(g_pool.bwt, n, 4)) return false;
+        d_sa = g_pool.bwt.ptr<int>();
+        k_invert_rank<<<grade(n, TPB), TPB>>>(rank, n, d_sa);
+        CK(cudaGetLastError());
+    } else {
+        // Rotacoes identicas (bloco periodico): desempata pelo indice original.
+        k_bz2_tie_keys<<<grade(n, TPB), TPB>>>(rank, n, keys_a, vals_a);
+        CK(cudaGetLastError());
+        size_t tb = 0;
+        CK(cub::DeviceRadixSort::SortPairs(nullptr, tb, keys_a, keys_b, vals_a, vals_b, n, 0,
+                                           64));
+        void* tmp = g_pool.tmp(tb);
+        if (!tmp) return false;
+        CK(cub::DeviceRadixSort::SortPairs(tmp, tb, keys_a, keys_b, vals_a, vals_b, n, 0, 64));
+        d_sa = vals_b;
+    }
+    if (!d2h(sa_out, (const uint32_t*)d_sa, (size_t)n)) return false;
+    return true;
+}
+
 }  // namespace
+
+extern "C" int gpurar_bz2_gpu_bwt_hook(const unsigned char* block, int nblock,
+                                        unsigned int* fmap) {
+    if (!block || !fmap || nblock <= 0) return 0;
+    try {
+        if (!bz2_bwt_sort_gpu(block, nblock, fmap)) return 0;
+        return 1;
+    } catch (...) {
+        cudaGetLastError();
+        return 0;
+    }
+}
 
 namespace gpurar_gpu {
 

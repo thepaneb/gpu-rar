@@ -202,11 +202,12 @@ def main() -> int:
     for cid, (nome, nmin, nmax) in infos.items():
         inf = CodecInfo()
         rc = lib.gpurar_core_codec_info_por_id(cid, ctypes.byref(inf))
+        gpu_esp = 1 if cid == 21 else 0
         checa(rc == 0 and inf.implementado == 1 and campo(inf.nome) == nome and
-              inf.faixa == ord("A") and inf.gpu == 0 and
+              inf.faixa == ord("A") and inf.gpu == gpu_esp and
               inf.nivel_min == nmin and inf.nivel_max == nmax and
               inf.filtros == 0xF and lib.gpurar_core_codec_id_por_nome(nome.encode()) == cid,
-              f"codec {cid} {nome}: implementado, faixa A, gpu=0, niveis {nmin}..{nmax}, filtros 0xF")
+              f"codec {cid} {nome}: implementado, faixa A, gpu={gpu_esp}, niveis {nmin}..{nmax}, filtros 0xF")
     inf = CodecInfo()
     lib.gpurar_core_codec_info_por_id(28, ctypes.byref(inf))
     checa(inf.implementado == 1 and campo(inf.nome) == "lzh" and
@@ -496,6 +497,189 @@ def main() -> int:
         if rc == 0:
             lib.gpurar_core_free(p)
         checa(rc != 0, f"{nomes[cid]}: byte extra em stream da referencia rejeitado")
+
+    print("[bzip2 GPU (hook BWT CUDA opcional)]")
+    cuda_path = RAIZ / "native" / f"gpurar_cuda{suf}"
+    cuda_lib = None
+    disp_cuda = False
+    if cuda_path.exists():
+        try:
+            cuda_lib = ctypes.CDLL(str(cuda_path))
+            cuda_lib.gpurar_cuda_disponivel.restype = ctypes.c_int
+            disp_cuda = cuda_lib.gpurar_cuda_disponivel() == 1
+        except Exception:  # noqa: BLE001
+            disp_cuda = False
+    if not disp_cuda:
+        print("  OK  bzip2 GPU pulado (gpurar_cuda/device ausente)")
+    else:
+        cuda_lib.gpurar_cuda_free.argtypes = [ctypes.c_void_p]
+        cuda_lib.gpurar_cuda_ultimo_erro.restype = ctypes.c_char_p
+        cuda_lib.gpurar_cuda_codec_comprimir.argtypes = [
+            ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_int32, ctypes.c_int32,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        cuda_lib.gpurar_cuda_codec_comprimir.restype = ctypes.c_int
+        cuda_lib.gpurar_cuda_codec_descomprimir.argtypes = [
+            ctypes.c_int, ctypes.c_char_p, ctypes.c_uint64, ctypes.c_uint64,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        cuda_lib.gpurar_cuda_codec_descomprimir.restype = ctypes.c_int
+
+        def erro_gpu() -> str:
+            p = cuda_lib.gpurar_cuda_ultimo_erro()
+            return p.decode("utf-8", "replace") if p else "?"
+
+        def comp_gpu(cid: int, data: bytes, nivel: int = 0, filtro: int = 0) -> bytes:
+            p = ctypes.c_void_p()
+            n = ctypes.c_uint64(0)
+            rc = cuda_lib.gpurar_cuda_codec_comprimir(
+                cid, data if data else b"\x00", len(data), nivel, filtro, None, None,
+                ctypes.byref(p), ctypes.byref(n),
+            )
+            if rc != 0:
+                raise RuntimeError(f"comp_gpu({cid}, nv={nivel}): {erro_gpu()}")
+            out = ctypes.string_at(p, n.value)
+            cuda_lib.gpurar_cuda_free(p)
+            return out
+
+        def decomp_gpu(cid: int, payload: bytes, max_out: int) -> bytes:
+            p = ctypes.c_void_p()
+            n = ctypes.c_uint64(0)
+            rc = cuda_lib.gpurar_cuda_codec_descomprimir(
+                cid, payload if payload else b"\x00", len(payload), max_out, None, None,
+                ctypes.byref(p), ctypes.byref(n),
+            )
+            if rc != 0:
+                raise RuntimeError(f"decomp_gpu({cid}): {erro_gpu()}")
+            out = ctypes.string_at(p, n.value)
+            cuda_lib.gpurar_cuda_free(p)
+            return out
+
+        import time as _time
+        # aquecimento: contexto CUDA + clocks, fora das medicoes
+        for _ in range(3):
+            _w = comp_gpu(21, texto * 8, 9)
+        checa(_w[16:19] == b"BZh", "bzip2 GPU: aquecimento gera stream BZh")
+
+        rng_gpu = random.Random(20261223)
+        linha = b"linha %06d: gpu-rar bzip2 GPU BWT ciclico + MTF + RLE + Huffman\n"
+        texto_2blocos = b"".join(linha % i for i in range(26000))
+        assert len(texto_2blocos) > 900_000 and len(texto_2blocos) > (1 << 20)
+        base_niveis = b"bzip2 GPU niveis 1..9: " * 4000 + rng_gpu.randbytes(4000)
+        amostras_gpu = [
+            ("pequeno_cpu", texto[:20000]),
+            ("limite32767", (texto * 100)[:32767]),
+            ("limite32768", (texto * 100)[:32768]),
+            ("zeros", bytes(400_000)),
+            ("periodico", (b"abcde" * 240_000)[:1_200_000]),
+            ("texto_2blocos", texto_2blocos),
+            ("aleatorio", rng_gpu.randbytes(600_000)),
+        ]
+        for rotulo, data in amostras_gpu:
+            pg = comp_gpu(21, data, 9)
+            pc = comp(21, data, 9)
+            try:
+                ok_vendor = bz2.decompress(pg[16:]) == data
+                ok_gpu = decomp_gpu(21, pg, len(data)) == data
+                ok_core = decomp(21, pg, len(data)) == data
+            except Exception:  # noqa: BLE001
+                ok_vendor = ok_gpu = ok_core = False
+            iguais = pg == pc
+            checa(ok_vendor and ok_gpu and ok_core and (iguais or rotulo == "periodico"),
+                  f"bzip2 GPU/{rotulo}: {len(data)} B -> {len(pg)} B, bz2 valida, "
+                  f"roundtrip GPU/core, CPU==GPU={iguais}")
+        # niveis 1..9: CPU==GPU byte-identico e interoperavel com bz2
+        ok_niveis = True
+        for nv in range(1, 10):
+            pg = comp_gpu(21, base_niveis, nv)
+            pc = comp(21, base_niveis, nv)
+            if pg != pc or bz2.decompress(pg[16:]) != base_niveis or \
+                    decomp_gpu(21, pg, len(base_niveis)) != base_niveis:
+                ok_niveis = False
+                break
+        checa(ok_niveis, "bzip2 GPU: niveis 1..9 CPU==GPU e roundtrip contra bz2")
+        # corrupcao/truncamento/limites no decoder da DLL CUDA
+        dado_lim = (texto * 30)[:60000]
+        pref = comp_gpu(21, dado_lim, 9)
+        rejeitados = True
+        cortes = sorted({0, 1, 7, 15, 16, 17, 18, len(pref) // 2, len(pref) - 5, len(pref) - 1})
+        for k in cortes:
+            try:
+                decomp_gpu(21, pref[:k] if k else b"\x00", len(dado_lim))
+                rejeitados = False
+                break
+            except RuntimeError:
+                pass
+        # corrompe apenas o corpo bzip2 (header carrega metadados nao validados no decode)
+        for pos in (16, 20, 24, 16 + (len(pref) - 16) // 2, len(pref) - 2):
+            if pos >= len(pref):
+                continue
+            ruim = bytearray(pref)
+            ruim[pos] ^= 0x5A
+            try:
+                decomp_gpu(21, bytes(ruim), len(dado_lim))
+                rejeitados = False
+                break
+            except RuntimeError:
+                pass
+        try:
+            decomp_gpu(21, pref, len(dado_lim) - 1)
+            rejeitados = False
+        except RuntimeError:
+            pass
+        try:
+            decomp_gpu(21, pref + b"\x00", len(dado_lim))
+            rejeitados = False
+        except RuntimeError:
+            pass
+        checa(rejeitados, "bzip2 GPU: truncamentos, corrupcoes, max_out menor e byte extra rejeitados")
+        # CLI Python com --device cuda e --limite-mib
+        with tempfile.TemporaryDirectory(prefix="gpurar_bz2gpu_") as td:
+            d = Path(td)
+            ent = d / "grande.bin"
+            ent.write_bytes(texto_2blocos)
+            pay = d / "grande.bz2"
+            r1 = subprocess.run(
+                [sys.executable, "-m", "gpurar", "codec", "compress", str(ent), "-o", str(pay),
+                 "--algoritmo", "bzip2", "--nivel", "9", "--device", "cuda", "--json"],
+                cwd=RAIZ, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            try:
+                j1 = json.loads(r1.stdout.strip().splitlines()[-1])
+            except Exception:  # noqa: BLE001
+                j1 = {}
+            out1 = d / "ok.out"
+            r2 = subprocess.run(
+                [sys.executable, "-m", "gpurar", "codec", "decompress", str(pay), "-o", str(out1),
+                 "--algoritmo", "bzip2", "--device", "cuda", "--limite-mib", "2", "--json"],
+                cwd=RAIZ, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            try:
+                j2 = json.loads(r2.stdout.strip().splitlines()[-1])
+            except Exception:  # noqa: BLE001
+                j2 = {}
+            out2 = d / "limite.out"
+            r3 = subprocess.run(
+                [sys.executable, "-m", "gpurar", "codec", "decompress", str(pay), "-o", str(out2),
+                 "--algoritmo", "bzip2", "--device", "cuda", "--limite-mib", "1", "--json"],
+                cwd=RAIZ, capture_output=True, text=True, encoding="utf-8", errors="replace",
+            )
+            try:
+                j3 = json.loads(r3.stdout.strip().splitlines()[-1])
+            except Exception:  # noqa: BLE001
+                j3 = {}
+            checa(r1.returncode == 0 and j1.get("ok") is True and
+                  j1.get("device") == "cuda" and j1.get("motor") == "nativo_cuda" and
+                  pay.exists() and bz2.decompress(pay.read_bytes()[16:]) == texto_2blocos,
+                  "CLI Python bzip2 GPU: codec compress --device cuda valido para bz2")
+            checa(r2.returncode == 0 and j2.get("ok") is True and
+                  j2.get("device") == "cuda" and out1.read_bytes() == texto_2blocos,
+                  "CLI Python bzip2 GPU: codec decompress --device cuda + --limite-mib 2")
+            checa(r3.returncode != 0 and j3.get("ok") is False and
+                  "limite" in str(j3.get("erro", "")).lower(),
+                  "CLI Python bzip2 GPU: --limite-mib 1 rejeita expansao de >2 MiB")
 
     print("[CLI Rust: .gpurar com Brotli/LZMA/LZMA2/bzip2/PPMd/ZPAQ]")
     rc, out, _err = rodar(["codecs", "--json"])

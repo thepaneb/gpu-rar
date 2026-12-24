@@ -2912,3 +2912,38 @@ Nenhuma variante domina todas as categorias: `texto` cai para 9,57x em log,
 por exemplo. Experimentos que nao ganharam (revertidos): lr 0,02/0,005,
 schedule 1.0->0.5, 2 passos/byte, betas Adam 0,999, especialista ordem-4 e
 calibracao SSE por temperatura (a APM por acuracia ganhou).
+
+
+## Fase 6 - bzip2 GPU (opção C, BWT CUDA)
+
+Data: **2026-12-23**.
+
+Implementação mínima da opção C de `docs/decision-cuda-codecs.md`: o
+`blocksort.c` vendorizado (bzip2 1.0.8) ganhou hook opcional
+`GPURAR_BZIP2_GPU`; quando ativo, o SA cíclico (BWT) é calculado na GPU e o
+restante do pipeline (MTF/RLE/Huffman/CRC/header) permanece no código vendor.
+O stream gerado é bzip2 padrão (`bz2.decompress` valida).
+
+- CUDA: `native/gpurar_cuda.cu` (`bz2_bwt_sort_gpu`/`gpurar_bz2_gpu_bwt_hook`),
+  prefix-doubling + CUB `DeviceRadixSort::SortPairs`/`DeviceScan::InclusiveSum`;
+  fallback CPU para `n < 32768`, bloco constante ou ausência de device.
+- Build: hook habilitado só em `gpurar_cuda.dll`; `gpurar_core.dll` segue CPU.
+- Validação: `tests/test_codecs_alto.py` cobre roundtrip vs `bz2`, CPU==GPU,
+  blocos >900 KB, periódico, zeros, aleatório, <32768, níveis 1..9,
+  truncamento/corrupção/`max_out`/`--limite-mib`.
+
+Benchmark A/B (`tools/bench_bzip2_gpu.py`, Ryzen 7 5700X + RTX 3060, nível 9,
+mediana, warmup):
+
+| caso | 100 KB | 1 MB | 8 MB |
+|---|---:|---:|---:|
+| texto | 3,35x | 6,68x | 7,21x |
+| log | 2,44x | 4,71x | 4,10x |
+| json | 1,67x | 3,61x | 3,16x |
+| código | 0,96x | 6,45x | 7,54x |
+| aleatório | 0,84x | 0,95x | 0,84x |
+
+Leitura: ganho forte para blocos grandes/compressíveis (critério >1,2x atendido
+no caso-alvo). Dados pequenos/incompressíveis ficam neutros ou levemente
+piores (overhead do sort GPU sem benefício de compressão); o hook cai em CPU
+para blocos < 32 KB.

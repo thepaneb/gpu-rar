@@ -133,6 +133,16 @@ $vendor = @(
     "third_party\lzma\LzFindOpt.c"
     "third_party\lzma\Ppmd8.c"
     "third_party\lzma\Ppmd8Enc.c"
+    "third_party\lzma\7zAlloc.c"
+    "third_party\lzma\7zArcIn.c"
+    "third_party\lzma\7zBuf.c"
+    "third_party\lzma\7zBuf2.c"
+    "third_party\lzma\7zDec.c"
+    "third_party\lzma\7zStream.c"
+    "third_party\lzma\7zFile.c"
+    "third_party\lzma\Bcj2.c"
+    "third_party\lzma\Ppmd7.c"
+    "third_party\lzma\Ppmd7Dec.c"
     "third_party\lzma\Ppmd8Dec.c"
     "third_party\lzma\7zCrc.c"
     "third_party\lzma\7zCrcOpt.c"
@@ -188,7 +198,7 @@ $incs += @("$nat\third_party\lzham\include", "$nat\third_party\lzham\lzhamdecomp
 $incArgs = $incs | ForEach-Object { "-I$_" }
 Push-Location $nat
 try {
-    & $nvcc "-arch=$Arch" -O3 -shared -std=c++17 -DLZHAM_ANSI_CPLUSPLUS=1 -DZ7_ST -DNOJIT -Xcompiler "/MD,/EHsc,/Zc:preprocessor" @fontes `
+    & $nvcc "-arch=$Arch" -O3 -shared -std=c++17 -DLZHAM_ANSI_CPLUSPLUS=1 -DZ7_ST -DZ7_PPMD_SUPPORT -DNOJIT -DGPURAR_BZIP2_GPU -Xcompiler "/MD,/EHsc,/Zc:preprocessor" @fontes `
         @incArgs @libs -lcudart -ladvapi32 -o $saida
     if ($LASTEXITCODE -ne 0) { throw "nvcc falhou ($LASTEXITCODE)" }
 } finally {

@@ -216,7 +216,7 @@ ZPAQ)** (`tests/test_codecs_alto.py`, 15ª suíte):
   versão/ordem/memória) e **23 zpaq** (bloco ZPAQ nível 2 via
   `compressBlock`/`Decompresser`; níveis 1..5, 0=3). Mini-header de 16 B,
   filtros delta/bcj/shuffle e API C existentes valem para todos; CPU-only
-  nesta onda (`gpu=0`, IDs 18..23).
+  nesta onda (`gpu=0`, IDs 18..23), exceto o BWT do bzip2 que ganhou hook CUDA opcional em 2026-12-23 (ver `docs/decision-cuda-codecs.md`; `gpu=1` no registro).
 - Robustez/limites: Brotli usa decoder em streaming e exige `avail_in==0`/
   tamanho exato (rejeita truncamentos e bytes extras); bzip2 usa API
   streaming (`BZ_STREAM_END`, `avail_in==0`, sentinela de 1 B); LZMA valida

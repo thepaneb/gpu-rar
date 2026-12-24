@@ -21,6 +21,15 @@
 
 #include "bzlib_private.h"
 
+#ifdef GPURAR_BZIP2_GPU
+/* Hook opcional do gpu-rar: preenche fmap (SA) usando CUDA; 1 = feito. */
+#ifdef __cplusplus
+extern "C"
+#endif
+int gpurar_bz2_gpu_bwt_hook(const unsigned char* block, int nblock,
+                            unsigned int* fmap);
+#endif
+
 /*---------------------------------------------*/
 /*--- Fallback O(N log(N)^2) sorting        ---*/
 /*--- algorithm, for repetitive blocks      ---*/
@@ -1041,6 +1050,16 @@ void BZ2_blockSort ( EState* s )
    Int32   budgetInit;
    Int32   i;
 
+#ifdef GPURAR_BZIP2_GPU
+   if (gpurar_bz2_gpu_bwt_hook((const unsigned char*)block, (int)nblock,
+                               (unsigned int*)ptr) == 1) {
+      s->origPtr = -1;
+      for (i = 0; i < s->nblock; i++)
+         if (ptr[i] == 0) { s->origPtr = i; break; }
+      AssertH ( s->origPtr != -1, 1003 );
+      return;
+   }
+#endif
    if (nblock < 10000) {
       fallbackSort ( s->arr1, s->arr2, ftab, nblock, verb );
    } else {
