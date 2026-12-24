@@ -2926,10 +2926,10 @@ O stream gerado é bzip2 padrão (`bz2.decompress` valida).
 
 - CUDA: `native/gpurar_cuda.cu` (`bz2_bwt_sort_gpu`/`gpurar_bz2_gpu_bwt_hook`),
   prefix-doubling + CUB `DeviceRadixSort::SortPairs`/`DeviceScan::InclusiveSum`;
-  fallback CPU para `n < 32768`, bloco constante ou ausência de device.
+  fallback CPU para `n < 256 KB`, bloco constante ou ausência de device.
 - Build: hook habilitado só em `gpurar_cuda.dll`; `gpurar_core.dll` segue CPU.
 - Validação: `tests/test_codecs_alto.py` cobre roundtrip vs `bz2`, CPU==GPU,
-  blocos >900 KB, periódico, zeros, aleatório, <32768, níveis 1..9,
+  blocos >900 KB, periódico, zeros, aleatório, <256 KB, níveis 1..9,
   truncamento/corrupção/`max_out`/`--limite-mib`.
 
 Benchmark A/B (`tools/bench_bzip2_gpu.py`, Ryzen 7 5700X + RTX 3060, nível 9,
@@ -2937,13 +2937,12 @@ mediana, warmup):
 
 | caso | 100 KB | 1 MB | 8 MB |
 |---|---:|---:|---:|
-| texto | 3,35x | 6,68x | 7,21x |
-| log | 2,44x | 4,71x | 4,10x |
-| json | 1,67x | 3,61x | 3,16x |
-| código | 0,96x | 6,45x | 7,54x |
-| aleatório | 0,84x | 0,95x | 0,84x |
+| texto | 1,01x | 4,69x | 7,02x |
+| log | 1,00x | 4,01x | 3,73x |
+| json | 1,00x | 3,24x | 2,74x |
+| código | 1,00x | 4,44x | 7,05x |
+| aleatório | 1,00x | 1,21x | 1,09x |
 
 Leitura: ganho forte para blocos grandes/compressíveis (critério >1,2x atendido
-no caso-alvo). Dados pequenos/incompressíveis ficam neutros ou levemente
-piores (overhead do sort GPU sem benefício de compressão); o hook cai em CPU
-para blocos < 32 KB.
+no caso-alvo). Blocos <256 KB caem no CPU (sem regressão); aleatório grande
+fica ~neutro.

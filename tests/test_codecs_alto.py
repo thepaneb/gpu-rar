@@ -570,8 +570,8 @@ def main() -> int:
         base_niveis = b"bzip2 GPU niveis 1..9: " * 4000 + rng_gpu.randbytes(4000)
         amostras_gpu = [
             ("pequeno_cpu", texto[:20000]),
-            ("limite32767", (texto * 100)[:32767]),
-            ("limite32768", (texto * 100)[:32768]),
+            ("abaixo_threshold", (texto * 1000)[:256 * 1024 - 1]),
+            ("no_threshold", (texto * 1000)[:256 * 1024]),
             ("zeros", bytes(400_000)),
             ("periodico", (b"abcde" * 240_000)[:1_200_000]),
             ("texto_2blocos", texto_2blocos),

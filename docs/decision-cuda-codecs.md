@@ -69,3 +69,37 @@ bzip2-like já existe e o BWT é o estágio caro. Zstd/Brotli só com demanda re
 - Um caso de uso concreto (arquivos grandes em lote) em que CPU seja o gargalo;
 - benchmark A/B (CPU vendor vs estágio GPU) com ganho > 1,2x antes de integrar;
 - testes de roundtrip contra o decoder do vendor e `--limite-mib` respeitado.
+
+## Resultado (2026-12-23)
+
+Implementado **C (bzip2)** de forma conservadora:
+
+- `native/third_party/bzip2/blocksort.c`: hook opcional `GPURAR_BZIP2_GPU` em
+  `BZ2_blockSort`; quando ativo, calcula o SA cíclico (BWT) na GPU e retorna,
+  mantendo MTF/RLE/Huffman/CRC/headers do código vendor (stream bzip2 padrão).
+- `native/gpurar_cuda.cu`: `bz2_bwt_sort_gpu`/`gpurar_bz2_gpu_bwt_hook` usa
+  prefix-doubling + CUB `DeviceRadixSort::SortPairs`/`DeviceScan::InclusiveSum`;
+  fallback CPU para `n < 256 KB` (evita overhead em blocos pequenos), bloco
+  constante ou ausência de device CUDA.
+- O hook é compilado apenas em `gpurar_cuda.dll`; `gpurar_core.dll` permanece
+  CPU puro. `gpurar codecs` marca bzip2 como `gpu=1` (aceleração via CUDA).
+
+Validação: roundtrip vs `bz2.decompress`/stdlib, CPU==GPU byte-idêntico em
+casos normais (bloco periódico pode diferir por desempate, mas permanece
+válido), truncamento/corrupção/`max_out`/`--limite-mib` cobertos em
+`tests/test_codecs_alto.py`.
+
+Benchmark A/B (Ryzen 7 5700X + RTX 3060, nível 9, mediana, warmup; script
+`tools/bench_bzip2_gpu.py`):
+
+| caso | 100 KB | 1 MB | 8 MB |
+|---|---:|---:|---:|
+| texto | 1,01x | 4,69x | 7,02x |
+| log | 1,00x | 4,01x | 3,73x |
+| json | 1,00x | 3,24x | 2,74x |
+| código | 1,00x | 4,44x | 7,05x |
+| aleatório | 1,00x | 1,21x | 1,09x |
+
+Leitura: blocos <256 KB caem no CPU (sem regressão). Ganho claro (>1,2x) para
+blocos grandes/compressíveis; aleatório grande fica ~neutro. Critério atendido
+para o caso-alvo; A permanece para Zstd/Brotli/LZMA/PPMd/ZPAQ.

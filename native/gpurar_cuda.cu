@@ -1055,7 +1055,7 @@ bool bwt_decode_gpu(const int* d_bwt, int m, int primary, int64_t offset, DBuf& 
 // BWT para bzip2: rotacoes ciclicas de bytes SEM sentinela (SA + origPtr).
 // Usado pelo hook de blocksort.c quando GPURAR_BZIP2_GPU esta definido.
 // ---------------------------------------------------------------------------
-constexpr int BZ2_BWT_MIN_GPU = 32768;
+constexpr int BZ2_BWT_MIN_GPU = 256 * 1024;  // <256 KB: overhead/ganho misto; 900k (nivel 9) segue em GPU
 
 __global__ void k_bz2_init_rank(const uint8_t* __restrict__ in, int n,
                                 const int* __restrict__ map_t, int* __restrict__ rank) {
