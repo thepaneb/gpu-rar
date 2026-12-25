@@ -1065,3 +1065,7 @@ Resultados ponta a ponta em `docs/resultados.md`.
 - Integrar o rANS nativo ao `.gpurar` (ou a um modo rápido) e otimizar o
   kernel (recíproco no lugar da divisão, compactação em kernel).
 - Kernel CUDA nativo para LZ (matching) e para o MTF.
+
+## Licença
+
+[MIT](LICENSE) © 2026 Gil Cleber Barboza. Consulte também [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) para componentes vendorizados.
